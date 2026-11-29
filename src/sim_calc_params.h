@@ -35,14 +35,28 @@ static const jibal_option ds_reaction_spectra_option[] = {
         {NULL, 0}
 };
 
+typedef enum ds_small_angles_mode {
+    DS_SMALL_ANGLES_FALSE = 0, /* Only trajectories with both scattering angles at least ds_small_angle_max */
+    DS_SMALL_ANGLES_TRUE = 1, /* Also trajectories with one small scattering angle, if path length criterion can be met */
+    DS_SMALL_ANGLES_AUTO = 2 /* Same as true. Trajectories with one small scattering angle are calculated only if the path length criterion can be met in the geometry, so results are identical. */
+} ds_small_angles_mode;
+
+static const jibal_option ds_small_angles_option[] = {
+        {"false", DS_SMALL_ANGLES_FALSE},
+        {"true", DS_SMALL_ANGLES_TRUE},
+        {"auto", DS_SMALL_ANGLES_AUTO},
+        {NULL, 0}
+};
+
 typedef struct sim_calc_params {
     int ds; /* Dual scattering true/false */
     int ds_steps_azi;
     int ds_steps_polar;
     int ds_steps_polar_substeps;
-    int ds_small_angles; /* Include trajectories with one small scattering angle (TRUE/FALSE) */
-    double ds_small_angle_min; /* Smallest scattering angle considered when ds_small_angles is TRUE */
-    int ds_small_angle_steps; /* Polar steps between ds_small_angle_min and DUAL_SCATTER_ANGLE_MIN */
+    ds_small_angles_mode ds_small_angles; /* Include trajectories with one small scattering angle */
+    double ds_small_angle_min; /* Smallest scattering angle considered when ds_small_angles is not false */
+    double ds_small_angle_max; /* Scattering angles below this are small. Trajectories with both angles at least this are always included, with one small angle only if path length criterion is met. */
+    int ds_small_angle_steps; /* Polar steps between ds_small_angle_min and ds_small_angle_max */
     double ds_path_cutoff; /* Path length ratio criterion for trajectories with a small scattering angle */
     int ds_beam_loss; /* Incident beam is attenuated by dual scattering (TRUE/FALSE) */
     int ds_lateral_spread; /* Lateral spread due to multiple scattering is taken into account between first and second scattering (TRUE/FALSE) */

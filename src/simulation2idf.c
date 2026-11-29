@@ -425,8 +425,8 @@ xmlNodePtr simulation2idf_physicsdefaults(const idf_writer *idf, const sim_calc_
         xmlNodePtr dualscatteringdefault = xmlNewChild(physicsdefaults, idf->simnra, BAD_CAST "dualscatteringdefault", NULL);
         xmlNewChild(dualscatteringdefault, idf->simnra, BAD_CAST "dualscattering", BAD_CAST idf_boolean_to_str(params->ds));
         xmlAddChild(dualscatteringdefault, idf_new_node_units(BAD_CAST "cutofflength", NULL, NULL, params->ds_path_cutoff));
-        xmlAddChild(dualscatteringdefault, idf_new_node_units(BAD_CAST "cutoffminangle", BAD_CAST IDF_UNIT_DEGREE, NULL, params->ds_small_angles ? params->ds_small_angle_min : DUAL_SCATTER_ANGLE_MIN));
-        xmlAddChild(dualscatteringdefault, idf_new_node_units(BAD_CAST "cutoffmaxangle", BAD_CAST IDF_UNIT_DEGREE, NULL, DUAL_SCATTER_ANGLE_MIN));
+        xmlAddChild(dualscatteringdefault, idf_new_node_units(BAD_CAST "cutoffminangle", BAD_CAST IDF_UNIT_DEGREE, NULL, params->ds_small_angles != DS_SMALL_ANGLES_FALSE ? params->ds_small_angle_min : params->ds_small_angle_max));
+        xmlAddChild(dualscatteringdefault, idf_new_node_units(BAD_CAST "cutoffmaxangle", BAD_CAST IDF_UNIT_DEGREE, NULL, params->ds_small_angle_max));
         for(xmlNodePtr n = dualscatteringdefault->children; n; n = n->next) {
             xmlSetNs(n, idf->simnra);
         }

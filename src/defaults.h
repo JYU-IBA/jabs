@@ -97,10 +97,10 @@ extern "C" {
 #define DUAL_SCATTER_SAMPLE_SHIFT_AZI (0.4142135623730950)
 #define DUAL_SCATTER_EXITING_STEP_MULTIPLIER (1.5) /* Minimum and maximum exiting ion step in dual scattering trajectories, relative to single scattering */
 #define DUAL_SCATTER_STEP_SIGMAS_MULTIPLIER (1.5) /* Exiting ion steps (in straggling sigmas) in dual scattering trajectories, relative to single scattering */
-#define DUAL_SCATTER_ANGLE_MIN (20.0 * C_DEG) /* Trajectories with both scattering angles larger than this are always considered dual scattering */
+#define DUAL_SCATTER_SMALL_ANGLE_MAX_DEFAULT (20.0 * C_DEG) /* Trajectories with both scattering angles at least this are always considered dual scattering, smaller angles are small (Barradas, NIMB 225 (2004) 318) */
 #define DUAL_SCATTER_SMALL_ANGLE_MIN_DEFAULT (2.0 * C_DEG) /* Smallest scattering angle considered when small angles are enabled (Barradas, NIMB 225 (2004) 318) */
 #define DUAL_SCATTER_SMALL_ANGLE_MIN_LIMIT (0.1 * C_DEG) /* Smaller angles from IDF files are replaced by this */
-#define DUAL_SCATTER_SMALL_ANGLE_STEPS_DEFAULT 10 /* Number of (logarithmic) polar steps between small angle minimum and DUAL_SCATTER_ANGLE_MIN */
+#define DUAL_SCATTER_SMALL_ANGLE_STEPS_DEFAULT 10 /* Number of (logarithmic) polar steps between small angle minimum and maximum */
 #define DES_BEAM_LOSS_ANGLE_STEPS 48 /* Integration steps of total dual scattering cross section, logarithmic in angle */
 #define DUAL_SCATTER_PATH_CUTOFF_DEFAULT (1.5) /* Trajectories with one small scattering angle must have path length differing from the corresponding single scattering trajectory by this factor */
 #define MS_HWHM_MAX_FRACTION (0.5) /* Multiple scattering theory fails at large energy losses. HWHM of multiple scattering energy spread is limited to this fraction of detected energy. */

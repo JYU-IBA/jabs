@@ -44,8 +44,9 @@ sim_calc_params *sim_calc_params_defaults(sim_calc_params *p) {
     p->ds_steps_azi = 0;
     p->ds_steps_polar = 0;
     p->ds_steps_polar_substeps = 0;
-    p->ds_small_angles = FALSE;
+    p->ds_small_angles = DS_SMALL_ANGLES_AUTO;
     p->ds_small_angle_min = DUAL_SCATTER_SMALL_ANGLE_MIN_DEFAULT;
+    p->ds_small_angle_max = DUAL_SCATTER_SMALL_ANGLE_MAX_DEFAULT;
     p->ds_small_angle_steps = 0;
     p->ds_path_cutoff = DUAL_SCATTER_PATH_CUTOFF_DEFAULT;
     p->ds_beam_loss = TRUE;
@@ -265,8 +266,9 @@ void sim_calc_params_print(const sim_calc_params *params, jabs_msg_level msg_lev
         jabs_message(msg_level, "dual scattering skipped fraction of trajectories (smallest weights) = %g\n", params->ds_skip_fraction);
         jabs_message(msg_level, "dual scattering accurate (same parameters as single scattering) = %s\n", params->ds_accurate ? "true" : "false");
         jabs_message(msg_level, "dual scattering in reaction spectra = %s\n", jibal_option_get_string(ds_reaction_spectra_option, params->ds_reaction_spectra));
-        jabs_message(msg_level, "dual scattering small angles = %s\n", params->ds_small_angles ? "true" : "false");
-        if(params->ds_small_angles) {
+        jabs_message(msg_level, "dual scattering small angle maximum (both angles at least this are always included) = %g deg\n", params->ds_small_angle_max / C_DEG);
+        jabs_message(msg_level, "dual scattering small angles = %s\n", jibal_option_get_string(ds_small_angles_option, params->ds_small_angles));
+        if(params->ds_small_angles != DS_SMALL_ANGLES_FALSE) {
             jabs_message(msg_level, "dual scattering small angle minimum = %g deg\n", params->ds_small_angle_min / C_DEG);
             jabs_message(msg_level, "dual scattering small angle polar steps = %i\n", params->ds_small_angle_steps);
             jabs_message(msg_level, "dual scattering path length cutoff = %g\n", params->ds_path_cutoff);

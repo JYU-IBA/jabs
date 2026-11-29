@@ -446,10 +446,8 @@ idf_error idf_parse_physicsdefaults(idf_parser *idf, xmlNode *physicsdefaults) {
             double min_angle = idf_node_content_to_double(cutoffminangle);
             double max_angle = idf_node_content_to_double(cutoffmaxangle);
             if(min_angle < max_angle) {
-                if(fabs(max_angle - DUAL_SCATTER_ANGLE_MIN) > 0.001 * C_DEG) {
-                    idf_output_printf(idf, "#Dual scattering small angle maximum is %g deg in IDF file, JaBS always uses %g deg.\n", max_angle / C_DEG, DUAL_SCATTER_ANGLE_MIN / C_DEG);
-                }
                 idf_output_printf(idf, "set ds_small_angles true\n");
+                idf_output_printf(idf, "set ds_small_angle_max %gdeg\n", max_angle / C_DEG);
                 idf_output_printf(idf, "set ds_small_angle_min %gdeg\n", GSL_MAX_DBL(min_angle, DUAL_SCATTER_SMALL_ANGLE_MIN_LIMIT) / C_DEG);
                 idf_output_printf(idf, "set ds_path_cutoff %g\n", idf_node_content_to_double(cutofflength));
             }

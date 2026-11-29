@@ -192,6 +192,16 @@ int sim_sanity_check(
         jabs_message(MSG_ERROR, "Fluence is negative (%g).\n", sim->fluence);
         return -1;
     }
+    if(sim->params->ds) {
+        if(sim->params->ds_small_angle_max <= 0.0 || sim->params->ds_small_angle_max >= C_PI) {
+            jabs_message(MSG_ERROR, "Dual scattering small angle maximum (%g deg) should be between 0 and 180 deg.\n", sim->params->ds_small_angle_max / C_DEG);
+            return -1;
+        }
+        if(sim->params->ds_small_angles != DS_SMALL_ANGLES_FALSE && (sim->params->ds_small_angle_min <= 0.0 || sim->params->ds_small_angle_min >= sim->params->ds_small_angle_max)) {
+            jabs_message(MSG_ERROR, "Dual scattering small angle minimum (%g deg) should be positive and smaller than small angle maximum (%g deg).\n", sim->params->ds_small_angle_min / C_DEG, sim->params->ds_small_angle_max / C_DEG);
+            return -1;
+        }
+    }
     return 0;
 }
 
