@@ -47,12 +47,15 @@ void rotate(double theta2, double phi2, double theta1, double phi1,
     rz = max(min(rz, 1.0), -1.0);
 
     *theta = acos(rz);
-    if (rx != 0.0) {
+    if(rx != 0.0 || ry != 0.0) { /* Azimuth is undefined only along z axis */
         *phi = atan2(ry, rx);
     } else {
         *phi = 0.0;
     }
-    *phi = fabs(fmod(*phi, C_2PI));
+    *phi = fmod(*phi, C_2PI);
+    if(*phi < 0.0) { /* Azimuth in [0, 2pi). Taking the absolute value (as before) mirrors directions with negative y. */
+        *phi += C_2PI;
+    }
 }
 
 rot_vect rot_vect_rotate(double theta2, double phi2, rot_vect v) {
