@@ -42,42 +42,8 @@ void rotate(double theta2, double phi2, double theta1, double phi1,
  *   time for understanding this is three days ;-)
  */
 
-    double cos_theta;
-    double x, y, z, rx, ry, rz;
-    double cosa1, cosa2, cosa3, sina1, sina2, sina3;
-
-    double sin_theta, sin_fii, cos_fii;
-
-    cos_theta = cos(theta1);
-    sin_theta = sin(theta1);
-    cos_fii = cos(phi1);
-    sin_fii = sin(phi1);
-
-    x = sin_theta * cos_fii;
-    y = sin_theta * sin_fii;
-    z = cos_theta;
-
-    cosa1 = cos(theta2);
-    sina1 = sin(theta2);
-
-    sina2 = sin(phi2 + C_PI_2);
-    cosa2 = cos(phi2 + C_PI_2);
-
-    cosa3 = cosa2;
-    sina3 = -sina2;
-
-    rx = x * (cosa3 * cosa2 - cosa1 * sina2 * sina3) +
-         y * (-sina3 * cosa2 - cosa1 * sina2 * cosa3) +
-         z * sina1 * sina2;
-
-    ry = x * (cosa3 * sina2 + cosa1 * cosa2 * sina3) +
-         y * (-sina3 * sina2 + cosa1 * cosa2 * cosa3) -
-         z * sina1 * cosa2;
-
-    rz = x * sina1 * sina3 +
-         y * sina1 * cosa3 +
-         z * cosa1;
-
+    rot_vect r = rot_vect_rotate(theta2, phi2, rot_vect_from_angles(theta1, phi1));
+    double rx = r.x, ry = r.y, rz = r.z;
     rz = max(min(rz, 1.0), -1.0);
 
     *theta = acos(rz);
@@ -87,6 +53,51 @@ void rotate(double theta2, double phi2, double theta1, double phi1,
         *phi = 0.0;
     }
     *phi = fabs(fmod(*phi, C_2PI));
+}
+
+rot_vect rot_vect_rotate(double theta2, double phi2, rot_vect v) {
+    double cosa1 = cos(theta2);
+    double sina1 = sin(theta2);
+    double sina2 = sin(phi2 + C_PI_2);
+    double cosa2 = cos(phi2 + C_PI_2);
+    double cosa3 = cosa2;
+    double sina3 = -sina2;
+    rot_vect r;
+    r.x = v.x * (cosa3 * cosa2 - cosa1 * sina2 * sina3) +
+          v.y * (-sina3 * cosa2 - cosa1 * sina2 * cosa3) +
+          v.z * sina1 * sina2;
+    r.y = v.x * (cosa3 * sina2 + cosa1 * cosa2 * sina3) +
+          v.y * (-sina3 * sina2 + cosa1 * cosa2 * cosa3) -
+          v.z * sina1 * cosa2;
+    r.z = v.x * sina1 * sina3 +
+          v.y * sina1 * cosa3 +
+          v.z * cosa1;
+    return r;
+}
+
+void rot_vect_to_angles(rot_vect v, double *theta, double *phi) {
+    *theta = acos(fmax(fmin(v.z, 1.0), -1.0));
+    *phi = (v.x != 0.0 || v.y != 0.0) ? atan2(v.y, v.x) : 0.0;
+}
+
+rot_vect rot_vect_deflect(rot_vect v, double theta, double phi) {
+    rot_vect e1; /* Unit vector perpendicular to v, e1 and e2 = v x e1 span the plane perpendicular to v */
+    if(fabs(v.z) < 0.9) { /* e1 from z axis */
+        double n = sqrt(v.x * v.x + v.y * v.y);
+        e1 = (rot_vect) {-v.x * v.z / n, -v.y * v.z / n, n};
+    } else { /* e1 from x axis */
+        double n = sqrt(v.y * v.y + v.z * v.z);
+        e1 = (rot_vect) {n, -v.x * v.y / n, -v.x * v.z / n};
+    }
+    rot_vect e2 = {v.y * e1.z - v.z * e1.y, v.z * e1.x - v.x * e1.z, v.x * e1.y - v.y * e1.x};
+    double c = cos(theta), s = sin(theta), cp = cos(phi), sp = sin(phi);
+    rot_vect r = {c * v.x + s * (cp * e1.x + sp * e2.x), c * v.y + s * (cp * e1.y + sp * e2.y), c * v.z + s * (cp * e1.z + sp * e2.z)};
+    return r;
+}
+
+double rot_vect_angle(rot_vect a, rot_vect b) { /* atan2 of cross and dot products is accurate also for small and large angles */
+    rot_vect c = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    return atan2(sqrt(c.x * c.x + c.y * c.y + c.z * c.z), a.x * b.x + a.y * b.y + a.z * b.z);
 }
 
 rot_vect rot_vect_from_angles(double theta, double phi) { /* Calculates 3D cartesian unit vector */

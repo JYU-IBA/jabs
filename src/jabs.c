@@ -1096,8 +1096,8 @@ void ds_weights_skip_smallest(ds_weight *weights, size_t n, double fraction) { /
     free(sorted);
 }
 
-double ds_sample_offset(size_t i, double alpha) { /* Low-discrepancy (additive recurrence, R2 sequence) offset in [0, 1) for sample points of dual scattering, varies with depth step i */
-    double x = 0.5 + alpha * i;
+double ds_sample_offset(size_t i, int i_bin, double alpha, double shift) { /* Low-discrepancy (additive recurrence, R2 sequence) offset in [0, 1) for sample points of dual scattering, varies with depth step i. Sequence of each polar angle bin i_bin is shifted by a different amount, so sample points of different bins are not correlated. */
+    double x = 0.5 + alpha * i + shift * i_bin;
     return x - floor(x);
 }
 
@@ -1207,6 +1207,7 @@ int simulate_with_ds(sim_workspace *ws) {
         bin_high[ds_steps_small + i] = DUAL_SCATTER_ANGLE_MIN + (i + 1) * step;
     }
     const double scatangle_min = ds_small_angles ? ds_small_angle_min : DUAL_SCATTER_ANGLE_MIN;
+    const rot_vect v_in = rot_vect_rotate(ws->sim->sample_theta, ws->sim->sample_phi, rot_vect_from_angles(0.0, 0.0)); /* Incident direction in sample coordinate system */
     sim_calc_params_ds_trajectories(ws->params); /* This makes DS faster. Changes to ws->params are not reverted, but they don't affect original sim settings */
     const int ds_lateral = ds_lateral_spread && ws->ms;
     if(ds_lateral) {
@@ -1270,8 +1271,6 @@ int simulate_with_ds(sim_workspace *ws) {
             status = -1;
             break;
         }
-        const double polar_offset = ds_sample_offset(i_depth, DUAL_SCATTER_SAMPLE_ALPHA_POLAR); /* Position of sample point inside polar angle bin */
-        const double azi_offset = ds_sample_offset(i_depth, DUAL_SCATTER_SAMPLE_ALPHA_AZI); /* Offset of azimuthal angles (in steps) */
         double E_front = ion1.E;
         if(E_front <= emin)
             break;
@@ -1296,7 +1295,7 @@ int simulate_with_ds(sim_workspace *ws) {
         for(int i_polar = 0; i_polar < n_bins; i_polar++) { /* Weights (fraction of incident ions scattered) of all first scattering possibilities */
             const double ds_polar_low = bin_low[i_polar];
             const double ds_polar_step = bin_high[i_polar] - ds_polar_low;
-            const double ds_polar = ds_polar_low + ds_polar_step * polar_offset;
+            const double ds_polar = ds_polar_low + ds_polar_step * ds_sample_offset(i_depth, i_polar, DUAL_SCATTER_SAMPLE_ALPHA_POLAR, DUAL_SCATTER_SAMPLE_SHIFT_POLAR); /* Position of sample point inside polar angle bin */
             for(size_t i = 0; i < n_isotopes; i++) {
                 ds_weight *dw = &weights[i_polar * n_isotopes + i];
                 dw->fluence = 0.0;
@@ -1345,21 +1344,26 @@ int simulate_with_ds(sim_workspace *ws) {
             sim_workspace *ws_t = ws;
 #endif
             const ds_trajectory_index *ti = &trajs[k];
+            const double polar_offset = ds_sample_offset(i_depth, ti->i_polar, DUAL_SCATTER_SAMPLE_ALPHA_POLAR, DUAL_SCATTER_SAMPLE_SHIFT_POLAR); /* Position of sample point inside polar angle bin */
+            const double azi_offset = ds_sample_offset(i_depth, ti->i_polar, DUAL_SCATTER_SAMPLE_ALPHA_AZI, DUAL_SCATTER_SAMPLE_SHIFT_AZI); /* Offset of azimuthal angles (in steps) */
+            const jibal_isotope *target = ws->sample->isotopes[ti->i_isotope];
             const double ds_polar_low = bin_low[ti->i_polar];
             const double ds_polar_step = bin_high[ti->i_polar] - ds_polar_low;
-            const double ds_polar = ds_polar_low + ds_polar_step * polar_offset;
-            const ds_weight *dw = &weights[ti->i_polar * n_isotopes + ti->i_isotope];
-            const jibal_isotope *target = ws->sample->isotopes[ti->i_isotope];
+            const double ds_polar = ds_polar_low + ds_polar_step * polar_offset; /* First scattering angle */
+            const double ds_azi = C_2PI * (ti->i_azi + azi_offset) / (ds_steps_azi * 1.0);
+            const rot_vect v2 = rot_vect_deflect(v_in, ds_polar, ds_azi); /* Direction after first scattering */
+            const double weight = weights[ti->i_polar * n_isotopes + ti->i_isotope].fluence / (1.0 * ds_steps_azi); /* Fraction of incident ions scattered into this direction */
             ion ion2 = ion1;
             double K = jibal_kin_rbs(incident->mass, target->mass, ds_polar, '+');
             ion2.E *= K;
             ion2.S *= pow2(K);
-            double ds_azi = C_2PI * (ti->i_azi + azi_offset) / (ds_steps_azi * 1.0);
-            ion_rotate(&ion2, ds_polar, ds_azi); /* Dual scattering: first scattering to some angle (scattering angle: ds_polar). Note that this does not follow SimNRA conventions. */
+            double theta_v2, phi_v2;
+            rot_vect_to_angles(v2, &theta_v2, &phi_v2);
+            ion_set_angle(&ion2, theta_v2, phi_v2);
             if(fabs(ion2.inverse_cosine_theta) > grazing_inverse_cosine_max) { /* Path (nearly) parallel to surface */
                 continue;
             }
-            ws_t->fluence = dw->fluence / (1.0 * (ds_steps_azi)) * fluence;
+            ws_t->fluence = weight * fluence;
             ws_t->ds_traj.x1 = d_halfdepth.x;
             ws_t->ds_traj.l1 = d_halfdepth.x * inverse_cosine_in;
             ws_t->ds_traj.first_small = (ds_polar < DUAL_SCATTER_ANGLE_MIN);

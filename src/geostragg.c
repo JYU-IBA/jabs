@@ -20,15 +20,14 @@
 #include "rotate.h"
 
 
+rot_vect detector_direction(double sample_theta, double sample_phi, const detector *det) { /* Unit vector from sample towards detector in sample coordinate system. Incident beam (lab z axis) is rot_vect_rotate(sample_theta, sample_phi, z). */
+    return rot_vect_rotate(sample_theta, sample_phi, rot_vect_from_angles(det->theta, det->phi));
+}
+
 double scattering_angle(const ion *incident, double sample_theta, double sample_phi, const detector *det) { /* Calculate scattering angle necessary for ion (in sample coordinate system) to hit detector */
-    double theta, phi;
-    double scatter_theta, scatter_phi;
-    rotate(-1.0 * sample_theta, sample_phi, incident->theta, incident->phi, &theta, &phi); /* Move from sample coordinates to lab */
-    rotate(det->theta, det->phi, theta, phi, &scatter_theta, &scatter_phi); /* Move from lab to detector */
-    DEBUGMSG("Scattering angle for incident_theta = %g deg, incident_phi = %g deg and sample_theta = %g deg, sample_phi = %g deg.",
-             incident->theta / C_DEG, incident->phi / C_DEG, sample_theta / C_DEG, sample_phi / C_DEG);
-    DEBUGMSG("Sample to lab, theta = %g deg, phi = %g deg.", theta/C_DEG, phi/C_DEG);
-    DEBUGMSG("Lab to detector (final): scatter_theta = %g deg, scatter_phi = %g deg.", scatter_theta/C_DEG, scatter_phi/C_DEG);
+    double scatter_theta = rot_vect_angle(rot_vect_from_angles(incident->theta, incident->phi), detector_direction(sample_theta, sample_phi, det));
+    DEBUGMSG("Scattering angle for incident_theta = %g deg, incident_phi = %g deg and sample_theta = %g deg, sample_phi = %g deg is %g deg.",
+             incident->theta / C_DEG, incident->phi / C_DEG, sample_theta / C_DEG, sample_phi / C_DEG, scatter_theta / C_DEG);
 #ifdef JABS_DEBUG_SCATTERING_ASSERT
     if(!ws->params->ds && !ws->params->geostragg) {
         assert(fabs(ws->det->theta - scatter_theta) < 0.01 * C_DEG); /* with DS this assert will fail */

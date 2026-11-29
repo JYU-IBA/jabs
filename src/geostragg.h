@@ -17,6 +17,7 @@
 #include "ion.h"
 #include "stop.h"
 #include "sim_reaction.h"
+#include "rotate.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -46,6 +47,7 @@ typedef struct {
 } geostragg_vars;
 
 
+rot_vect detector_direction(double sample_theta, double sample_phi, const detector *det);
 double scattering_angle(const ion *incident, double sample_theta, double sample_phi, const detector *det); /* Calculate scattering angle necessary for ion (in sample coordinate system) to hit detector *//* Calculate scattering angle necessary for ion (in sample coordinate system) to hit detector */
 double scattering_angle_exit_deriv(const ion *incident, double sample_theta, double sample_phi, const detector *det); /* Calculates the dtheta/dbeta derivative for geometrical straggling */
 double exit_angle_delta(double sample_theta, double sample_phi, const detector *det, const aperture *beam_aperture, char direction);

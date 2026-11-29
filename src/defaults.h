@@ -93,6 +93,8 @@ extern "C" {
 #define DUAL_SCATTER_GRAZING_ANGLE_MIN (0.01 * C_DEG) /* Lower limit for the grazing angle, paths parallel to the surface can not be calculated */
 #define DUAL_SCATTER_SAMPLE_ALPHA_POLAR (0.7548776662466927) /* Additive recurrence constants (R2 sequence) for offsets of polar and azimuthal sample points */
 #define DUAL_SCATTER_SAMPLE_ALPHA_AZI (0.5698402909980532)
+#define DUAL_SCATTER_SAMPLE_SHIFT_POLAR (0.6180339887498949) /* Shifts of the sample point sequences between consecutive polar angle bins (golden ratio and silver ratio conjugates) */
+#define DUAL_SCATTER_SAMPLE_SHIFT_AZI (0.4142135623730950)
 #define DUAL_SCATTER_EXITING_STEP_MULTIPLIER (1.5) /* Minimum and maximum exiting ion step in dual scattering trajectories, relative to single scattering */
 #define DUAL_SCATTER_STEP_SIGMAS_MULTIPLIER (1.5) /* Exiting ion steps (in straggling sigmas) in dual scattering trajectories, relative to single scattering */
 #define DUAL_SCATTER_ANGLE_MIN (20.0 * C_DEG) /* Trajectories with both scattering angles larger than this are always considered dual scattering */
