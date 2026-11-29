@@ -1206,8 +1206,15 @@ int simulate_with_ds(sim_workspace *ws) {
         bin_low[ds_steps_small + i] = DUAL_SCATTER_ANGLE_MIN + i * step;
         bin_high[ds_steps_small + i] = DUAL_SCATTER_ANGLE_MIN + (i + 1) * step;
     }
-    const double scatangle_min = ds_small_angles ? ds_small_angle_min : DUAL_SCATTER_ANGLE_MIN;
+    /* First scattering directions sample a grid of polar angle bins (relative to incident direction) and azimuthal steps. Only directions with second
+     * scattering angle (to the detector) of at least DUAL_SCATTER_ANGLE_MIN are calculated from this grid. When small angles are enabled, directions
+     * close to the detector direction (small second scattering angle) are sampled separately, logarithmically in second scattering angle and in azimuthal
+     * steps around the detector direction ("cone"), since the second scattering cross section is strongly peaked at small angles. */
+    const int n_cone_polar = ds_small_angles ? ws->params->ds_small_angle_steps : 0;
+    const int n_cone_azi = ds_steps_azi;
+    const double cone_log_step = n_cone_polar ? log(DUAL_SCATTER_ANGLE_MIN / ds_small_angle_min) / n_cone_polar : 0.0;
     const rot_vect v_in = rot_vect_rotate(ws->sim->sample_theta, ws->sim->sample_phi, rot_vect_from_angles(0.0, 0.0)); /* Incident direction in sample coordinate system */
+    const rot_vect v_det = detector_direction(ws->sim->sample_theta, ws->sim->sample_phi, ws->det);
     sim_calc_params_ds_trajectories(ws->params); /* This makes DS faster. Changes to ws->params are not reverted, but they don't affect original sim settings */
     const int ds_lateral = ds_lateral_spread && ws->ms;
     if(ds_lateral) {
@@ -1242,7 +1249,7 @@ int simulate_with_ds(sim_workspace *ws) {
     }
 #endif
     sim_workspace **wss = calloc(n_threads, sizeof(sim_workspace *)); /* Workspace of each thread, wss[0] is ws */
-    ds_trajectory_index *trajs = malloc(n_traj * ds_steps_azi * sizeof(ds_trajectory_index)); /* Trajectories of one depth step */
+    ds_trajectory_index *trajs = malloc(n_isotopes * (n_bins * ds_steps_azi + n_cone_polar * n_cone_azi) * sizeof(ds_trajectory_index)); /* Trajectories of one depth step */
     if(!wss || !trajs) {
         free(wss);
         free(trajs);
@@ -1333,6 +1340,16 @@ int simulate_with_ds(sim_workspace *ws) {
                 }
             }
         }
+        for(size_t i = 0; i < n_isotopes; i++) {
+            if(get_conc(ws->sample, d_halfdepth, i) < ABUNDANCE_THRESHOLD) {
+                continue;
+            }
+            for(int i_cone = 0; i_cone < n_cone_polar; i_cone++) {
+                for(int i_azi = 0; i_azi < n_cone_azi; i_azi++) {
+                    trajs[n_traj_step++] = (ds_trajectory_index) {.i_polar = n_bins + i_cone, .i_isotope = i, .i_azi = i_azi};
+                }
+            }
+        }
         int error = FALSE;
         size_t n_traj_done = 0;
         /* Trajectories are distributed to threads in a fixed way (round-robin), so results do not depend on timing. Each thread has its own workspace and spectra. */
@@ -1347,12 +1364,30 @@ int simulate_with_ds(sim_workspace *ws) {
             const double polar_offset = ds_sample_offset(i_depth, ti->i_polar, DUAL_SCATTER_SAMPLE_ALPHA_POLAR, DUAL_SCATTER_SAMPLE_SHIFT_POLAR); /* Position of sample point inside polar angle bin */
             const double azi_offset = ds_sample_offset(i_depth, ti->i_polar, DUAL_SCATTER_SAMPLE_ALPHA_AZI, DUAL_SCATTER_SAMPLE_SHIFT_AZI); /* Offset of azimuthal angles (in steps) */
             const jibal_isotope *target = ws->sample->isotopes[ti->i_isotope];
-            const double ds_polar_low = bin_low[ti->i_polar];
-            const double ds_polar_step = bin_high[ti->i_polar] - ds_polar_low;
-            const double ds_polar = ds_polar_low + ds_polar_step * polar_offset; /* First scattering angle */
-            const double ds_azi = C_2PI * (ti->i_azi + azi_offset) / (ds_steps_azi * 1.0);
-            const rot_vect v2 = rot_vect_deflect(v_in, ds_polar, ds_azi); /* Direction after first scattering */
-            const double weight = weights[ti->i_polar * n_isotopes + ti->i_isotope].fluence / (1.0 * ds_steps_azi); /* Fraction of incident ions scattered into this direction */
+            const int cone = (ti->i_polar >= n_bins);
+            double ds_polar; /* First scattering angle */
+            double weight; /* Fraction of incident ions scattered into this direction (solid angle element) */
+            rot_vect v2; /* Direction after first scattering */
+            if(cone) { /* Second scattering angle (to detector) and azimuth around detector direction are sampled */
+                const double theta2 = ds_small_angle_min * exp(cone_log_step * ((ti->i_polar - n_bins) + polar_offset));
+                const double phi2 = C_2PI * (ti->i_azi + azi_offset) / (n_cone_azi * 1.0);
+                v2 = rot_vect_deflect(v_det, theta2, phi2);
+                ds_polar = rot_vect_angle(v_in, v2);
+                const double theta_max = incident->mass >= target->mass ? asin(target->mass / incident->mass) : C_PI;
+                if(ds_polar < DUAL_SCATTER_ANGLE_MIN || ds_polar >= theta_max) { /* Both angles small (rejected by path length criterion) or scattering not possible */
+                    continue;
+                }
+                const double c = get_conc(ws->sample, d_halfdepth, ti->i_isotope);
+                const double cs = jibal_cross_section_rbs(incident, target, ds_polar, E_mean, JIBAL_CS_ANDERSEN);
+                weight = c * cs * thick_step * inverse_cosine_in * sin(theta2) * theta2 * cone_log_step * C_2PI / (n_cone_azi * 1.0); /* Solid angle sin(theta2) dtheta2 dphi2, theta2 uniform in log */
+            } else {
+                const double ds_polar_low = bin_low[ti->i_polar];
+                const double ds_polar_step = bin_high[ti->i_polar] - ds_polar_low;
+                ds_polar = ds_polar_low + ds_polar_step * polar_offset;
+                const double ds_azi = C_2PI * (ti->i_azi + azi_offset) / (ds_steps_azi * 1.0);
+                v2 = rot_vect_deflect(v_in, ds_polar, ds_azi);
+                weight = weights[ti->i_polar * n_isotopes + ti->i_isotope].fluence / (1.0 * ds_steps_azi);
+            }
             ion ion2 = ion1;
             double K = jibal_kin_rbs(incident->mass, target->mass, ds_polar, '+');
             ion2.E *= K;
@@ -1371,9 +1406,9 @@ int simulate_with_ds(sim_workspace *ws) {
             ws_t->ds_traj.lateral = ds_lateral;
             double scatangle = scattering_angle(&ion2, ws->sim->sample_theta, ws->sim->sample_phi, ws->det);
             if(d_before.x == 0.0) {
-                DEBUGMSG("DS polar %.3lf, azi %.3lf, scatter %.3lf", ds_polar/C_DEG, ds_azi/C_DEG, scatangle/C_DEG);
+                DEBUGMSG("DS polar %.3lf, scatter %.3lf, cone %i", ds_polar/C_DEG, scatangle/C_DEG, cone);
             }
-            if(scatangle > scatangle_min * (1.0 - 1e-6)) {
+            if(cone || scatangle > DUAL_SCATTER_ANGLE_MIN * (1.0 - 1e-6)) { /* Directions close to detector direction are calculated only in the cone */
                 int n_ok = simulate(&ion2, d_halfdepth, ws_t, ws->sample);
                 n_traj_done++;
                 if(n_ok < 0) {
