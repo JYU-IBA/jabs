@@ -53,6 +53,7 @@ typedef struct sim_calc_params {
     prob_dist *cs_stragg_pd;
     size_t cs_n_stragg_steps; /* Number of steps to take, when calculating straggling weighted cross sections. If zero, adaptive integration is used. */
     size_t n_bricks_max;
+    int nuclear_stopping; /* Nuclear stopping is added to electronic stopping (TRUE) or not (FALSE) */
     int rk4; /* Use fourth order Runge-Kutta for energy loss calculation (differential equation with dE/dx). When false, a first-order method is used. */
     int mean_conc_and_energy; /* Calculation of cross-section concentration product is simplified by calculating cross section at mean energy of a depth step and concentration at mid-bin (only relevant for samples with concentration gradients) */
     int geostragg; /* Geometric straggling true/false */

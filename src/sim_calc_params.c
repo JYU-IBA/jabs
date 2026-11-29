@@ -56,6 +56,7 @@ sim_calc_params *sim_calc_params_defaults(sim_calc_params *p) {
     p->ds_reaction_spectra = DS_REACTION_SPECTRA_INCLUDED;
     p->ms = MS_MODEL_NONE;
     p->rk4 = TRUE;
+    p->nuclear_stopping = TRUE;
     p->mean_conc_and_energy = FALSE;
     p->cs_n_stragg_steps = CS_STRAGG_STEPS;
     p->rough_layer_multiplier = 1.0;
@@ -228,6 +229,7 @@ void sim_calc_params_print(const sim_calc_params *params, jabs_msg_level msg_lev
     }
     jabs_message(msg_level, "accuracy of adaptive steps for exiting ions = %.3lf eV (0 = fixed steps)\n", params->exiting_stop_accuracy / C_EV);
     jabs_message(msg_level, "stopping RK4 = %s\n", params->rk4?"true":"false");
+    jabs_message(msg_level, "nuclear stopping = %s\n", params->nuclear_stopping?"true":"false");
     if(params->n_bricks_max) {
         jabs_message(msg_level, "maximum number of bricks = %zu\n", params->n_bricks_max);
     }

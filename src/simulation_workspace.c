@@ -153,7 +153,7 @@ sim_workspace *sim_workspace_init(const jibal *jibal, const simulation *sim, con
     } else {
         ws->w_int_cs_stragg = NULL;
     }
-    ws->stop.type = GSTO_STO_TOT;
+    ws->stop.type = ws->params->nuclear_stopping ? GSTO_STO_TOT : GSTO_STO_ELE;
     ws->stop.gsto = jibal->gsto;
     ws->stop.rk4 = ws->params->rk4;
     ws->stop.accuracy = ws->params->exiting_stop_accuracy;
