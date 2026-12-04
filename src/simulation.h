@@ -48,14 +48,18 @@ typedef struct simulation {
     jabs_stop *stop;
     int erd; /* Add ERD reactions */
     int rbs; /* Add RBS reactions */
-    jabs_reaction_cs cs_rbs;
-    jabs_reaction_cs cs_erd;
+    jabs_reaction_cs cs_rbs; /* Default model of RBS reactions, JABS_CS_AUTO is cs_rbs_jibal */
+    jabs_reaction_cs cs_erd; /* Default model of ERD reactions, JABS_CS_AUTO is cs_erd_jibal */
+    jabs_reaction_cs cs_ds; /* Model of dual scattering scatterings that are not reactions (first scattering of incident beam, beam loss), JABS_CS_AUTO is same as cs_rbs, JABS_CS_NONE disables dual scattering */
+    jabs_reaction_cs cs_rbs_jibal; /* JIBAL defaults */
+    jabs_reaction_cs cs_erd_jibal;
     ion ion; /* This ion is not to be used in calculations, it is simply copied to ws->ion. We do store the nuclear stopping (ion->nucl_stop) here too. */
 } simulation;
 
 simulation *sim_init(jibal *jibal);
 void sim_free(simulation *sim);
-jabs_reaction_cs sim_cs(const simulation *sim, reaction_type type);
+jabs_reaction_cs sim_cs(const simulation *sim, reaction_type type); /* Default model for reactions of given type, never JABS_CS_AUTO */
+jabs_reaction_cs sim_cs_ds(const simulation *sim); /* Model of dual scattering, never JABS_CS_AUTO */
 reaction *sim_reaction_make_from_argv(const jibal *jibal, const simulation *sim, int *argc, char * const **argv); /* Note confusing naming, this does not make a sim_reaction */
 int sim_reactions_add_reaction(simulation *sim, reaction *r, int silent);
 int sim_reactions_remove_reaction(simulation *sim, size_t i);

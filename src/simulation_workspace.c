@@ -57,6 +57,97 @@ void sim_workspace_calculate_number_of_bricks(sim_workspace *ws) {
     DEBUGMSG("Number of bricks in workspace: %zu", n_bricks);
 }
 
+screening_model *sim_workspace_screening_incident_new(const sim_workspace *ws) { /* Model is cs_ds (sim_cs_ds()) */
+    const simulation *sim = ws->sim;
+    const sample *sample = ws->sample;
+    const jabs_reaction_cs cs = sim_cs_ds(sim);
+    screening_model *models = calloc(sample->n_isotopes, sizeof(screening_model));
+    if(!models) {
+        return NULL;
+    }
+    for(size_t i = 0; i < sample->n_isotopes; i++) {
+        const jibal_isotope *target = sample->isotopes[i];
+        if(screening_model_init(&models[i], cs, sim->beam_isotope, target)) {
+            jabs_message(MSG_ERROR, "Could not initialize %s cross section for %s scattering from %s.\n", jabs_reaction_cs_to_string(cs), sim->beam_isotope->name, target->name);
+            free(models);
+            return NULL;
+        }
+    }
+    return models;
+}
+
+int sim_workspace_ds_recoils_init(sim_workspace *ws) {
+    const sample *sample = ws->sample;
+    const jabs_reaction_cs cs = sim_cs_ds(ws->sim);
+    ws->ds_recoils = NULL;
+    ws->n_ds_recoils = 0;
+    size_t n_erd = 0;
+    for(size_t i = 0; i < ws->n_reactions; i++) {
+        if(ws->reactions[i]->r->type == REACTION_ERD) {
+            n_erd++;
+        }
+    }
+    if(n_erd == 0) {
+        return EXIT_SUCCESS;
+    }
+    ws->ds_recoils = calloc(n_erd, sizeof(ds_recoil));
+    if(!ws->ds_recoils) {
+        return EXIT_FAILURE;
+    }
+    for(size_t i = 0; i < ws->n_reactions; i++) {
+        const sim_reaction *sim_erd = ws->reactions[i];
+        if(sim_erd->r->type != REACTION_ERD) {
+            continue;
+        }
+        ds_recoil *dr = &ws->ds_recoils[ws->n_ds_recoils++];
+        dr->i_erd = i;
+        const jibal_isotope *recoil = sim_erd->r->product;
+        dr->r = calloc(2 * sample->n_isotopes, sizeof(reaction *));
+        dr->sim_r = calloc(2 * sample->n_isotopes, sizeof(sim_reaction *));
+        if(!dr->r || !dr->sim_r) {
+            return EXIT_FAILURE;
+        }
+        for(size_t i_isotope = 0; i_isotope < sample->n_isotopes; i_isotope++) {
+            const jibal_isotope *target = sample->isotopes[i_isotope];
+            for(int alt = 0; alt <= (recoil->mass > target->mass); alt++) { /* Alternative solution exists only if m1 > m2 */
+                reaction *r = reaction_make(recoil, target, alt ? REACTION_RBS_ALT : REACTION_RBS, cs);
+                if(!r) {
+                    return EXIT_FAILURE;
+                }
+                r->nucl_stop = sim_erd->r->nucl_stop; /* Borrowed, set to NULL before freeing */
+                r->ion_gsto = sim_erd->r->ion_gsto;
+                dr->r[dr->n] = r;
+                dr->sim_r[dr->n] = sim_reaction_init(sample, ws->det, r, ws->n_channels, ws->n_bricks, TRUE);
+                if(!dr->sim_r[dr->n]) {
+                    dr->n++;
+                    return EXIT_FAILURE;
+                }
+                dr->n++;
+            }
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
+void sim_workspace_ds_recoils_free(sim_workspace *ws) {
+    for(size_t i = 0; i < ws->n_ds_recoils; i++) {
+        ds_recoil *dr = &ws->ds_recoils[i];
+        for(size_t j = 0; j < dr->n; j++) {
+            sim_reaction_free(dr->sim_r[j]);
+            if(dr->r[j]) {
+                dr->r[j]->nucl_stop = NULL;
+                dr->r[j]->ion_gsto = NULL;
+            }
+            reaction_free(dr->r[j]);
+        }
+        free(dr->r);
+        free(dr->sim_r);
+    }
+    free(ws->ds_recoils);
+    ws->ds_recoils = NULL;
+    ws->n_ds_recoils = 0;
+}
+
 sim_workspace *sim_workspace_init(const jibal *jibal, const simulation *sim, const detector *det) {
     if(!jibal || !sim || !det) {
         jabs_message(MSG_ERROR,  "No JIBAL, sim or det. Guru thinks: %p, %p %p.\n", jibal, sim, det);
@@ -140,6 +231,13 @@ sim_workspace *sim_workspace_init(const jibal *jibal, const simulation *sim, con
 
     sim_workspace_calculate_number_of_bricks(ws);
     sim_workspace_init_reactions(ws);
+    if(ws->params->ds) {
+        ws->screening_incident = sim_workspace_screening_incident_new(ws);
+        if(!ws->screening_incident || sim_workspace_ds_recoils_init(ws)) {
+            sim_workspace_free(ws);
+            return NULL;
+        }
+    }
 
     if(ws->params->cs_adaptive) { /* Actually integrate, allocate workspace for this */
         DEBUGMSG("cs_n_steps = 0, allocating integration workspace w_int_cs with %zu max intervals.", ws->params->int_cs_max_intervals);
@@ -184,6 +282,8 @@ void sim_workspace_free(sim_workspace *ws) {
         sim_reaction_free(ws->reactions[i]);
     }
     free(ws->reactions);
+    free(ws->screening_incident);
+    sim_workspace_ds_recoils_free(ws);
     gsl_integration_workspace_free(ws->w_int_cs);
     gsl_integration_workspace_free(ws->w_int_cs_stragg);
     jabs_histogram_free(ws->histo_sum);
@@ -309,9 +409,13 @@ void sim_workspace_histograms_reset(sim_workspace *ws) {
 }
 
 size_t sim_workspace_histograms_calculate(sim_workspace *ws) {
+    return sim_workspace_histograms_calculate_reactions(ws, ws->reactions, ws->n_reactions);
+}
+
+size_t sim_workspace_histograms_calculate_reactions(sim_workspace *ws, sim_reaction **reactions, size_t n_reactions) {
     size_t n_meaningful = 0;
-    for(size_t i = 0; i < ws->n_reactions; i++) {
-        sim_reaction *r = ws->reactions[i];
+    for(size_t i = 0; i < n_reactions; i++) {
+        sim_reaction *r = reactions[i];
         if(!r)
             continue;
         assert(r->last_brick < r->n_bricks);

@@ -800,13 +800,17 @@ int simulate_reaction(const ion *incident, const depth depth_start, sim_workspac
 }
 
 int simulate(const ion *incident, const depth depth_start, sim_workspace *ws, const sample *sample) {
+    return simulate_reactions(incident, depth_start, ws, sample, ws->reactions, ws->n_reactions);
+}
+
+int simulate_reactions(const ion *incident, const depth depth_start, sim_workspace *ws, const sample *sample, sim_reaction **reactions, size_t n_reactions) {
     DEBUGMSG("Starting simulate(ion = %s (E = %.3lf keV, S = %.3lf keV, angles = %.3lf deg, %.3lf deg in sample), depth_start = %g tfu (i = %zu), ...)",
             incident->isotope->name, incident->E / C_KEV, C_FWHM * sqrt(incident->S) / C_KEV, incident->theta / C_DEG, incident->phi / C_DEG,
             depth_start.x / C_TFU, depth_start.i);
     geostragg_vars g = geostragg_vars_calculate(incident, ws->sim->sample_theta, ws->sim->sample_phi,
                                                 ws->det, ws->sim->beam_aperture,
                                                 ws->params->geostragg, ws->params->beta_manual);
-    des_table *dt = des_table_compute(&ws->stop, &ws->stragg, ws->params, sample, incident, depth_start, ws->emin, ws->ds_beam_loss_angle); /* Depth, energy and straggling of incident ion */
+    des_table *dt = des_table_compute(&ws->stop, &ws->stragg, ws->params, sample, incident, depth_start, ws->emin, ws->ds_beam_loss_angle, ws->screening_incident); /* Depth, energy and straggling of incident ion */
     if(!dt) {
         jabs_message(MSG_ERROR, "DES table computation failed.\n");
         return -1;
@@ -815,8 +819,8 @@ int simulate(const ion *incident, const depth depth_start, sim_workspace *ws, co
     des_table_print(stderr, dt);
 #endif
     int error = FALSE;
-    for(size_t i_reaction = 0; i_reaction < ws->n_reactions; i_reaction++) {
-        sim_reaction *sim_r = ws->reactions[i_reaction];
+    for(size_t i_reaction = 0; i_reaction < n_reactions; i_reaction++) {
+        sim_reaction *sim_r = reactions[i_reaction];
         DEBUGMSG("Simulating reaction i_reaction = %zu type %s target %s (i_isotope = %zu, i_jibal = %zu) product %s (i_jibal = %zu)",
                 i_reaction, reaction_type_to_string(sim_r->r->type),
                 sim_r->r->target->name, sim_r->i_isotope, sim_r->r->target->i,
@@ -836,8 +840,8 @@ int simulate(const ion *incident, const depth depth_start, sim_workspace *ws, co
     if(error) {
         return -1;
     }
-    size_t n_meaningful = sim_workspace_histograms_calculate(ws);
-    DEBUGMSG("Finished simulate(), %zu out of %zu reactions managed to actually produce something.", n_meaningful, ws->n_reactions);
+    size_t n_meaningful = sim_workspace_histograms_calculate_reactions(ws, reactions, n_reactions);
+    DEBUGMSG("Finished simulate(), %zu out of %zu reactions managed to actually produce something.", n_meaningful, n_reactions);
     return (int)n_meaningful;
 }
 
@@ -1127,6 +1131,7 @@ typedef struct ds_trajectory_index { /* First scattering of a dual scattering tr
     int i_polar;
     size_t i_isotope;
     int i_azi;
+    int recoil; /* -1: incident beam scatters first. Otherwise recoil-first trajectory, index of ws->ds_recoils (i_isotope is then the target isotope of the ERD reaction). */
 } ds_trajectory_index;
 
 static sim_workspace *ds_workspace_clone(const sim_workspace *ws) { /* Workspace for dual scattering trajectories calculated in another thread, in the same state as ws (see simulate_with_ds()) */
@@ -1160,9 +1165,24 @@ static void ds_workspaces_free(sim_workspace **wss, int n_threads) { /* Frees wo
     free(wss);
 }
 
-static void ds_workspaces_sum(sim_workspace **wss, int n_threads) { /* Adds dual scattering spectra of other threads to the original workspace, in a fixed order */
+static void ds_histogram_add(jabs_histogram *h, const jabs_histogram *h_add) {
+    if(!h || !h_add) {
+        return;
+    }
+    for(size_t j = 0; j < h->n && j < h_add->n; j++) {
+        h->bin[j] += h_add->bin[j];
+    }
+}
+
+static void ds_workspaces_sum(sim_workspace **wss, int n_threads) { /* Adds dual scattering spectra of other threads to the original workspace, in a fixed order. Then spectra of recoil-first trajectories are added to the ERD reactions. */
     sim_workspace *ws = wss[0];
     for(int i = 1; i < n_threads; i++) {
+        for(size_t i_recoil = 0; i_recoil < ws->n_ds_recoils && i_recoil < wss[i]->n_ds_recoils; i_recoil++) {
+            const ds_recoil *dr = &ws->ds_recoils[i_recoil], *dr_t = &wss[i]->ds_recoils[i_recoil];
+            for(size_t j = 0; j < dr->n && j < dr_t->n; j++) {
+                ds_histogram_add(dr->sim_r[j]->histo_ds, dr_t->sim_r[j]->histo_ds);
+            }
+        }
         for(size_t i_reaction = 0; i_reaction < ws->n_reactions; i_reaction++) {
             jabs_histogram *h = ws->reactions[i_reaction]->histo_ds;
             const jabs_histogram *h_t = wss[i]->reactions[i_reaction]->histo_ds;
@@ -1174,6 +1194,14 @@ static void ds_workspaces_sum(sim_workspace **wss, int n_threads) { /* Adds dual
             }
         }
     }
+    for(size_t i_recoil = 0; i_recoil < ws->n_ds_recoils; i_recoil++) {
+        const ds_recoil *dr = &ws->ds_recoils[i_recoil];
+        sim_reaction *sim_erd = ws->reactions[dr->i_erd];
+        for(size_t j = 0; j < dr->n; j++) {
+            ds_histogram_add(sim_erd->histo_ds, dr->sim_r[j]->histo_ds);
+            sim_erd->n_convolution_calls += dr->sim_r[j]->n_convolution_calls;
+        }
+    }
 }
 
 int simulate_with_ds(sim_workspace *ws) {
@@ -1182,7 +1210,8 @@ int simulate_with_ds(sim_workspace *ws) {
         return EXIT_FAILURE;
     }
     const double fluence = ws->fluence;
-    if(ws->params->ds && ws->params->ds_beam_loss) { /* Single scattering with incident beam attenuated by dual scattering. Small angles are not included, since most of those trajectories are rejected by the path length criterion, i.e. they are still single scattering. */
+    const int ds = ws->params->ds && sim_cs_ds(ws->sim) != JABS_CS_NONE; /* cs_ds none disables dual scattering */
+    if(ds && ws->params->ds_beam_loss) { /* Single scattering with incident beam attenuated by dual scattering. Small angles are not included, since most of those trajectories are rejected by the path length criterion, i.e. they are still single scattering. */
         ws->ds_beam_loss_angle = ws->params->ds_small_angle_max;
     }
     int status = simulate_with_roughness(ws);
@@ -1190,7 +1219,7 @@ int simulate_with_ds(sim_workspace *ws) {
     if(status < 0) {
         return EXIT_FAILURE;
     }
-    if(!ws->params->ds) {
+    if(!ds) { /* Dual scattering spectra (if allocated) remain zero */
         sim_workspace_calculate_sum_spectra(ws);
         return sim_workspace_calculate_pileup(ws);
     }
@@ -1210,9 +1239,14 @@ int simulate_with_ds(sim_workspace *ws) {
     const int n_bins = ds_steps_small + ds_steps_polar;
     const size_t n_isotopes = ws->sample->n_isotopes;
     const size_t n_traj = n_bins * n_isotopes; /* First scattering: polar angle bin and target isotope */
+    const size_t n_recoils = ws->n_ds_recoils; /* Recoil-first trajectories: recoil of each ERD reaction, recoil angles from 0 to 90 deg in ds_steps_polar bins */
+    const int n_bins_recoil = n_recoils ? ds_steps_polar : 0;
+    const double recoil_step = C_PI_2 / ds_steps_polar;
+    const size_t n_traj_recoil = n_bins_recoil * n_recoils;
     double *bin_low = malloc(n_bins * sizeof(double));
     double *bin_high = malloc(n_bins * sizeof(double));
-    ds_weight *weights = malloc(n_traj * sizeof(ds_weight));
+    ds_weight *weights = malloc((n_traj + n_traj_recoil) * sizeof(ds_weight));
+    ds_weight *weights_recoil = weights + n_traj; /* Recoil-first, weights_recoil[i_polar * n_recoils + i_recoil] */
     if(!bin_low || !bin_high || !weights) {
         free(bin_low);
         free(bin_high);
@@ -1248,6 +1282,9 @@ int simulate_with_ds(sim_workspace *ws) {
         }
     }
     const int ds_small_angles = ds_first_small || ds_second_small;
+    if(ws->progress && n_recoils) {
+        jabs_message(MSG_INFO, "Dual scattering includes recoils scattered towards the detector (recoil first) for %zu ERD reaction%s.\n", n_recoils, n_recoils == 1 ? "" : "s");
+    }
     const int n_cone_polar = ds_second_small ? ws->params->ds_small_angle_steps : 0;
     const int n_cone_azi = ds_steps_azi;
     const double cone_log_step = n_cone_polar ? log(ds_angle_max / ds_small_angle_min) / n_cone_polar : 0.0;
@@ -1272,6 +1309,12 @@ int simulate_with_ds(sim_workspace *ws) {
     const int ms_spread_orig = ws->ms_spread;
     ws->ms_spread = FALSE; /* Energy spread due to multiple scattering is not calculated for dual scattering trajectories (straggling is) */
     ws->ds_running = TRUE; /* Spectra from here on are convoluted into dual scattering histograms */
+    for(size_t i_recoil = 0; i_recoil < ws->n_ds_recoils; i_recoil++) { /* Recoil-first spectra are collected here first, then added to ERD reactions (ds_workspaces_sum()) */
+        const ds_recoil *dr = &ws->ds_recoils[i_recoil];
+        for(size_t j = 0; j < dr->n; j++) {
+            jabs_histogram_reset(dr->sim_r[j]->histo_ds);
+        }
+    }
     const double grazing_inverse_cosine_max = 1.0 / sin(GSL_MAX_DBL(ws->params->ds_grazing_angle, DUAL_SCATTER_GRAZING_ANGLE_MIN));
     int progress_shown = FALSE;
     const double t_start = jabs_clock();
@@ -1285,7 +1328,7 @@ int simulate_with_ds(sim_workspace *ws) {
     }
 #endif
     sim_workspace **wss = calloc(n_threads, sizeof(sim_workspace *)); /* Workspace of each thread, wss[0] is ws */
-    ds_trajectory_index *trajs = malloc(n_isotopes * (n_bins * ds_steps_azi + n_cone_polar * n_cone_azi) * sizeof(ds_trajectory_index)); /* Trajectories of one depth step */
+    ds_trajectory_index *trajs = malloc((n_isotopes * (n_bins * ds_steps_azi + n_cone_polar * n_cone_azi) + n_recoils * (n_bins_recoil * ds_steps_azi + n_cone_polar * n_cone_azi)) * sizeof(ds_trajectory_index)); /* Trajectories of one depth step */
     if(!wss || !trajs) {
         free(wss);
         free(trajs);
@@ -1361,13 +1404,33 @@ int simulate_with_ds(sim_workspace *ws) {
                     if(ds_polar_sub >= theta_max) { /* Substeps of the bin above maximum scattering angle do not contribute (cross section is not defined there) */
                         continue;
                     }
-                    cs += jibal_cross_section_rbs(incident, target, ds_polar_sub, E_mean, JIBAL_CS_ANDERSEN) * sin(ds_polar_sub) / (ds_steps_polar_substeps * 1.0);
+                    cs += screening_model_cross_section_rbs(&ws->screening_incident[i], incident, target, ds_polar_sub, E_mean) * sin(ds_polar_sub) / (ds_steps_polar_substeps * 1.0);
                 }
                 dw->fluence = c * cs * thick_step * ion1.inverse_cosine_theta * (2.0 * C_PI) * ds_polar_step; /* Fraction of incident ions scattered into this polar angle bin */
                 dw->skip = FALSE;
             }
         }
         ds_weights_skip_smallest(weights, n_traj, ws->params->ds_skip_fraction);
+        for(int i_polar = 0; i_polar < n_bins_recoil; i_polar++) { /* Weights of recoil-first trajectories, cross section of the ERD reaction */
+            for(size_t i_recoil = 0; i_recoil < n_recoils; i_recoil++) {
+                ds_weight *dw = &weights_recoil[i_polar * n_recoils + i_recoil];
+                dw->fluence = 0.0;
+                dw->skip = TRUE;
+                const sim_reaction *sim_erd = ws->reactions[ws->ds_recoils[i_recoil].i_erd];
+                const double c = get_conc(ws->sample, d_halfdepth, sim_erd->i_isotope);
+                if(c < ABUNDANCE_THRESHOLD || E_mean < sim_erd->r->E_min || E_mean > sim_erd->r->E_max) {
+                    continue;
+                }
+                double cs = 0.0;
+                for(int polar_substep = 0; polar_substep < ds_steps_polar_substeps; polar_substep++) {
+                    const double phi_sub = recoil_step * (i_polar + (polar_substep + 0.5) / (ds_steps_polar_substeps * 1.0));
+                    cs += screening_model_cross_section_erd(&sim_erd->screening, incident, sim_erd->r->target, phi_sub, E_mean) * sin(phi_sub) / (ds_steps_polar_substeps * 1.0);
+                }
+                dw->fluence = c * cs * thick_step * ion1.inverse_cosine_theta * (2.0 * C_PI) * recoil_step; /* Fraction of incident ions producing recoils into this polar angle bin */
+                dw->skip = (dw->fluence <= 0.0);
+            }
+        }
+        ds_weights_skip_smallest(weights_recoil, n_traj_recoil, ws->params->ds_skip_fraction);
         int n_traj_step = 0;
         for(int i_polar = 0; i_polar < n_bins; i_polar++) {
             for(size_t i = 0; i < n_isotopes; i++) {
@@ -1375,7 +1438,7 @@ int simulate_with_ds(sim_workspace *ws) {
                     continue;
                 }
                 for(int i_azi = 0; i_azi < ds_steps_azi; i_azi++) {
-                    trajs[n_traj_step++] = (ds_trajectory_index) {.i_polar = i_polar, .i_isotope = i, .i_azi = i_azi};
+                    trajs[n_traj_step++] = (ds_trajectory_index) {.i_polar = i_polar, .i_isotope = i, .i_azi = i_azi, .recoil = -1};
                 }
             }
         }
@@ -1385,7 +1448,26 @@ int simulate_with_ds(sim_workspace *ws) {
             }
             for(int i_cone = 0; i_cone < n_cone_polar; i_cone++) {
                 for(int i_azi = 0; i_azi < n_cone_azi; i_azi++) {
-                    trajs[n_traj_step++] = (ds_trajectory_index) {.i_polar = n_bins + i_cone, .i_isotope = i, .i_azi = i_azi};
+                    trajs[n_traj_step++] = (ds_trajectory_index) {.i_polar = n_bins + i_cone, .i_isotope = i, .i_azi = i_azi, .recoil = -1};
+                }
+            }
+        }
+        for(size_t i_recoil = 0; i_recoil < n_recoils; i_recoil++) { /* Recoil-first trajectories, grid of recoil angles and cone around detector direction */
+            const size_t i_target = ws->reactions[ws->ds_recoils[i_recoil].i_erd]->i_isotope;
+            for(int i_polar = 0; i_polar < n_bins_recoil; i_polar++) {
+                if(weights_recoil[i_polar * n_recoils + i_recoil].skip) {
+                    continue;
+                }
+                for(int i_azi = 0; i_azi < ds_steps_azi; i_azi++) {
+                    trajs[n_traj_step++] = (ds_trajectory_index) {.i_polar = i_polar, .i_isotope = i_target, .i_azi = i_azi, .recoil = (int)i_recoil};
+                }
+            }
+            if(i_target >= n_isotopes || get_conc(ws->sample, d_halfdepth, i_target) < ABUNDANCE_THRESHOLD) {
+                continue;
+            }
+            for(int i_cone = 0; i_cone < n_cone_polar; i_cone++) {
+                for(int i_azi = 0; i_azi < n_cone_azi; i_azi++) {
+                    trajs[n_traj_step++] = (ds_trajectory_index) {.i_polar = n_bins_recoil + i_cone, .i_isotope = i_target, .i_azi = i_azi, .recoil = (int)i_recoil};
                 }
             }
         }
@@ -1400,14 +1482,35 @@ int simulate_with_ds(sim_workspace *ws) {
             sim_workspace *ws_t = ws;
 #endif
             const ds_trajectory_index *ti = &trajs[k];
-            const double polar_offset = ds_sample_offset(i_depth, ds_offset_index(ti->i_polar, ds_steps_small, ds_steps_polar, ws->params->ds_small_angle_steps), DUAL_SCATTER_SAMPLE_ALPHA_POLAR, DUAL_SCATTER_SAMPLE_SHIFT_POLAR); /* Position of sample point inside polar angle bin */
-            const double azi_offset = ds_sample_offset(i_depth, ds_offset_index(ti->i_polar, ds_steps_small, ds_steps_polar, ws->params->ds_small_angle_steps), DUAL_SCATTER_SAMPLE_ALPHA_AZI, DUAL_SCATTER_SAMPLE_SHIFT_AZI); /* Offset of azimuthal angles (in steps) */
+            const int recoil = (ti->recoil >= 0);
+            const int offset_index = recoil ? ds_steps_polar + 2 * ws->params->ds_small_angle_steps + ti->i_polar : ds_offset_index(ti->i_polar, ds_steps_small, ds_steps_polar, ws->params->ds_small_angle_steps); /* Recoil-first bins have sequences of their own */
+            const double polar_offset = ds_sample_offset(i_depth, offset_index, DUAL_SCATTER_SAMPLE_ALPHA_POLAR, DUAL_SCATTER_SAMPLE_SHIFT_POLAR); /* Position of sample point inside polar angle bin */
+            const double azi_offset = ds_sample_offset(i_depth, offset_index, DUAL_SCATTER_SAMPLE_ALPHA_AZI, DUAL_SCATTER_SAMPLE_SHIFT_AZI); /* Offset of azimuthal angles (in steps) */
             const jibal_isotope *target = ws->sample->isotopes[ti->i_isotope];
-            const int cone = (ti->i_polar >= n_bins);
-            double ds_polar; /* First scattering angle */
+            const int cone = (ti->i_polar >= (recoil ? n_bins_recoil : n_bins));
+            double ds_polar; /* First scattering angle (recoil angle for recoil-first trajectories) */
             double weight; /* Fraction of incident ions scattered into this direction (solid angle element) */
             rot_vect v2; /* Direction after first scattering */
-            if(cone) { /* Second scattering angle (to detector) and azimuth around detector direction are sampled */
+            if(recoil) {
+                const sim_reaction *sim_erd = ws->reactions[ws->ds_recoils[ti->recoil].i_erd];
+                if(cone) {
+                    const double theta2 = ds_small_angle_min * exp(cone_log_step * ((ti->i_polar - n_bins_recoil) + polar_offset));
+                    const double phi2 = C_2PI * (ti->i_azi + azi_offset) / (n_cone_azi * 1.0);
+                    v2 = rot_vect_deflect(v_det, theta2, phi2);
+                    ds_polar = rot_vect_angle(v_in, v2);
+                    if(ds_polar >= C_PI_2 || E_mean < sim_erd->r->E_min || E_mean > sim_erd->r->E_max) { /* Recoil not possible */
+                        continue;
+                    }
+                    const double c = get_conc(ws->sample, d_halfdepth, ti->i_isotope);
+                    const double cs = screening_model_cross_section_erd(&sim_erd->screening, incident, target, ds_polar, E_mean);
+                    weight = c * cs * thick_step * inverse_cosine_in * sin(theta2) * theta2 * cone_log_step * C_2PI / (n_cone_azi * 1.0);
+                } else {
+                    ds_polar = recoil_step * (ti->i_polar + polar_offset);
+                    const double ds_azi = C_2PI * (ti->i_azi + azi_offset) / (ds_steps_azi * 1.0);
+                    v2 = rot_vect_deflect(v_in, ds_polar, ds_azi);
+                    weight = weights_recoil[ti->i_polar * n_recoils + ti->recoil].fluence / (1.0 * ds_steps_azi);
+                }
+            } else if(cone) { /* Second scattering angle (to detector) and azimuth around detector direction are sampled */
                 const double theta2 = ds_small_angle_min * exp(cone_log_step * ((ti->i_polar - n_bins) + polar_offset));
                 const double phi2 = C_2PI * (ti->i_azi + azi_offset) / (n_cone_azi * 1.0);
                 v2 = rot_vect_deflect(v_det, theta2, phi2);
@@ -1417,7 +1520,7 @@ int simulate_with_ds(sim_workspace *ws) {
                     continue;
                 }
                 const double c = get_conc(ws->sample, d_halfdepth, ti->i_isotope);
-                const double cs = jibal_cross_section_rbs(incident, target, ds_polar, E_mean, JIBAL_CS_ANDERSEN);
+                const double cs = screening_model_cross_section_rbs(&ws->screening_incident[ti->i_isotope], incident, target, ds_polar, E_mean);
                 weight = c * cs * thick_step * inverse_cosine_in * sin(theta2) * theta2 * cone_log_step * C_2PI / (n_cone_azi * 1.0); /* Solid angle sin(theta2) dtheta2 dphi2, theta2 uniform in log */
             } else {
                 const double ds_polar_low = bin_low[ti->i_polar];
@@ -1428,7 +1531,16 @@ int simulate_with_ds(sim_workspace *ws) {
                 weight = weights[ti->i_polar * n_isotopes + ti->i_isotope].fluence / (1.0 * ds_steps_azi);
             }
             ion ion2 = ion1;
-            double K = jibal_kin_rbs(incident->mass, target->mass, ds_polar, '+');
+            double K;
+            if(recoil) { /* Recoil continues instead of the incident ion */
+                const sim_reaction *sim_erd = ws->reactions[ws->ds_recoils[ti->recoil].i_erd];
+                ion_set_isotope(&ion2, sim_erd->p.isotope);
+                ion2.nucl_stop = sim_erd->p.nucl_stop;
+                ion2.ion_gsto = sim_erd->p.ion_gsto;
+                K = jibal_kin_erd(incident->mass, target->mass, ds_polar);
+            } else {
+                K = jibal_kin_rbs(incident->mass, target->mass, ds_polar, '+');
+            }
             ion2.E *= K;
             ion2.S *= pow2(K);
             double theta_v2, phi_v2;
@@ -1440,7 +1552,7 @@ int simulate_with_ds(sim_workspace *ws) {
             ws_t->fluence = weight * fluence;
             ws_t->ds_traj.x1 = d_halfdepth.x;
             ws_t->ds_traj.l1 = d_halfdepth.x * inverse_cosine_in;
-            ws_t->ds_traj.first_small = (ds_polar < ds_angle_max);
+            ws_t->ds_traj.first_small = !recoil && (ds_polar < ds_angle_max); /* Recoil-first trajectories have no corresponding single scattering with a small first angle */
             ws_t->ds_traj.active = ds_small_angles;
             ws_t->ds_traj.lateral = ds_lateral;
             double scatangle = scattering_angle(&ion2, ws->sim->sample_theta, ws->sim->sample_phi, ws->det);
@@ -1448,7 +1560,13 @@ int simulate_with_ds(sim_workspace *ws) {
                 DEBUGMSG("DS polar %.3lf, scatter %.3lf, cone %i", ds_polar/C_DEG, scatangle/C_DEG, cone);
             }
             if(cone || scatangle > ds_angle_max * (1.0 - 1e-6)) { /* Directions close to detector direction are calculated only in the cone */
-                int n_ok = simulate(&ion2, d_halfdepth, ws_t, ws->sample);
+                int n_ok;
+                if(recoil) {
+                    const ds_recoil *dr = &ws_t->ds_recoils[ti->recoil];
+                    n_ok = simulate_reactions(&ion2, d_halfdepth, ws_t, ws->sample, dr->sim_r, dr->n);
+                } else {
+                    n_ok = simulate(&ion2, d_halfdepth, ws_t, ws->sample);
+                }
                 n_traj_done++;
                 if(n_ok < 0) {
 #pragma omp atomic write

@@ -44,17 +44,19 @@ typedef struct reaction_point {
 
 typedef enum jabs_reaction_cs {
     JABS_CS_NONE = 0,
-    JABS_CS_RUTHERFORD = 1,
-    JABS_CS_ANDERSEN = 2,
-    JABS_CS_UNIVERSAL = 3,
-    JABS_CS_LECUYER = 4,
-    JABS_CS_THOMASFERMI = 5,
-    JABS_CS_NLH = 6,
-    JABS_CS_TEST = 7,
+    JABS_CS_AUTO = 1, /* Default: for reactions and cs_rbs/cs_erd the JIBAL default, for cs_ds same as cs_rbs. Resolved when used (sim_cs(), sim_cs_ds()). */
+    JABS_CS_RUTHERFORD = 2,
+    JABS_CS_ANDERSEN = 3,
+    JABS_CS_UNIVERSAL = 4,
+    JABS_CS_LECUYER = 5,
+    JABS_CS_THOMASFERMI = 6,
+    JABS_CS_NLH = 7,
+    JABS_CS_TEST = 8,
 } jabs_reaction_cs;
 
 static const jibal_option jabs_cs_types[] = {
         {JIBAL_OPTION_STR_NONE, JABS_CS_NONE},
+        {"auto", JABS_CS_AUTO},
         {"Rutherford", JABS_CS_RUTHERFORD},
         {"Andersen", JABS_CS_ANDERSEN},
         {"Universal", JABS_CS_UNIVERSAL},

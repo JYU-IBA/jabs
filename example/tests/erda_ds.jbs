@@ -1,0 +1,15 @@
+#!/usr/bin/env jabs
+# ERD with dual scattering. Includes recoil-first trajectories (recoils of ERD reactions scattered towards the detector).
+set ion 35Cl
+set energy 10MeV
+set det theta 40deg
+set alpha 70deg
+set det resolution 100keV
+set sample C0.5H0.5 1000tfu Si 20000tfu
+add reactions ERD
+add reactions RBS
+set ds true
+simulate
+save spectra "erda_ds_out.csv"
+test roi [100:450] 1.92148e+08 1e-2
+test roi [550:700] 2.01678e+08 2e-3

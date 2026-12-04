@@ -45,8 +45,11 @@ simulation *sim_init(jibal *jibal) {
     sim->params = sim_calc_params_defaults(NULL);
     sim->rbs = TRUE;
     sim->erd = TRUE;
-    sim->cs_rbs = jabs_reaction_cs_from_jibal_cs(jibal->config->cs_rbs);
-    sim->cs_erd = jabs_reaction_cs_from_jibal_cs(jibal->config->cs_erd);
+    sim->cs_rbs = JABS_CS_AUTO;
+    sim->cs_erd = JABS_CS_AUTO;
+    sim->cs_ds = JABS_CS_AUTO;
+    sim->cs_rbs_jibal = jabs_reaction_cs_from_jibal_cs(jibal->config->cs_rbs);
+    sim->cs_erd_jibal = jabs_reaction_cs_from_jibal_cs(jibal->config->cs_erd);
     ion_reset(&sim->ion);
     sim_det_add(sim, detector_default(NULL));
     return sim;
@@ -75,12 +78,16 @@ void sim_free(simulation *sim) {
 
 jabs_reaction_cs sim_cs(const simulation *sim, const reaction_type type) {
     if(type == REACTION_RBS || type == REACTION_RBS_ALT) {
-        return sim->cs_rbs;
+        return sim->cs_rbs == JABS_CS_AUTO ? sim->cs_rbs_jibal : sim->cs_rbs;
     }
     if(type == REACTION_ERD) {
-        return sim->cs_erd;
+        return sim->cs_erd == JABS_CS_AUTO ? sim->cs_erd_jibal : sim->cs_erd;
     }
     return JABS_CS_NONE;
+}
+
+jabs_reaction_cs sim_cs_ds(const simulation *sim) {
+    return sim->cs_ds == JABS_CS_AUTO ? sim_cs(sim, REACTION_RBS) : sim->cs_ds;
 }
 
 reaction *sim_reaction_make_from_argv(const jibal *jibal, const simulation *sim, int *argc, char * const **argv) {
@@ -88,7 +95,7 @@ reaction *sim_reaction_make_from_argv(const jibal *jibal, const simulation *sim,
     if(!r) {
         return NULL;
     }
-    if(r->cs == JABS_CS_NONE) {
+    if(r->cs == JABS_CS_NONE || r->cs == JABS_CS_AUTO) {
         jabs_reaction_cs cs = sim_cs(sim, r->type);
         r->cs = cs;
         jabs_message(MSG_DEBUG, "Reaction cross section not given, assuming default for %s: %s.\n", reaction_type_to_string(r->type), jabs_reaction_cs_to_string(cs));

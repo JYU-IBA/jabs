@@ -28,7 +28,8 @@
 extern "C" {
 #endif
 
-int simulate(const ion *incident, depth depth_start, sim_workspace *ws, const sample *sample);
+int simulate(const ion *incident, depth depth_start, sim_workspace *ws, const sample *sample); /* Simulates reactions of ws */
+int simulate_reactions(const ion *incident, depth depth_start, sim_workspace *ws, const sample *sample, sim_reaction **reactions, size_t n_reactions);
 void simulate_reaction_ms(const sim_workspace *ws, const sim_reaction *sim_r, const ion *incident, double P_foil, brick *b); /* Calculates multiple scattering energy spread for brick b */
 double ds_lateral_conc(const sim_workspace *ws, const sample *sample, size_t i_isotope, const ion *incident, double x); /* Concentration averaged over depth spread caused by lateral spread of ions in dual scattering */
 int simulate_reaction(const ion *incident, depth depth_start, sim_workspace *ws, const sample *sample, const des_table *dt, const geostragg_vars *g, sim_reaction *sim_r);

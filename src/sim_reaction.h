@@ -17,6 +17,7 @@
 #include "reaction.h"
 #include "ion.h"
 #include "brick.h"
+#include "screening.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,10 +52,12 @@ typedef struct sim_reaction {
     reaction_point *cs_table; /* precalculated screening corrections from emin to emax, n_cs_table points */
     size_t n_cs_table;
     double cs_estep; /* calculated by sim_reaction_recalculate_screening_table(), step size based on n_cs_table */
+    screening_model screening; /* Screening of RBS and ERD cross sections, set by sim_reaction_init_screening(). Screening tables (e.g. Universal) work at any angle and energy. */
 } sim_reaction; /* Workspace for a single reaction. Yes, the naming is confusing. */
 
 sim_reaction *sim_reaction_init(const sample *sample, const detector *det, const reaction *r, size_t n_channels, size_t n_bricks, int ds); /* If ds is TRUE, histogram for dual scattering is allocated */
 void sim_reaction_free(sim_reaction *sim_r);
+int sim_reaction_init_screening(sim_reaction *sim_r); /* Gets screening table (e.g. Universal) for RBS and ERD reactions, if the cross section model needs one. Called by sim_reaction_init(). */
 int sim_reaction_recalculate_internal_variables(sim_reaction *sim_r, const sim_calc_params *params, double theta, double emin, double emin_incident, double emax_incident);
 int sim_reaction_recalculate_screening_table(sim_reaction *sim_r);
 void sim_reaction_reset_screening_table(sim_reaction *sim_r);

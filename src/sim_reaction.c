@@ -59,7 +59,16 @@ sim_reaction *sim_reaction_init(const sample *sample, const detector *det, const
     assert(p->ion_gsto);
     assert(p->ion_gsto->incident = p->isotope);
     sim_reaction_set_cross_section_by_type(sim_r);
+    sim_reaction_init_screening(sim_r); /* Failure (no table) is reported by sim_reaction_recalculate_internal_variables() */
     return sim_r;
+}
+
+int sim_reaction_init_screening(sim_reaction *sim_r) {
+    const reaction *r = sim_r->r;
+    if(r->type != REACTION_RBS && r->type != REACTION_RBS_ALT && r->type != REACTION_ERD) {
+        return screening_model_init(&sim_r->screening, JABS_CS_NONE, r->incident, r->target);
+    }
+    return screening_model_init(&sim_r->screening, r->cs, r->incident, r->target);
 }
 
 void sim_reaction_free(sim_reaction *sim_r) {
@@ -134,7 +143,13 @@ int sim_reaction_recalculate_internal_variables(sim_reaction *sim_r, const sim_c
         sim_r->lecuyer_factor = 48.73 * C_EV * incident->Z * pow(target->Z, 4.0/3.0); /* Factor 0.049 given in NIM 160 (1979) 337-346 */
     }
     if(sim_r->r->cs != JABS_CS_NONE && (type == REACTION_RBS || type == REACTION_RBS_ALT || type == REACTION_ERD)) {
-        if(params->screening_tables || sim_r->r->cs == JABS_CS_UNIVERSAL || sim_r->r->cs == JABS_CS_THOMASFERMI || sim_r->r->cs == JABS_CS_NLH) { /* Universal etc need to be precalculated to be remotely useful. Forcing it! */
+        if(screening_potential(sim_r->r->cs) != POTENTIAL_NONE) { /* Universal etc are evaluated from screening tables (any angle and energy) */
+            sim_reaction_reset_screening_table(sim_r);
+            if(!sim_r->screening.t) {
+                jabs_message(MSG_ERROR, "No screening table for reaction %s.\n", reaction_name(sim_r->r));
+                return EXIT_FAILURE;
+            }
+        } else if(params->screening_tables) {
             if(sim_reaction_recalculate_screening_table(sim_r)) {
                 jabs_message(MSG_ERROR, "Recalculating screening table for reaction %s failed.\n", reaction_name(sim_r->r));
                 DEBUGMSG("Recalculating screening table for reaction %s failed.", reaction_name(sim_r->r));
@@ -156,6 +171,9 @@ int sim_reaction_recalculate_internal_variables(sim_reaction *sim_r, const sim_c
 int sim_reaction_recalculate_screening_table(sim_reaction *sim_r) {
     jabs_reaction_cs cs = sim_r->r->cs;
     sim_reaction_reset_screening_table(sim_r);
+    if(sim_r->screening.t) { /* Screening table (2D) is used instead */
+        return EXIT_SUCCESS;
+    }
     scatint_params *sp = NULL;
     size_t n = SCREENING_TABLE_SIZE; /* TODO: make more clever */
     potential_type pt = POTENTIAL_NONE;
@@ -300,6 +318,9 @@ double sim_reaction_cross_section_rutherford(const sim_reaction *sim_r, double E
         return 0.0;
     const double E_cm = sim_r->E_cm_ratio * E;
     double sigma_r = sim_r->cs_constant / pow2(E_cm) ;
+    if(sim_r->screening.t) {
+        return sigma_r * screening_table_eval(sim_r->screening.t, E_cm * sim_r->screening.E_rel_factor, sim_r->theta_cm);
+    }
     if(sim_r->cs_table) {
         return sigma_r * sim_reaction_evaluate_screening_table(sim_r, E);
     }

@@ -166,55 +166,63 @@ double apsis_f (double x, void *p) {
 }
 
 
-int apsis(scatint_params *params) {
-    int status;
-    int iter = 0, max_iter = 100;
+int apsis(scatint_params *params) { /* Distance of closest approach R (root of apsis_f), relative accuracy APSIS_ACCURACY */
     gsl_function F;
     F.function = &apsis_f;
     F.params = params;
     double x_lo = IMPACT_MIN, x_hi = IMPACT_MAX;
-    const gsl_root_fsolver_type *T;
-    gsl_root_fsolver *solver;
-    T = gsl_root_fsolver_brent;
-    solver = gsl_root_fsolver_alloc (T);
-    double r;
-    gsl_root_fsolver_set (solver, &F, x_lo, x_hi);
-    double accuracy = 1e-9;
-    do
-    {
-      iter++;
-      status = gsl_root_fsolver_iterate(solver);
-      r = gsl_root_fsolver_root(solver);
-      x_lo = gsl_root_fsolver_x_lower(solver);
-      x_hi = gsl_root_fsolver_x_upper(solver);
-      status = gsl_root_test_interval (x_lo, x_hi, 0, accuracy);
-#if 0
-      if (status == GSL_SUCCESS)
-        printf ("Converged:\n");
-      printf ("%5d [%.7f, %.7f] %.7f %.7f\n",
-              iter, x_lo, x_hi,
-              r, x_hi - x_lo);
-#endif
-    }
-    while (status == GSL_CONTINUE && iter < max_iter);
-    if(iter == max_iter - 1) {
-        fprintf(stderr, "Max iters reached!\n");
+    gsl_root_fsolver *solver = gsl_root_fsolver_alloc(gsl_root_fsolver_brent);
+    if(!solver) {
         params->R = -1.0;
         return EXIT_FAILURE;
     }
+    gsl_set_error_handler_off();
+    int status = gsl_root_fsolver_set(solver, &F, x_lo, x_hi);
+    double r = 0.0;
+    for(int iter = 0; status == GSL_SUCCESS || status == GSL_CONTINUE; iter++) {
+        if(iter == APSIS_ITER_MAX) {
+            status = GSL_EMAXITER;
+            break;
+        }
+        status = gsl_root_fsolver_iterate(solver);
+        if(status) {
+            break;
+        }
+        r = gsl_root_fsolver_root(solver);
+        x_lo = gsl_root_fsolver_x_lower(solver);
+        x_hi = gsl_root_fsolver_x_upper(solver);
+        status = gsl_root_test_interval(x_lo, x_hi, 0.0, APSIS_ACCURACY);
+        if(status == GSL_SUCCESS) {
+            break;
+        }
+    }
     gsl_root_fsolver_free(solver);
+    if(status != GSL_SUCCESS) {
+        DEBUGMSG("Apsis not found, status %i (%s).", status, gsl_strerror(status));
+        params->R = -1.0;
+        return EXIT_FAILURE;
+    }
     params->R = r;
     return EXIT_SUCCESS;
 }
 
-double scat_theta_f(double x, void *params) {
-     scatint_params *p = (scatint_params *) params;
-    double f = sqrt(apsis_f(x, p));
-    double out = 1.0/(x*x*f);
-    return out;
+double scat_theta_f(double t, void *params) { /* Integrand of the scattering angle with y = R/r = 1 - t^2, nonsingular in [0, 1] */
+    const scatint_params *p = (const scatint_params *) params;
+    if(t < SCATINT_T_MIN) { /* g ~ t^2 is calculated with cancellation near t = 0, but the integrand is constant to O(t^2) there */
+        t = SCATINT_T_MIN;
+    }
+    const double y = 1.0 - t * t;
+    const double sR = p->s / p->R;
+    const double v_R = p->potential(p, p->R); /* g(y) = apsis_f(R/y) - apsis_f(R), written so that terms vanishing at y = 1 do not cancel against 1 */
+    const double yv = y > 0.0 ? y * p->potential(p, p->R / y) : 0.0;
+    const double g = sR * sR * t * t * (2.0 - t * t) + (v_R - yv) / (p->R * p->E_rel);
+    if(g <= 0.0) {
+        return 0.0;
+    }
+    return 2.0 * t / sqrt(g);
 }
 
-int calc_scattering_angle(scatint_params *params) {
+int calc_scattering_angle(scatint_params *params) { /* theta_cm = pi - 2 s int_R^inf dr / (r^2 sqrt(apsis_f(r))) = pi - (2 s / R) int_0^1 scat_theta_f(t) dt */
     double result, error;
     gsl_function F;
     F.function = &scat_theta_f;
@@ -223,17 +231,25 @@ int calc_scattering_angle(scatint_params *params) {
         DEBUGSTR("Could not calculate apsis.");
         return EXIT_FAILURE;
     }
-    DEBUGVERBOSEMSG("Integration from %g to infinity, accuracy %g.", params->R, params->accuracy);
+    double pts[5]; /* Breakpoints where r = R/y is 1/100, 1/10 and 1 screening lengths, the potential varies there and the region is small (in t) when R is small */
+    size_t n_pts = 0;
+    pts[n_pts++] = 0.0;
+    for(double k = 100.0; k >= 1.0; k /= 10.0) {
+        const double y = k * params->R;
+        if(y < 0.5) {
+            pts[n_pts++] = sqrt(1.0 - y);
+        }
+    }
+    pts[n_pts++] = 1.0;
     gsl_set_error_handler_off();
-    int status = gsl_integration_qagiu(&F, params->R, 0, params->accuracy, params->w->limit, params->w, &result, &error);
-    if(status == GSL_ESING) { /* TODO: GSL probably reports an error for a reason. We choose to ignore it here.  */
-        DEBUGSTR("GSL reports a non-integrable singularity or other bad integrand behavior was found in the integration interval.")
+    int status = gsl_integration_qagp(&F, pts, n_pts, 0.0, params->accuracy, params->w->limit, params->w, &result, &error);
+    if(status == GSL_EROUND && error < SCATINT_ROUNDOFF_ACCEPT * fabs(result)) { /* Roundoff prevents reaching the requested accuracy, but the result is accurate enough */
         status = 0;
     }
     DEBUGVERBOSEMSG("result          = % .18f", result);
     DEBUGVERBOSEMSG("estimated error = %.18f", error);
     DEBUGVERBOSEMSG("intervals       = %zu", params->w->size);
-    params->theta_cm = C_PI - 2.0 * params->s * result;
+    params->theta_cm = C_PI - 2.0 * params->s / params->R * result;
     return status;
 }
 
@@ -247,14 +263,15 @@ int cs(scatint_params *p) {
         DEBUGSTR("Failed to calculate angle.");
         return EXIT_FAILURE;
     }
-    scatint_params p2 = *p;
-    p2.s = p->s * 1.00001 + 1e-9;
-    if(calc_scattering_angle(&p2)) {
+    scatint_params p1 = *p, p2 = *p; /* Central difference d(s^2)/d(cos theta). Relative step SCATINT_DERIVATIVE_STEP: a small step amplifies the error of the scattering angle (integral), which is large relative to small angles. */
+    p1.s = p->s * (1.0 - SCATINT_DERIVATIVE_STEP);
+    p2.s = p->s * (1.0 + SCATINT_DERIVATIVE_STEP);
+    if(calc_scattering_angle(&p1) || calc_scattering_angle(&p2)) {
         DEBUGSTR("Failed to calculate angle (with difference).");
         return EXIT_FAILURE;
     }
-    double cos_theta_cm_delta = cos(p2.theta_cm) - cos(p->theta_cm);
-    double sigma_cm = 2.0 * C_PI * (pow2(p2.s)-pow2(p->s))/cos_theta_cm_delta; /* TODO: this is positive diff */
+    double cos_theta_cm_delta = cos(p2.theta_cm) - cos(p1.theta_cm);
+    double sigma_cm = 2.0 * C_PI * (pow2(p2.s)-pow2(p1.s))/cos_theta_cm_delta; /* TODO: this is positive diff */
     sigma_cm *= p->a * p->a / (4.0 * C_PI);
     double theta_lab = atan2(sin(p->theta_cm), (cos(p->theta_cm) + p->m12));
     DEBUGVERBOSEMSG("Sigma conversion from C.M to lab is %g", p->sigma_lab_to_cm_ratio);
@@ -290,39 +307,31 @@ scatint_params *scatint_init(reaction_type rt, potential_type pt, const jibal_is
         free(p);
         return NULL;
     }
+    p->a = scatint_screening_length(pt, incident->Z, target->Z);
     switch(p->pt) {
         case POTENTIAL_BOHR:
-            p->a = screening_length_bohr(incident->Z, target->Z);
             p->potential = potential_bohr;
             break;
         case POTENTIAL_UNIVERSAL:
-            p->a = screening_length_universal(incident->Z, target->Z);
             p->potential = potential_universal;
             break;
         case POTENTIAL_TEST:
-            //p->a = screening_length_test(incident->Z, target->Z, 0.0);
-            p->a = 0.0;
             p->potential = potential_test;
             break;
         case POTENTIAL_ANDERSEN:
-            p->a = screening_length_andersen(incident->Z, target->Z);
             p->potential = potential_andersen;
             break;
         case POTENTIAL_RUTHERFORD:
-            p->a = C_BOHR_RADIUS; /* This can be an arbitrary number (no screening length) but it is best to choose a number comparable to the other models */
             p->potential = potential_rutherford;
             break;
         case POTENTIAL_TF_SOMMERFELD:
-            p->a = screening_length_thomas_fermi(target->Z);
             p->potential = potential_thomas_fermi_sommerfeld;
             break;
         case POTENTIAL_NLH:
-            p->a = 1.0e-10; /* There is no "screening length" in NLH, but some coefficients are given in units of angstrom, so we can do the conversion here */
             p->potential = potential_nlh;
             break;
         case POTENTIAL_NONE:
         default:
-            p->a = 0.0;
             p->potential = NULL;
             break;
     }
@@ -335,7 +344,7 @@ scatint_params *scatint_init(reaction_type rt, potential_type pt, const jibal_is
     p->E_rel = 0.0;
     p->theta_cm = 0.0;
     p->theta_lab = 0.0;
-    p->c = (1.0 / (4.0 * C_PI * C_EPSILON0)) * incident->Z * target->Z * C_E * C_E / p->a;
+    p->c = scatint_energy_scale(pt, incident->Z, target->Z);
     p->Z1 = p->incident->Z;
     p->Z2 = p->target->Z;
     p->m1 = p->incident->mass;
@@ -437,6 +446,9 @@ int s_seek(scatint_params *p, double theta_cm) {
         if(fabs(theta_cm - result) / theta_cm < accuracy) {
             return EXIT_SUCCESS;
         }
+        if(s_high - s_low < 1e-12 * s) { /* Bisection has converged, but theta_cm is not accurate enough. Scattering angle (integral) has relative accuracy params->accuracy, which is larger than accuracy here, and theta_cm(s) is not exactly continuous. */
+            return EXIT_SUCCESS;
+        }
         if(result < theta_cm) {
             s_high = s;
         } else {
@@ -512,6 +524,54 @@ double scatint_sigma_rutherford_cm(const scatint_params *p) {
     return pow2((p->Z1*C_E*p->Z2*C_E)/(4.0*C_PI*C_EPSILON0))*pow2(1.0/(4.0*p->E_cm))*pow4(1.0/sin(p->theta_cm/2.0));
 }
 
+double scatint_screening_length(potential_type pt, int Z1, int Z2) { /* Z1 is incident, Z2 target (of the original reaction, also for ERD) */
+    switch(pt) {
+        case POTENTIAL_BOHR:
+            return screening_length_bohr(Z1, Z2);
+        case POTENTIAL_UNIVERSAL:
+            return screening_length_universal(Z1, Z2);
+        case POTENTIAL_ANDERSEN:
+            return screening_length_andersen(Z1, Z2);
+        case POTENTIAL_RUTHERFORD:
+            return C_BOHR_RADIUS; /* This can be an arbitrary number (no screening length) but it is best to choose a number comparable to the other models */
+        case POTENTIAL_TF_SOMMERFELD:
+            return screening_length_thomas_fermi(Z2);
+        case POTENTIAL_NLH:
+            return 1.0e-10; /* There is no "screening length" in NLH, but some coefficients are given in units of angstrom, so we can do the conversion here */
+        case POTENTIAL_TEST: /* Energy dependent, set by scatint_set_energy() */
+        case POTENTIAL_NONE:
+        default:
+            return 0.0;
+    }
+}
+
+double scatint_energy_scale(potential_type pt, int Z1, int Z2) { /* Energy parameter c (reduced energy E_rel = E_cm / c), zero if not defined */
+    const double a = scatint_screening_length(pt, Z1, Z2);
+    if(a == 0.0) {
+        return 0.0;
+    }
+    return (1.0 / (4.0 * C_PI * C_EPSILON0)) * Z1 * Z2 * C_E * C_E / a;
+}
+
+int scatint_potential_is_universal(potential_type pt) { /* Screening (sigma / sigma_Rutherford) as a function of reduced energy and CM angle does not depend on Z1 and Z2 */
+    return pt == POTENTIAL_BOHR || pt == POTENTIAL_UNIVERSAL || pt == POTENTIAL_ANDERSEN || pt == POTENTIAL_RUTHERFORD || pt == POTENTIAL_TF_SOMMERFELD;
+}
+
+double scatint_screening_cm(scatint_params *p, double E_rel, double theta_cm) { /* Screening factor (cross section relative to Rutherford, same in CM and lab) at reduced energy E_rel and CM angle theta_cm, zero on failure */
+    if(!p || !p->potential || p->c == 0.0) {
+        return 0.0;
+    }
+    scatint_set_energy_cm(p, E_rel * p->c);
+    p->theta_cm = theta_cm;
+    if(s_seek(p, theta_cm)) {
+        return 0.0;
+    }
+    if(cs(p)) {
+        return 0.0;
+    }
+    return p->sigma_cm / scatint_sigma_rutherford_cm(p);
+}
+
 double screening_length_universal(int Z1, int Z2) {
     return 0.8853 * C_BOHR_RADIUS / (pow(Z1 * 1.0, 0.23) + pow(Z2 * 1.0, 0.23)); /* 0.5*pow(3.0*C_PI/4.0, 2.0/3.0) = 0.885341377 */
 }
@@ -548,6 +608,8 @@ const char *scatint_potential_name(potential_type pt) {
             return "Rutherford";
         case POTENTIAL_NLH:
             return "NLH";
+        case POTENTIAL_TF_SOMMERFELD:
+            return "Thomas-Fermi";
         case POTENTIAL_NONE:
         default:
             return "None";

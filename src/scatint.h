@@ -23,8 +23,13 @@ extern "C" {
 #define IMPACT_MIN (1e-9) /* In units of screening length. Apsis can not be below this! */
 #define IMPACT_MAX (100.0)
 #define INTEGRATION_WORKSPACE_N (20000)
-#define INTEGRATION_ACCURACY (1e-7)
+#define INTEGRATION_ACCURACY (1e-10) /* Relative accuracy of scattering angle integral */
+#define SCATINT_T_MIN (1e-4) /* Integrand of scattering angle is evaluated at t >= this */
+#define APSIS_ACCURACY (1e-14) /* Relative accuracy of distance of closest approach */
+#define APSIS_ITER_MAX (200)
 #define IMPACT_FACTOR_ACCURACY (1e-9)
+#define SCATINT_ROUNDOFF_ACCEPT (1e-8) /* Relative error estimate of scattering angle integral accepted when roundoff error is detected (GSL_EROUND) */
+#define SCATINT_DERIVATIVE_STEP (1e-3) /* Relative step of impact parameter in numerical derivative of scattering angle (cross section) */
 
 typedef enum potential_type {
     POTENTIAL_NONE = 0,
@@ -78,6 +83,10 @@ double screening_length_test(int Z1, int Z2, double em);
 double screening_length_andersen(int Z1, int Z2);
 double screening_length_bohr(int Z1, int Z2);
 double screening_length_thomas_fermi(int Z2);
+double scatint_screening_length(potential_type pt, int Z1, int Z2);
+double scatint_energy_scale(potential_type pt, int Z1, int Z2);
+int scatint_potential_is_universal(potential_type pt);
+double scatint_screening_cm(scatint_params *p, double E_rel, double theta_cm);
 double potential_bohr(const scatint_params *p, double x);
 double potential_nlh(const scatint_params *p, double x);
 double apsis_f (double x, void *p);

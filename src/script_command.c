@@ -1434,6 +1434,7 @@ script_command *script_commands_create(script_session *s) {
         {JIBAL_CONFIG_VAR_BOOL, "bricks_save", 0, 0, &sim->params->bricks_save, NULL, "Save bricks (text file)"},
         {JIBAL_CONFIG_VAR_OPTION, "cs_rbs",                        0,     0,                               &sim->cs_rbs,                                jabs_cs_types, "Default model for RBS cross section"},
         {JIBAL_CONFIG_VAR_OPTION, "cs_erd",                        0,     0,                               &sim->cs_erd,                                jabs_cs_types,  "Default model for ERD cross section"},
+        {JIBAL_CONFIG_VAR_OPTION, "cs_ds",                         0,     0,                               &sim->cs_ds,                                 jabs_cs_types,  "Model for scatterings of dual scattering that are not reactions (auto: same as cs_rbs, none: no dual scattering)"},
         {JIBAL_CONFIG_VAR_NONE, NULL,                              0,     0, NULL,                                                                      NULL, NULL}
     };
     c = script_command_list_from_vars_array(vars, 0);
@@ -2911,6 +2912,7 @@ script_command_status script_kinematics(script_session *s, int argc, char * cons
             sim_reaction *sim_r = calloc(1, sizeof(sim_reaction)); /* We skip initializing the complete reaction, just use parts of it */
             sim_r->r = r;
             sim_reaction_set_cross_section_by_type(sim_r);
+            sim_reaction_init_screening(sim_r);
             sim_r->emax_incident = sim->beam_E;
             if(sim_reaction_recalculate_internal_variables(sim_r, sim->params, det->theta, sim->emin, sim->beam_E, sim->beam_E)) {
                 jabs_message(MSG_ERROR, "Could not recalculate internal variables for reaction \"%s\".\n", r->name);
@@ -2920,7 +2922,7 @@ script_command_status script_kinematics(script_session *s, int argc, char * cons
                 free(sim_r);
                 return SCRIPT_COMMAND_FAILURE;
             }
-            sim_reaction_recalculate_screening_table(sim_r); /* TODO: only when necessary (e.g. Universal) */
+            sim_reaction_recalculate_screening_table(sim_r); /* Not needed with screening tables (e.g. Universal), which are used at any angle and energy */
             double E = reaction_product_energy(r, det->theta, sim->beam_E);
             const jibal_isotope *product = r->product;
             if(!product) {

@@ -207,7 +207,7 @@ depth des_table_find_depth(const des_table *dt, size_t *i_des, depth depth_prev,
     return d_out;
 }
 
-double des_total_cross_section(const jibal_isotope *incident, const jibal_isotope *target, double theta_min, double E) {
+double des_total_cross_section(const screening_model *m, const jibal_isotope *incident, const jibal_isotope *target, double theta_min, double E) {
     /* Integrated in CM, since lab cross section is not defined above maximum scattering angle (m1 > m2) and has two branches below it.
      * Lab angle exceeds theta_min between CM angles theta_min + asin(m12 sin(theta_min)) and pi (m1 <= m2) or theta_min + pi - asin(m12 sin(theta_min)) (m1 > m2). */
     const double m12 = incident->mass / target->mass;
@@ -228,25 +228,25 @@ double des_total_cross_section(const jibal_isotope *incident, const jibal_isotop
     double sum = 0.0;
     for(int i = 0; i < n; i++) { /* Midpoint rule in u = ln(theta_cm), d(Omega_cm) = 2 pi sin(theta_cm) theta_cm du */
         double theta_cm = exp(u_min + (i + 0.5) * du);
-        double sigma_cm = sigma_r_const / pow4(sin(theta_cm / 2.0)) * jibal_andersen_correction(incident->Z, target->Z, E_cm, theta_cm);
+        double sigma_cm = sigma_r_const / pow4(sin(theta_cm / 2.0)) * screening_model_factor(m, E_cm, theta_cm);
         sum += sigma_cm * 2.0 * C_PI * sin(theta_cm) * theta_cm * du;
     }
     return sum;
 }
 
-static double des_beam_loss(const sample *sample, const ion *ion, const depth d, double E, double path, double theta_min) { /* Probability of scattering to counted dual scattering angles over path length */
+static double des_beam_loss(const sample *sample, const ion *ion, const depth d, double E, double path, double theta_min, const screening_model *screening) { /* Probability of scattering to counted dual scattering angles over path length */
     double sum = 0.0;
     for(size_t i_isotope = 0; i_isotope < sample->n_isotopes; i_isotope++) {
         double c = get_conc(sample, d, i_isotope);
         if(c < CONC_TOLERANCE) {
             continue;
         }
-        sum += c * des_total_cross_section(ion->isotope, sample->isotopes[i_isotope], theta_min, E);
+        sum += c * des_total_cross_section(&screening[i_isotope], ion->isotope, sample->isotopes[i_isotope], theta_min, E);
     }
     return sum * path;
 }
 
-des_table *des_table_compute(const jabs_stop *stop, const jabs_stop *stragg, const sim_calc_params *scp, const sample *sample, const ion *incident, depth depth_start, double emin, double beam_loss_angle_min) {
+des_table *des_table_compute(const jabs_stop *stop, const jabs_stop *stragg, const sim_calc_params *scp, const sample *sample, const ion *incident, depth depth_start, double emin, double beam_loss_angle_min, const screening_model *screening) {
     ion ion = *incident;
     ion_ms_reset(&ion.ms); /* Path of incident ion starts here */
     ion.flux = 1.0;
@@ -289,10 +289,10 @@ des_table *des_table_compute(const jabs_stop *stop, const jabs_stop *stragg, con
         }
         double E_before = ion.E;
         d_after = stop_step(stop, stragg, &ion, sample, d_before, stop_step_calc(&scp->incident_stop_params, &ion));
-        if(beam_loss_angle_min > 0.0) {
+        if(beam_loss_angle_min > 0.0 && screening) {
             depth d_half = {.x = (d_before.x + d_after.x) / 2.0, .i = d_after.i};
             double path = fabs(d_after.x - d_before.x) * fabs(ion.inverse_cosine_theta);
-            ion.flux *= exp(-des_beam_loss(sample, &ion, d_half, (E_before + ion.E) / 2.0, path, beam_loss_angle_min));
+            ion.flux *= exp(-des_beam_loss(sample, &ion, d_half, (E_before + ion.E) / 2.0, path, beam_loss_angle_min, screening));
         }
         i++;
     } while(ion.E > emin);

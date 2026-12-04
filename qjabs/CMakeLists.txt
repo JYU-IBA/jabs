@@ -105,6 +105,7 @@ set(PROJECT_SOURCES
         ../src/histogram.c
         ../src/gsl_inline.c
         ../src/scatint.c
+        ../src/screening.c
         ../src/simulation2idf.c
         ../src/nlh.c
         ../src/ms.c

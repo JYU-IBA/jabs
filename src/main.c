@@ -42,6 +42,7 @@
 #include "script_command.h"
 #include "idf2jbs.h"
 #include "message.h"
+#include "screening.h"
 
 int idf2jbs(int argc, char * const *argv) {
     char *filename_out = NULL;
@@ -114,6 +115,7 @@ int main(int argc, char * const *argv) {
     }
     script_session_free(session);
     cmdline_options_free(cmd_opt);
+    screening_tables_free();
     jibal_free(jibal);
     return status == SCRIPT_COMMAND_FAILURE ? EXIT_FAILURE : EXIT_SUCCESS;
 }
