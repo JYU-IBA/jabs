@@ -99,6 +99,7 @@ int sim_workspace_ds_recoils_init(sim_workspace *ws) {
         if(sim_erd->r->type != REACTION_ERD) {
             continue;
         }
+        assert(sim_erd->r->product && sim_erd->r->nucl_stop && sim_erd->r->ion_gsto); /* Borrowed by the scatterings of the recoil */
         ds_recoil *dr = &ws->ds_recoils[ws->n_ds_recoils++];
         dr->i_erd = i;
         const jibal_isotope *recoil = sim_erd->r->product;

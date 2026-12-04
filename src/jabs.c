@@ -1482,6 +1482,8 @@ int simulate_with_ds(sim_workspace *ws) {
             sim_workspace *ws_t = ws;
 #endif
             const ds_trajectory_index *ti = &trajs[k];
+            assert(ti->i_isotope < n_isotopes);
+            assert(ti->recoil < (int)n_recoils);
             const int recoil = (ti->recoil >= 0);
             const int offset_index = recoil ? ds_steps_polar + 2 * ws->params->ds_small_angle_steps + ti->i_polar : ds_offset_index(ti->i_polar, ds_steps_small, ds_steps_polar, ws->params->ds_small_angle_steps); /* Recoil-first bins have sequences of their own */
             const double polar_offset = ds_sample_offset(i_depth, offset_index, DUAL_SCATTER_SAMPLE_ALPHA_POLAR, DUAL_SCATTER_SAMPLE_SHIFT_POLAR); /* Position of sample point inside polar angle bin */
@@ -1541,8 +1543,12 @@ int simulate_with_ds(sim_workspace *ws) {
             } else {
                 K = jibal_kin_rbs(incident->mass, target->mass, ds_polar, '+');
             }
+            assert(K >= 0.0 && K <= 1.0);
             ion2.E *= K;
             ion2.S *= pow2(K);
+            if(ion2.E <= emin) { /* Ions are not transported below emin (e.g. recoils close to 90 deg) */
+                continue;
+            }
             double theta_v2, phi_v2;
             rot_vect_to_angles(v2, &theta_v2, &phi_v2);
             ion_set_angle(&ion2, theta_v2, phi_v2);

@@ -12,6 +12,7 @@
 
  */
 #include <stdlib.h>
+#include <assert.h>
 #include <math.h>
 #include <jibal_units.h>
 #include <jibal_phys.h>
@@ -210,6 +211,8 @@ const screening_table *screening_table_get(potential_type pt, const jibal_isotop
 }
 
 double screening_table_eval(const screening_table *t, double E_rel, double theta_cm) {
+    assert(t && t->spline);
+    assert(!isnan(E_rel) && !isnan(theta_cm));
     if(E_rel <= 0.0 || theta_cm <= 0.0) {
         return 0.0;
     }
@@ -236,6 +239,8 @@ double screening_table_eval(const screening_table *t, double E_rel, double theta
 }
 
 int screening_model_init(screening_model *m, jabs_reaction_cs cs, const jibal_isotope *incident, const jibal_isotope *target) {
+    assert(m && incident && target);
+    assert(cs != JABS_CS_AUTO); /* Must be resolved by the caller (sim_cs(), sim_cs_ds()) */
     m->cs = cs;
     m->Z1 = incident->Z;
     m->Z2 = target->Z;
@@ -254,6 +259,7 @@ int screening_model_init(screening_model *m, jabs_reaction_cs cs, const jibal_is
 }
 
 double screening_model_factor(const screening_model *m, double E_cm, double theta_cm) {
+    assert(m);
     if(m->t) {
         return screening_table_eval(m->t, E_cm * m->E_rel_factor, theta_cm);
     }
