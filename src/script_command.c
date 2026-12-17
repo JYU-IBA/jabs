@@ -643,6 +643,16 @@ script_command_status script_set_detector_val(script_session *s, int val, int ar
             }
             det->pileup_tail = jibal_option_get_value(pileup_tail_option, argv[0]);
             break;
+        case 'x': /* tail_fraction */
+            value_double = &(det->tail.fraction);
+            break;
+        case 'X': /* tail_length */
+            value_double = &(det->tail.length);
+            unit_type = JIBAL_UNIT_TYPE_ENERGY;
+            break;
+        case 'z': /* tail_flat */
+            value_double = &(det->tail.flat);
+            break;
         case 'j': /* pileup_reject */
             if(strcmp(argv[0], "true") == 0) {
                 det->pileup_reject = TRUE;
@@ -1340,6 +1350,9 @@ script_command *script_commands_create(script_session *s) {
     script_command_list_add_command(&c_detector->subcommands, script_command_new("pileup_tail", "Set recording of pulse pairs (pile-up): sum (highest maximum), first (first maximum, default) or both (also second pulse, tail pile-up).", 'm', 0, NULL));
     script_command_list_add_command(&c_detector->subcommands, script_command_new("pileup_pair_resolution", "Set pair resolution time of pile-up rejector or trigger filter, zero = not known.", 'P', 0, NULL));
     script_command_list_add_command(&c_detector->subcommands, script_command_new("pileup_reject", "Set pile-up rejection (true or false), pairs resolved by pile-up inspection are rejected.", 'j', 0, NULL));
+    script_command_list_add_command(&c_detector->subcommands, script_command_new("tail_fraction", "Set fraction of counts in exponential low energy tail (added to simulated spectra).", 'x', 0, NULL));
+    script_command_list_add_command(&c_detector->subcommands, script_command_new("tail_length", "Set decay length (energy) of exponential low energy tail.", 'X', 0, NULL));
+    script_command_list_add_command(&c_detector->subcommands, script_command_new("tail_flat", "Set flat low energy tail (from each bin down to zero energy), fraction of counts per keV.", 'z', 0, NULL));
     script_command_list_add_command(&c_set->subcommands, c_detector);
 
     script_command_list_add_command(&c_set->subcommands, script_command_new("ion", "Set incident ion (isotope).", 0, 0, &script_set_ion));

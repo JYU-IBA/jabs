@@ -338,10 +338,15 @@ void sim_workspace_recalculate_n_channels(sim_workspace *ws, const simulation *s
 }
 
 void sim_workspace_calculate_sum_spectra(sim_workspace *ws) {
+    const int tail = ws->det->type == DETECTOR_ENERGY && tail_params_active(&ws->det->tail); /* Tail is in energy, applied to spectra of reactions (and their dual scattering) before summing */
     for(size_t j = 0; j < ws->n_reactions; j++) {
         sim_reaction *sim_r = ws->reactions[j];
         if(sim_r->n_convolution_calls == 0 || !sim_r->histo) {
             continue;
+        }
+        if(tail) {
+            tail_apply(sim_r->histo, &ws->det->tail);
+            tail_apply(sim_r->histo_ds, &ws->det->tail);
         }
         size_t n = GSL_MIN(ws->histo_sum->n, sim_r->histo->n);
         for(size_t i = 0; i < n; i++) {
