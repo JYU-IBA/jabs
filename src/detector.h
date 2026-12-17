@@ -20,6 +20,7 @@
 #include "aperture.h"
 #include "calibration.h"
 #include "pileup.h"
+#include "tail.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -67,6 +68,7 @@ typedef struct detector {
     double pileup_pair_resolution; /* Pulses closer than this are not resolved (pile-up rejector or trigger filter), zero if not known */
     int pileup_reject; /* Pile-up rejection: pairs resolved by pile-up inspection (pileup_pair_resolution > 0) are rejected */
     double live_time; /* Time the system is not dead (dead time includes decay of the signal and conversion), pile-up is simulated if this is non-zero */
+    tail_params tail; /* Low energy tail (e.g. incomplete charge collection, slit scattering), added to simulated spectra, see tail.h */
     double real_time; /* Count rate (for pile-up) is the number of counts in the simulated spectrum divided by real time, simulated spectrum is scaled by live time / real time. Zero: simulated spectrum corresponds to live time. */
 } detector;
 

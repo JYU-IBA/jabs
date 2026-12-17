@@ -109,6 +109,9 @@ int detector_sanity_check(const detector *det, size_t n_channels) {
         jabs_message(MSG_ERROR, "Live time (%g s) is longer than real time (%g s).\n", det->live_time, det->real_time);
         return -1;
     }
+    if(tail_params_sanity_check(&det->tail)) {
+        return -1;
+    }
     if(det->pileup_order < 1 || det->pileup_order > PILEUP_GAUSSIAN_ORDER_MAX) {
         jabs_message(MSG_ERROR, "Pile-up pulse shape order (%zu) must be from 1 to %i.\n", det->pileup_order, PILEUP_GAUSSIAN_ORDER_MAX);
         return -1;
@@ -151,6 +154,9 @@ detector *detector_default(detector *det) {
     det->pileup_conversion_delay = 0.0;
     det->pileup_pair_resolution = 0.0;
     det->pileup_reject = TRUE;
+    det->tail.fraction = 0.0;
+    det->tail.length = 0.0;
+    det->tail.flat = 0.0;
     det->live_time = 0.0;
     det->real_time = 0.0;
     calibration_set_param(det->calibration, CALIBRATION_PARAM_SLOPE, ENERGY_SLOPE_DEFAULT);
@@ -245,6 +251,12 @@ int detector_print(const jibal *jibal, const detector *det) {
     }
     if(det->real_time > 0.0) {
         jabs_message(MSG_INFO, "real_time = %g s (dead time %.3lf %%)\n", det->real_time, 100.0 * (1.0 - det->live_time / det->real_time));
+    }
+    if(tail_params_active(&det->tail)) {
+        jabs_message(MSG_INFO, "tail_fraction = %g\n", det->tail.fraction);
+        jabs_message(MSG_INFO, "tail_length = %g keV\n", det->tail.length / C_KEV);
+        jabs_message(MSG_INFO, "tail_flat = %g / keV\n", det->tail.flat);
+        jabs_message(MSG_INFO, "tail counts are added to the simulated spectrum (not taken from the peaks)\n");
     }
     if(det->pileup_shaper != PILEUP_SHAPER_NONE) {
         jabs_message(MSG_INFO, "pileup_shaper = %s\n", jibal_option_get_string(pileup_shaper_option, det->pileup_shaper));
@@ -424,7 +436,8 @@ int detector_set_name(detector *det, const char *name) {
                                      "name", "offset", "phi", "resolution", "slope",
                                      "solid", "theta", "type", "live_time", "real_time", "pileup_shaper", "pileup_rise",
                                      "pileup_flat", "pileup_shaping", "pileup_order", "pileup_tail",
-                                     "pileup_conversion_delay", "pileup_pair_resolution", "pileup_reject", 0}; /* Not allowed names */
+                                     "pileup_conversion_delay", "pileup_pair_resolution", "pileup_reject",
+                                     "tail_fraction", "tail_length", "tail_flat", 0}; /* Not allowed names */
 
 
     for(const char **k = keywords; *k != 0; k++) {

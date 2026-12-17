@@ -589,6 +589,17 @@ fit_params *fit_params_all(fit_data *fit) {
             fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->live_time, param_name, "s", 1.0, i_det);
         }
 
+        if(det->tail.fraction > 0.0) {
+            snprintf(param_name, param_name_max_len, "%stail_fraction", det_name);
+            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.fraction, param_name, "", 1.0, i_det);
+            snprintf(param_name, param_name_max_len, "%stail_length", det_name);
+            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.length, param_name, "keV", C_KEV, i_det);
+        }
+        if(det->tail.flat > 0.0) {
+            snprintf(param_name, param_name_max_len, "%stail_flat", det_name);
+            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.flat, param_name, "1/keV", 1.0, i_det);
+        }
+
         for(int Z = JIBAL_ANY_Z; Z <= det->cal_Z_max; Z++) {
             calibration *c = detector_get_calibration(det, Z);
             if(Z != JIBAL_ANY_Z && c == det->calibration) /* No Z-specific calibration */
