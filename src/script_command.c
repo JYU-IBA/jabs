@@ -2933,13 +2933,14 @@ script_command_status script_kinematics(script_session *s, int argc, char * cons
                 if(reaction_allocated) {
                     reaction_free(r);
                 }
-                free(sim_r);
+                sim_reaction_free(sim_r);
                 return SCRIPT_COMMAND_FAILURE;
             }
             sim_reaction_recalculate_screening_table(sim_r); /* Not needed with screening tables (e.g. Universal), which are used at any angle and energy */
             double E = reaction_product_energy(r, det->theta, sim->beam_E);
             const jibal_isotope *product = r->product;
             if(!product) {
+                sim_reaction_free(sim_r);
                 continue;
             }
             size_t ch = calibration_inverse(detector_get_calibration(det, product->Z), E, CHANNELS_ABSOLUTE_MAX);
@@ -2951,7 +2952,7 @@ script_command_status script_kinematics(script_session *s, int argc, char * cons
                          E / C_KEV,
                          ch,
                          sigma / C_MB_SR);
-            free(sim_r);
+            sim_reaction_free(sim_r);
         } else {
 
         }

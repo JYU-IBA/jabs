@@ -76,6 +76,7 @@ int simulation2idf(const fit_data *fit, const char *filename, int simnra_extensi
     int buffersize;
     xmlDocDumpFormatMemory(idf.doc, &xmlbuff, &buffersize, 1);
     fprintf(f, "%s", (char *) xmlbuff);
+    xmlFree(xmlbuff);
     fclose(f);
     xmlFreeDoc(idf.doc);
     return EXIT_SUCCESS;

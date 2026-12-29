@@ -423,6 +423,7 @@ void fit_data_free(fit_data *fit) {
         return;
     fit_data_reset(fit);
     fit_data_exp_free(fit);
+    jabs_histogram_free(fit->ref);
     fit_data_fdd_free(fit);
     for(size_t i = 0; i < fit->n_det_spectra; i++) {
         result_spectra_free(&fit->spectra[i]);

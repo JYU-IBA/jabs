@@ -108,7 +108,7 @@ sim_calc_params *sim_calc_params_defaults_accurate(sim_calc_params *p); /* Sets 
 sim_calc_params *sim_calc_params_defaults_brisk(sim_calc_params *p); /* Sets parameters to defaults and then makes them slightly faster */
 sim_calc_params *sim_calc_params_defaults_improved(sim_calc_params *p); /* Sets parameters to defaults and then makes them slightly faster */
 void sim_calc_params_free(sim_calc_params *p);
-void sim_calc_params_copy(const sim_calc_params *p_src, sim_calc_params *p_dst);
+void sim_calc_params_copy(const sim_calc_params *p_src, sim_calc_params *p_dst); /* Frees cs_stragg_pd of p_dst, run sim_calc_params_update() on p_dst after this */
 void sim_calc_params_update(sim_calc_params *p); /* Computes variables that can be computed from other variables */
 void sim_calc_params_ds(sim_calc_params *p, int ds); /* if ds is TRUE, set DS parameters, otherwise no action is taken */
 void sim_calc_params_ds_trajectories(sim_calc_params *p); /* Adjusts (current) parameters for calculation of dual scattering trajectories, unless p->ds_accurate is TRUE. DS settings are not changed. */

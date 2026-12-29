@@ -157,6 +157,7 @@ void sim_calc_params_free(sim_calc_params *p) {
 }
 
 void sim_calc_params_copy(const sim_calc_params *p_src, sim_calc_params *p_dst) {
+    prob_dist_free(p_dst->cs_stragg_pd);
     *p_dst = *p_src;
     p_dst->cs_stragg_pd = NULL;
 }

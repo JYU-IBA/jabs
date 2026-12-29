@@ -31,6 +31,7 @@
 idf_error idf_parse_note(idf_parser *idf, xmlNode *note) {
     char *s = idf_node_content_to_str(note);
     if(*s == '\0') { /* Empty */
+        free(s);
         return IDF2JBS_SUCCESS;
     }
     idf_output_printf(idf, "#Note in file: %s\n", jabs_strip_newline(s)); /* TODO: Support multiline notes. This truncates the string. */
@@ -158,7 +159,10 @@ idf_error idf_parse_simple_data(xmlNode *simple_data, const char *filename) {
     }
     char *x_raw = idf_node_content_to_str(idf_findnode(simple_data, "x"));
     char *y_raw = idf_node_content_to_str(idf_findnode(simple_data, "y"));
-    return idf_write_simple_data_to_file(filename, x_raw, y_raw);
+    idf_error e = idf_write_simple_data_to_file(filename, x_raw, y_raw);
+    free(x_raw);
+    free(y_raw);
+    return e;
 }
 
 
@@ -407,6 +411,7 @@ idf_error idf_parse_physicsdefaults(idf_parser *idf, xmlNode *physicsdefaults) {
             idf_output_printf(idf, "set cs_rbs %s\n", cs);
             idf_output_printf(idf, "set cs_erd %s\n", cs);
         }
+        free(screening);
     }
 
 
@@ -464,8 +469,9 @@ idf_error idf_parse_simulations(idf_parser *idf, xmlNode *simulations) {
 
 idf_error idf_parse_simulation(idf_parser *idf, xmlNode *simulation) {
     char *type = idf_node_content_to_str(idf_findnode(simulation, "simulationtype"));
-    if(!idf_stringeq(type, "total")) { /* Ignore other spectra, just check the total one. */
-        free(type);
+    int total = idf_stringeq(type, "total");
+    free(type);
+    if(!total) { /* Ignore other spectra, just check the total one. */
         return IDF2JBS_SUCCESS;
     }
     char *datamode = idf_node_content_to_str(idf_findnode(simulation, "datamode"));
