@@ -1,0 +1,425 @@
+/*
+
+    Jaakko's Backscattering Simulator (JaBS)
+    Copyright (C) 2021 - 2026 Jaakko Julin
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    See LICENSE.txt for the full license.
+
+ */
+
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include "lexer.h"
+
+void script_lexer_init(script_lexer *lx, const char *text, size_t len) {
+    script_lexer_init_at(lx, text, len, 0, 1, 1);
+}
+
+void script_lexer_init_at(script_lexer *lx, const char *text, size_t len, size_t pos, int line, int col) {
+    lx->text = text;
+    lx->len = len;
+    lx->pos = pos;
+    lx->line = line;
+    lx->col = col;
+}
+
+void script_token_free(script_token *tok) {
+    if(!tok) {
+        return;
+    }
+    free(tok->str);
+    tok->str = NULL;
+}
+
+const char *script_token_type_name(script_token_type type) {
+    switch(type) {
+        case SCRIPT_TOK_EOF: return "end of input";
+        case SCRIPT_TOK_NEWLINE: return "end of line";
+        case SCRIPT_TOK_SEMICOLON: return "\";\"";
+        case SCRIPT_TOK_LBRACE: return "\"{\"";
+        case SCRIPT_TOK_RBRACE: return "\"}\"";
+        case SCRIPT_TOK_LPAREN: return "\"(\"";
+        case SCRIPT_TOK_RPAREN: return "\")\"";
+        case SCRIPT_TOK_LBRACKET: return "\"[\"";
+        case SCRIPT_TOK_RBRACKET: return "\"]\"";
+        case SCRIPT_TOK_COMMA: return "\",\"";
+        case SCRIPT_TOK_COLON: return "\":\"";
+        case SCRIPT_TOK_QUESTION: return "\"?\"";
+        case SCRIPT_TOK_ASSIGN: return "\"=\"";
+        case SCRIPT_TOK_MEMBER: return "\".\"";
+        case SCRIPT_TOK_OP: return "operator";
+        case SCRIPT_TOK_NUMBER: return "number";
+        case SCRIPT_TOK_STRING: return "string";
+        case SCRIPT_TOK_IDENT: return "identifier";
+        case SCRIPT_TOK_WORD: return "word";
+        case SCRIPT_TOK_COMMENT: return "comment";
+        case SCRIPT_TOK_ERROR: return "error";
+    }
+    return "unknown";
+}
+
+int script_is_ident_start(char c) {
+    return isalpha((unsigned char)c) || c == '_';
+}
+
+int script_is_ident_char(char c) {
+    return isalnum((unsigned char)c) || c == '_';
+}
+
+static char cur(const script_lexer *lx) {
+    return lx->pos < lx->len ? lx->text[lx->pos] : '\0';
+}
+
+static char peek(const script_lexer *lx, size_t offset) {
+    return lx->pos + offset < lx->len ? lx->text[lx->pos + offset] : '\0';
+}
+
+static void advance(script_lexer *lx, size_t n) {
+    for(size_t i = 0; i < n && lx->pos < lx->len; i++) {
+        if(lx->text[lx->pos] == '\n') {
+            lx->line++;
+            lx->col = 1;
+        } else {
+            lx->col++;
+        }
+        lx->pos++;
+    }
+}
+
+static int is_line_continuation(const script_lexer *lx) {
+    if(cur(lx) != '\\') {
+        return 0;
+    }
+    if(peek(lx, 1) == '\n') {
+        return 2;
+    }
+    if(peek(lx, 1) == '\r' && peek(lx, 2) == '\n') {
+        return 3;
+    }
+    return 0;
+}
+
+static void skip_whitespace(script_lexer *lx) {
+    while(lx->pos < lx->len) {
+        char c = cur(lx);
+        if(c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v') {
+            advance(lx, 1);
+            continue;
+        }
+        int n = is_line_continuation(lx);
+        if(n) {
+            advance(lx, (size_t)n);
+            continue;
+        }
+        break;
+    }
+}
+
+int script_lexer_at_line_start(const script_lexer *lx) {
+    size_t p = lx->pos;
+    while(p > 0) {
+        char c = lx->text[p - 1];
+        if(c == '\n') {
+            return 1;
+        }
+        if(c != ' ' && c != '\t' && c != '\r') {
+            return 0;
+        }
+        p--;
+    }
+    return 1;
+}
+
+void script_lexer_skip_to_eol(script_lexer *lx) {
+    while(lx->pos < lx->len && cur(lx) != '\n') {
+        advance(lx, 1);
+    }
+}
+
+static void tok_begin(const script_lexer *lx, script_token *tok, script_token_type type) {
+    memset(tok, 0, sizeof(script_token));
+    tok->type = type;
+    tok->loc.pos = lx->pos;
+    tok->loc.line = lx->line;
+    tok->loc.col = lx->col;
+    tok->dim = script_dim_none;
+}
+
+static void tok_end(const script_lexer *lx, script_token *tok) {
+    tok->loc.len = lx->pos - tok->loc.pos;
+}
+
+static int lex_string(script_lexer *lx, script_token *tok) {
+    tok_begin(lx, tok, SCRIPT_TOK_STRING);
+    char q = cur(lx);
+    advance(lx, 1);
+    size_t start = lx->pos;
+    char *out = malloc(lx->len - start + 1);
+    size_t n = 0;
+    int closed = 0;
+    while(lx->pos < lx->len) {
+        char c = cur(lx);
+        if(c == '\n') {
+            break;
+        }
+        if(q == '"' && c == '\\' && peek(lx, 1) == '"') { /* Only \" is an escape: backslashes are common in Windows paths */
+            out[n++] = '"';
+            advance(lx, 2);
+            continue;
+        }
+        if(q == '\'' && c == '\'' && peek(lx, 1) == '\'') {
+            out[n++] = '\'';
+            advance(lx, 2);
+            continue;
+        }
+        if(c == q) {
+            advance(lx, 1);
+            closed = 1;
+            break;
+        }
+        out[n++] = c;
+        advance(lx, 1);
+    }
+    out[n] = '\0';
+    tok_end(lx, tok);
+    if(!closed) {
+        free(out);
+        tok->type = SCRIPT_TOK_ERROR;
+        tok->err = "unterminated string";
+        return 0;
+    }
+    tok->str = out;
+    return 0;
+}
+
+static void lex_comment(script_lexer *lx, script_token *tok) {
+    tok_begin(lx, tok, SCRIPT_TOK_COMMENT);
+    script_lexer_skip_to_eol(lx);
+    tok_end(lx, tok);
+}
+
+static void lex_word(script_lexer *lx, script_token *tok) {
+    tok_begin(lx, tok, SCRIPT_TOK_WORD);
+    int depth = 0;
+    while(lx->pos < lx->len) {
+        char c = cur(lx);
+        if(c == '\n') {
+            break;
+        }
+        if(depth == 0 && (c == ' ' || c == '\t' || c == '\r' || c == ';' || c == '{' || c == '}')) {
+            break;
+        }
+        if(depth == 0 && is_line_continuation(lx)) {
+            break;
+        }
+        if(c == '(' || c == '[') {
+            depth++;
+        } else if((c == ')' || c == ']') && depth > 0) {
+            depth--;
+        } else if((c == '"' || c == '\'') && depth > 0) {
+            char q = c;
+            advance(lx, 1);
+            while(lx->pos < lx->len && cur(lx) != q && cur(lx) != '\n') {
+                if(q == '"' && cur(lx) == '\\' && peek(lx, 1) == '"') {
+                    advance(lx, 1);
+                }
+                advance(lx, 1);
+            }
+            if(cur(lx) != q) {
+                break;
+            }
+        }
+        advance(lx, 1);
+    }
+    tok_end(lx, tok);
+    if(depth > 0) {
+        tok->type = SCRIPT_TOK_ERROR;
+        tok->err = "unbalanced parentheses or brackets";
+    }
+}
+
+static void lex_number(script_lexer *lx, script_token *tok) {
+    tok_begin(lx, tok, SCRIPT_TOK_NUMBER);
+    double num;
+    size_t n = script_number_scan(lx->text + lx->pos, &num);
+    advance(lx, n);
+    tok->num = num;
+    tok->dim = script_dim_none;
+    /* Optional unit: "2MeV", "2 MeV" */
+    script_lexer save = *lx;
+    while(cur(lx) == ' ' || cur(lx) == '\t') {
+        advance(lx, 1);
+    }
+    script_quantity u;
+    size_t ul = 0;
+    if(lx->pos < lx->len) {
+        char buf[64];
+        size_t avail = lx->len - lx->pos;
+        size_t l = avail < sizeof(buf) - 1 ? avail : sizeof(buf) - 1;
+        memcpy(buf, lx->text + lx->pos, l);
+        buf[l] = '\0';
+        ul = script_unit_parse_expr(buf, &u);
+        if(ul && ul < l && buf[ul] == '(') { /* "3 min(a, b)" is a call, not minutes */
+            ul = 0;
+        }
+    }
+    if(ul) {
+        tok->unit_pos = lx->pos;
+        tok->unit_len = ul;
+        tok->num *= u.value;
+        tok->dim = u.dim;
+        advance(lx, ul);
+    } else {
+        *lx = save;
+    }
+    tok_end(lx, tok);
+}
+
+static int lex_op(script_lexer *lx, script_token *tok) {
+    char c = cur(lx);
+    char c2 = peek(lx, 1);
+    script_token_type type = SCRIPT_TOK_OP;
+    script_op op = SCRIPT_OP_NONE;
+    size_t n = 1;
+    switch(c) {
+        case '+': op = SCRIPT_OP_ADD; break;
+        case '-': op = SCRIPT_OP_SUB; break;
+        case '*':
+            if(c2 == '*') {
+                op = SCRIPT_OP_POW;
+                n = 2;
+            } else {
+                op = SCRIPT_OP_MUL;
+            }
+            break;
+        case '/': op = SCRIPT_OP_DIV; break;
+        case '%': op = SCRIPT_OP_MOD; break;
+        case '=':
+            if(c2 == '=') {
+                op = SCRIPT_OP_EQ;
+                n = 2;
+            } else {
+                type = SCRIPT_TOK_ASSIGN;
+            }
+            break;
+        case '!':
+            if(c2 == '=') {
+                op = SCRIPT_OP_NE;
+                n = 2;
+            } else {
+                op = SCRIPT_OP_NOT;
+            }
+            break;
+        case '<':
+            if(c2 == '=') {
+                op = SCRIPT_OP_LE;
+                n = 2;
+            } else {
+                op = SCRIPT_OP_LT;
+            }
+            break;
+        case '>':
+            if(c2 == '=') {
+                op = SCRIPT_OP_GE;
+                n = 2;
+            } else {
+                op = SCRIPT_OP_GT;
+            }
+            break;
+        case '&':
+            if(c2 != '&') {
+                return -1;
+            }
+            op = SCRIPT_OP_AND;
+            n = 2;
+            break;
+        case '|':
+            if(c2 != '|') {
+                return -1;
+            }
+            op = SCRIPT_OP_OR;
+            n = 2;
+            break;
+        case '.': {
+            char prev = lx->pos > 0 ? lx->text[lx->pos - 1] : '\0';
+            if((script_is_ident_char(prev) || prev == ']' || prev == ')') && script_is_ident_start(c2)) {
+                type = SCRIPT_TOK_MEMBER;
+            } else {
+                op = SCRIPT_OP_CONCAT;
+            }
+            break;
+        }
+        case '(': type = SCRIPT_TOK_LPAREN; break;
+        case ')': type = SCRIPT_TOK_RPAREN; break;
+        case '[': type = SCRIPT_TOK_LBRACKET; break;
+        case ']': type = SCRIPT_TOK_RBRACKET; break;
+        case '{': type = SCRIPT_TOK_LBRACE; break;
+        case '}': type = SCRIPT_TOK_RBRACE; break;
+        case ',': type = SCRIPT_TOK_COMMA; break;
+        case ':': type = SCRIPT_TOK_COLON; break;
+        case '?': type = SCRIPT_TOK_QUESTION; break;
+        case ';': type = SCRIPT_TOK_SEMICOLON; break;
+        default:
+            return -1;
+    }
+    tok_begin(lx, tok, type);
+    tok->op = op;
+    advance(lx, n);
+    tok_end(lx, tok);
+    return 0;
+}
+
+int script_lexer_next(script_lexer *lx, script_lex_mode mode, script_token *tok) {
+    skip_whitespace(lx);
+    if(lx->pos >= lx->len) {
+        tok_begin(lx, tok, SCRIPT_TOK_EOF);
+        return 0;
+    }
+    char c = cur(lx);
+    if(c == '\n') {
+        tok_begin(lx, tok, SCRIPT_TOK_NEWLINE);
+        advance(lx, 1);
+        tok_end(lx, tok);
+        return 0;
+    }
+    if(c == '#') {
+        lex_comment(lx, tok);
+        return 0;
+    }
+    if(c == '"' || c == '\'') {
+        return lex_string(lx, tok);
+    }
+    if(mode == SCRIPT_LEX_ARG) {
+        if(c == ';' || c == '{' || c == '}') {
+            return lex_op(lx, tok);
+        }
+        lex_word(lx, tok);
+        return 0;
+    }
+    if(isdigit((unsigned char)c) || (c == '.' && isdigit((unsigned char)peek(lx, 1)))) {
+        lex_number(lx, tok);
+        return 0;
+    }
+    if(script_is_ident_start(c)) {
+        tok_begin(lx, tok, SCRIPT_TOK_IDENT);
+        while(script_is_ident_char(cur(lx))) {
+            advance(lx, 1);
+        }
+        tok_end(lx, tok);
+        return 0;
+    }
+    if(lex_op(lx, tok) == 0) {
+        return 0;
+    }
+    tok_begin(lx, tok, SCRIPT_TOK_ERROR);
+    tok->err = "unexpected character";
+    advance(lx, 1);
+    tok_end(lx, tok);
+    return 0;
+}

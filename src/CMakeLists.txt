@@ -34,6 +34,12 @@ if(UNIX)
     add_compile_definitions(JABS_PLUGINS)
 endif ()
 
+add_library(jabsscript STATIC
+        script/units.c script/value.c script/lexer.c script/ast.c script/parser.c script/interp.c
+        )
+target_include_directories(jabsscript PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(jabsscript PRIVATE "$<$<BOOL:${UNIX}>:m>")
+
 add_executable(jabs
         main.c
         sample.c brick.c ion.c simulation.c reaction.c options.c

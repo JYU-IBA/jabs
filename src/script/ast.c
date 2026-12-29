@@ -1,0 +1,202 @@
+/*
+
+    Jaakko's Backscattering Simulator (JaBS)
+    Copyright (C) 2021 - 2026 Jaakko Julin
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    See LICENSE.txt for the full license.
+
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include "ast.h"
+
+script_expr *script_expr_new(script_expr_kind kind, script_loc loc) {
+    script_expr *e = calloc(1, sizeof(script_expr));
+    e->kind = kind;
+    e->loc = loc;
+    e->val = script_value_none();
+    return e;
+}
+
+void script_expr_free(script_expr *e) {
+    if(!e) {
+        return;
+    }
+    script_value_free(&e->val);
+    free(e->name);
+    script_expr_free(e->a);
+    script_expr_free(e->b);
+    script_expr_free(e->c);
+    for(size_t i = 0; i < e->n_args; i++) {
+        script_expr_free(e->args[i]);
+    }
+    free(e->args);
+    free(e);
+}
+
+script_stmt *script_stmt_new(script_stmt_kind kind, script_loc loc) {
+    script_stmt *s = calloc(1, sizeof(script_stmt));
+    s->kind = kind;
+    s->loc = loc;
+    return s;
+}
+
+void script_stmt_free(script_stmt *s) {
+    if(!s) {
+        return;
+    }
+    for(size_t i = 0; i < s->n_args; i++) {
+        free(s->args[i].text);
+        script_expr_free(s->args[i].expr);
+    }
+    free(s->args);
+    script_expr_free(s->target);
+    script_expr_free(s->value);
+    script_expr_free(s->cond);
+    script_stmt_free(s->then_s);
+    script_stmt_free(s->else_s);
+    free(s->var);
+    script_expr_free(s->start);
+    script_expr_free(s->end);
+    script_expr_free(s->step);
+    script_expr_free(s->list);
+    script_stmt_free(s->body);
+    for(size_t i = 0; i < s->n_stmts; i++) {
+        script_stmt_free(s->stmts[i]);
+    }
+    free(s->stmts);
+    for(size_t i = 0; i < s->n_exprs; i++) {
+        script_expr_free(s->exprs[i]);
+    }
+    free(s->exprs);
+    for(size_t i = 0; i < s->n_names; i++) {
+        free(s->names[i]);
+    }
+    free(s->names);
+    free(s);
+}
+
+void script_program_free(script_program *p) {
+    if(!p) {
+        return;
+    }
+    free(p->filename);
+    free(p->text);
+    script_stmt_free(p->body);
+    free(p);
+}
+
+const char *script_stmt_kind_name(script_stmt_kind kind) {
+    switch(kind) {
+        case SCRIPT_STMT_COMMAND: return "command";
+        case SCRIPT_STMT_ASSIGN: return "assignment";
+        case SCRIPT_STMT_IF: return "if";
+        case SCRIPT_STMT_WHILE: return "while";
+        case SCRIPT_STMT_FOR_RANGE: return "do for";
+        case SCRIPT_STMT_FOR_IN: return "do for";
+        case SCRIPT_STMT_BLOCK: return "block";
+        case SCRIPT_STMT_PRINT: return "print";
+        case SCRIPT_STMT_EVAL: return "eval";
+        case SCRIPT_STMT_UNDEFINE: return "undefine";
+        case SCRIPT_STMT_BREAK: return "break";
+        case SCRIPT_STMT_CONTINUE: return "continue";
+        case SCRIPT_STMT_EXIT: return "exit";
+    }
+    return "unknown";
+}
+
+void script_stmt_walk(const script_stmt *s, void (*cb)(const script_stmt *s, void *data), void *data) {
+    if(!s) {
+        return;
+    }
+    cb(s, data);
+    script_stmt_walk(s->then_s, cb, data);
+    script_stmt_walk(s->else_s, cb, data);
+    script_stmt_walk(s->body, cb, data);
+    for(size_t i = 0; i < s->n_stmts; i++) {
+        script_stmt_walk(s->stmts[i], cb, data);
+    }
+}
+
+static char *vformat(const char *fmt, va_list ap) {
+    va_list ap2;
+    va_copy(ap2, ap);
+    int n = vsnprintf(NULL, 0, fmt, ap2);
+    va_end(ap2);
+    if(n < 0) {
+        return NULL;
+    }
+    char *s = malloc((size_t)n + 1);
+    vsnprintf(s, (size_t)n + 1, fmt, ap);
+    return s;
+}
+
+void script_diag_add(script_diag **list, script_diag_severity severity, const char *filename, script_loc loc, const char *fmt, ...) {
+    if(!list) {
+        return;
+    }
+    script_diag *d = calloc(1, sizeof(script_diag));
+    d->severity = severity;
+    if(filename) {
+        size_t l = strlen(filename);
+        d->filename = malloc(l + 1);
+        memcpy(d->filename, filename, l + 1);
+    }
+    d->loc = loc;
+    va_list ap;
+    va_start(ap, fmt);
+    d->msg = vformat(fmt, ap);
+    va_end(ap);
+    while(*list) {
+        list = &(*list)->next;
+    }
+    *list = d;
+}
+
+void script_diag_append(script_diag **list, script_diag *other) {
+    if(!list) {
+        script_diag_free(other);
+        return;
+    }
+    while(*list) {
+        list = &(*list)->next;
+    }
+    *list = other;
+}
+
+void script_diag_free(script_diag *list) {
+    while(list) {
+        script_diag *next = list->next;
+        free(list->filename);
+        free(list->msg);
+        free(list);
+        list = next;
+    }
+}
+
+size_t script_diag_count(const script_diag *list, script_diag_severity severity) {
+    size_t n = 0;
+    for(const script_diag *d = list; d; d = d->next) {
+        if(d->severity == severity) {
+            n++;
+        }
+    }
+    return n;
+}
+
+char *script_diag_format(const script_diag *d) {
+    const char *sev = d->severity == SCRIPT_DIAG_ERROR ? "error" : (d->severity == SCRIPT_DIAG_WARNING ? "warning" : "note");
+    const char *f = d->filename ? d->filename : "(input)";
+    int n = snprintf(NULL, 0, "%s:%i:%i: %s: %s", f, d->loc.line, d->loc.col, sev, d->msg ? d->msg : "");
+    char *s = malloc((size_t)n + 1);
+    snprintf(s, (size_t)n + 1, "%s:%i:%i: %s: %s", f, d->loc.line, d->loc.col, sev, d->msg ? d->msg : "");
+    return s;
+}

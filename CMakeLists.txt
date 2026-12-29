@@ -54,6 +54,12 @@ add_subdirectory(gitwatcher)
 
 add_subdirectory(src)
 
+option(JABS_TESTS "Build unit tests" ON)
+if(JABS_TESTS)
+    enable_testing()
+    add_subdirectory(unittest)
+endif()
+
 if(JABS_PLUGINS)
     add_subdirectory(plugins)
 endif()

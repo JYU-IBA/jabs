@@ -1,0 +1,486 @@
+/*
+
+    Jaakko's Backscattering Simulator (JaBS)
+    Copyright (C) 2021 - 2026 Jaakko Julin
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    See LICENSE.txt for the full license.
+
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include "script/units.h"
+#include "script/value.h"
+#include "script/lexer.h"
+#include "script/parser.h"
+#include "script/interp.h"
+
+static int n_fail = 0;
+static int n_pass = 0;
+
+#define CHECK(cond) do { if(cond) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK failed: %s\n", __FILE__, __LINE__, #cond); } } while(0)
+#define CHECK_CLOSE(a, b) do { double _a = (a), _b = (b); if(fabs(_a - _b) <= 1e-9 * fabs(_b) + 1e-300) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK_CLOSE failed: %s = %.15g, expected %.15g\n", __FILE__, __LINE__, #a, _a, _b); } } while(0)
+#define CHECK_STR(a, b) do { const char *_a = (a), *_b = (b); if(_a && _b && strcmp(_a, _b) == 0) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK_STR failed: %s = \"%s\", expected \"%s\"\n", __FILE__, __LINE__, #a, _a ? _a : "(null)", _b ? _b : "(null)"); } } while(0)
+
+#define KEV (1.602176634e-16)
+#define DEG (3.14159265358979323846 / 180.0)
+
+static void test_units(void) {
+    script_quantity q;
+    CHECK(script_quantity_parse("2 MeV", &q) == 0);
+    CHECK_CLOSE(q.value, 2000.0 * KEV);
+    CHECK(script_dim_equal(q.dim, script_dim_energy));
+    CHECK(script_quantity_parse("2MeV", &q) == 0);
+    CHECK_CLOSE(q.value, 2000.0 * KEV);
+    CHECK(script_quantity_parse("5 m/m", &q) == 0);
+    CHECK_CLOSE(q.value, 5.0);
+    CHECK(script_dim_is_none(q.dim));
+    CHECK(script_quantity_parse("1e15 at/cm2", &q) == 0);
+    CHECK_CLOSE(q.value, 1e19);
+    CHECK(script_dim_equal(q.dim, script_dim_areal_density));
+    CHECK(script_quantity_parse("30tfu", &q) == 0);
+    CHECK_CLOSE(q.value, 30e19);
+    CHECK(script_quantity_parse("1 keV/ns", &q) == 0);
+    CHECK_CLOSE(q.value, KEV / 1e-9);
+    CHECK(script_quantity_parse("2.5 g/cm^3", &q) == 0);
+    CHECK_CLOSE(q.value, 2500.0);
+    CHECK(script_dim_equal(q.dim, script_dim_density));
+    CHECK(script_quantity_parse("2.5 g/cm3", &q) == 0);
+    CHECK_CLOSE(q.value, 2500.0);
+    CHECK(script_quantity_parse("1/cm2", &q) == 0);
+    CHECK_CLOSE(q.value, 1e4);
+    CHECK(script_quantity_parse("0 deg", &q) == 0);
+    CHECK(script_dim_equal(q.dim, script_dim_angle));
+    CHECK(script_quantity_parse("165deg", &q) == 0);
+    CHECK_CLOSE(q.value, 165 * DEG);
+    CHECK(script_quantity_parse("5msr", &q) == 0);
+    CHECK_CLOSE(q.value, 5e-3);
+    CHECK(script_dim_equal(q.dim, script_dim_solid_angle));
+    CHECK(script_quantity_parse("150ps", &q) == 0);
+    CHECK_CLOSE(q.value, 150e-12);
+    CHECK(script_quantity_parse("10 \xC2\xB5m", &q) == 0); /* µm */
+    CHECK_CLOSE(q.value, 10e-6);
+    CHECK(script_quantity_parse("10um", &q) == 0);
+    CHECK_CLOSE(q.value, 10e-6);
+    CHECK(script_quantity_parse("2.0e13", &q) == 0);
+    CHECK_CLOSE(q.value, 2e13);
+    CHECK(script_quantity_parse("-3.5 keV", &q) == 0);
+    CHECK_CLOSE(q.value, -3.5 * KEV);
+    CHECK(script_quantity_parse("1 uC", &q) == 0);
+    CHECK(script_dim_equal(q.dim, script_dim_charge));
+    CHECK(script_quantity_parse("2 min", &q) == 0);
+    CHECK_CLOSE(q.value, 120.0);
+    CHECK(script_quantity_parse("2 foo", &q) == -2);
+    CHECK(script_quantity_parse("abc", &q) == -1);
+    CHECK(script_quantity_parse("2 MeV x", &q) < 0);
+    CHECK(script_quantity_parse("", &q) == -1);
+    CHECK(script_quantity_parse("Au", &q) == -1);
+    double v;
+    script_quantity e = {2000.0 * KEV, SCRIPT_DIM_INIT_ENERGY};
+    CHECK(script_quantity_in_unit(e, "MeV", &v) == 0);
+    CHECK_CLOSE(v, 2.0);
+    CHECK(script_quantity_in_unit(e, "deg", &v) == -2);
+    CHECK(script_quantity_in_unit(e, "blah", &v) == -1);
+    char buf[64];
+    script_quantity_format(e, buf, sizeof(buf));
+    CHECK_STR(buf, "2000 keV");
+}
+
+static void test_values(void) {
+    char err[SCRIPT_ERR_LEN];
+    script_value a = script_value_number(2000.0 * KEV, script_dim_energy);
+    script_value b = script_value_dimensionless(2.0);
+    script_value s = script_value_string("2 MeV");
+    script_value out;
+    CHECK(script_value_binop(SCRIPT_OP_MUL, &a, &b, &out, err) == 0);
+    CHECK_CLOSE(out.num, 4000.0 * KEV);
+    CHECK(script_dim_equal(out.dim, script_dim_energy));
+    CHECK(script_value_binop(SCRIPT_OP_ADD, &a, &b, &out, err) != 0); /* energy + number */
+    CHECK(script_value_binop(SCRIPT_OP_MUL, &s, &b, &out, err) == 0); /* "2 MeV" * 2 */
+    CHECK_CLOSE(out.num, 4000.0 * KEV);
+    CHECK(script_value_binop(SCRIPT_OP_DIV, &a, &s, &out, err) == 0); /* 2 MeV / "2 MeV" */
+    CHECK_CLOSE(out.num, 1.0);
+    CHECK(script_dim_is_none(out.dim));
+    CHECK(script_value_binop(SCRIPT_OP_CONCAT, &s, &b, &out, err) == 0);
+    CHECK_STR(out.str, "2 MeV2");
+    script_value_free(&out);
+    CHECK(script_value_binop(SCRIPT_OP_POW, &a, &b, &out, err) == 0);
+    CHECK(out.dim.e[SCRIPT_DIM_LENGTH] == 4);
+    script_value bad = script_value_string("nope");
+    CHECK(script_value_binop(SCRIPT_OP_MUL, &bad, &b, &out, err) != 0);
+    CHECK(strstr(err, "nope") != NULL);
+    script_value_free(&s);
+    script_value_free(&bad);
+}
+
+static void test_lexer(void) {
+    const char *text = "E = 2 MeV*x # comment\nset det theta 160deg";
+    script_lexer lx;
+    script_lexer_init(&lx, text, strlen(text));
+    script_token t;
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_IDENT && t.loc.pos == 0 && t.loc.len == 1);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_ASSIGN);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_NUMBER && t.unit_len == 3);
+    CHECK_CLOSE(t.num, 2000.0 * KEV);
+    CHECK(t.loc.len == 5); /* "2 MeV" */
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_OP && t.op == SCRIPT_OP_MUL);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_IDENT);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_COMMENT);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_NEWLINE);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    CHECK(t.type == SCRIPT_TOK_WORD && t.loc.line == 2 && t.loc.col == 1 && t.loc.len == 3);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    CHECK(t.type == SCRIPT_TOK_WORD && t.loc.col == 15 && t.loc.len == 6);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    CHECK(t.type == SCRIPT_TOK_EOF);
+
+    /* "3 min(a,b)" must not take "min" as a unit */
+    const char *t2 = "3 min(a,b)";
+    script_lexer_init(&lx, t2, strlen(t2));
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_NUMBER && t.unit_len == 0 && t.loc.len == 1);
+    /* member access vs concatenation */
+    const char *t3 = "sim.energy . \"x\"";
+    script_lexer_init(&lx, t3, strlen(t3));
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_MEMBER);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    CHECK(t.type == SCRIPT_TOK_OP && t.op == SCRIPT_OP_CONCAT);
+    /* Words with parentheses containing spaces */
+    const char *t4 = "set energy (E * 2) [1:2]";
+    script_lexer_init(&lx, t4, strlen(t4));
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    CHECK(t.type == SCRIPT_TOK_WORD && t.loc.len == 7);
+    script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+    CHECK(t.type == SCRIPT_TOK_WORD && t.loc.len == 5);
+}
+
+/* Test host */
+
+typedef struct {
+    char out[8192];
+    char cmds[8192];
+    char diags[8192];
+    int n_errors;
+    double sim_energy;
+    int strict;
+} test_host;
+
+static void th_output(void *ctx, const char *text) {
+    test_host *h = ctx;
+    strncat(h->out, text, sizeof(h->out) - strlen(h->out) - 1);
+}
+
+static void th_diag(void *ctx, const script_diag *d) {
+    test_host *h = ctx;
+    char *s = script_diag_format(d);
+    strncat(h->diags, s, sizeof(h->diags) - strlen(h->diags) - 1);
+    strncat(h->diags, "\n", sizeof(h->diags) - strlen(h->diags) - 1);
+    if(d->severity == SCRIPT_DIAG_ERROR) {
+        h->n_errors++;
+    }
+    free(s);
+}
+
+static script_exec_status th_command(void *ctx, script_interp *in, const script_stmt *cmd) {
+    test_host *h = ctx;
+    char line[512] = "";
+    for(size_t i = 0; i < cmd->n_args; i++) {
+        const script_arg *a = &cmd->args[i];
+        char buf[256];
+        if(a->kind == SCRIPT_ARG_EXPR) {
+            script_value v;
+            if(script_interp_eval(in, a->expr, &v)) {
+                return SCRIPT_EXEC_ERROR;
+            }
+            char *s = script_value_to_string(&v);
+            snprintf(buf, sizeof(buf), "<%s>", s);
+            free(s);
+            script_value_free(&v);
+        } else if(a->kind == SCRIPT_ARG_STRING) {
+            snprintf(buf, sizeof(buf), "\"%s\"", a->text);
+        } else {
+            snprintf(buf, sizeof(buf), "%s", a->text);
+        }
+        if(i) {
+            strcat(line, " ");
+        }
+        strncat(line, buf, sizeof(line) - strlen(line) - 1);
+    }
+    if(strcmp(cmd->args[0].text, "fail") == 0) {
+        script_interp_error(in, cmd->loc, "command failed");
+        return SCRIPT_EXEC_ERROR;
+    }
+    if(strcmp(cmd->args[0].text, "load") == 0 && cmd->n_args == 2) {
+        return script_interp_run_file(in, cmd->args[1].text);
+    }
+    strncat(h->cmds, line, sizeof(h->cmds) - strlen(h->cmds) - 1);
+    strncat(h->cmds, "\n", sizeof(h->cmds) - strlen(h->cmds) - 1);
+    return SCRIPT_EXEC_OK;
+}
+
+static int th_is_root(void *ctx, const char *name) {
+    (void)ctx;
+    return strcmp(name, "sim") == 0 || strcmp(name, "det") == 0;
+}
+
+static int th_get(void *ctx, script_interp *in, const script_path_segment *path, size_t n, script_value *out, char *err) {
+    (void)in;
+    test_host *h = ctx;
+    if(n == 2 && strcmp(path[0].name, "sim") == 0 && strcmp(path[1].name, "energy") == 0) {
+        *out = script_value_number(h->sim_energy, script_dim_energy);
+        return 0;
+    }
+    if(n == 2 && strcmp(path[0].name, "det") == 0 && path[0].has_index && strcmp(path[1].name, "theta") == 0) {
+        double i;
+        if(script_value_to_number(&path[0].index, &i, err)) {
+            return -1;
+        }
+        if(i != 1.0) {
+            snprintf(err, SCRIPT_ERR_LEN, "no detector %g", i);
+            return -1;
+        }
+        *out = script_value_number(165 * DEG, script_dim_angle);
+        return 0;
+    }
+    snprintf(err, SCRIPT_ERR_LEN, "unknown");
+    return -1;
+}
+
+static int th_set(void *ctx, script_interp *in, const script_path_segment *path, size_t n, const script_value *v, char *err) {
+    (void)in;
+    test_host *h = ctx;
+    if(h->strict) {
+        snprintf(err, SCRIPT_ERR_LEN, "read-only in strict mode");
+        return -1;
+    }
+    if(n == 2 && strcmp(path[0].name, "sim") == 0 && strcmp(path[1].name, "energy") == 0) {
+        script_quantity q;
+        if(script_value_to_quantity(v, &q, err)) {
+            return -1;
+        }
+        if(!script_dim_equal(q.dim, script_dim_energy)) {
+            snprintf(err, SCRIPT_ERR_LEN, "energy expected");
+            return -1;
+        }
+        h->sim_energy = q.value;
+        return 0;
+    }
+    snprintf(err, SCRIPT_ERR_LEN, "unknown");
+    return -1;
+}
+
+static script_interp *th_new(test_host *h) {
+    memset(h, 0, sizeof(test_host));
+    script_host host = {.ctx = h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag};
+    return script_interp_new(&host);
+}
+
+static script_exec_status run(test_host *h, script_interp *in, const char *text) {
+    h->out[0] = '\0';
+    h->cmds[0] = '\0';
+    h->diags[0] = '\0';
+    h->n_errors = 0;
+    return script_interp_run_string(in, text, strlen(text), "test");
+}
+
+static void test_interp(void) {
+    test_host h;
+    script_interp *in = th_new(&h);
+
+    CHECK(run(&h, in, "E_default = \"2 MeV\"\nE = E_default*2\nprint E\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "4000 keV\n");
+
+    CHECK(run(&h, in, "E = 2 MeV; E = E*2; print E/1keV, dim(E)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "4000 energy\n");
+
+    /* Legacy commands pass through untouched */
+    CHECK(run(&h, in, "set ion 4He #4He is also known as \"a\"\nset sample \"6Li0.075 7Li0.925 O2\" 12000tfu Si 10000tfu\nadd fit range [200:449] [450:700]\nfit *calib*,fluence,thick1\nREM old comment\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.cmds, "set ion 4He\nset sample \"6Li0.075 7Li0.925 O2\" 12000tfu Si 10000tfu\nadd fit range [200:449] [450:700]\nfit *calib*,fluence,thick1\n");
+
+    /* Expressions in arguments */
+    CHECK(run(&h, in, "t = 30tfu\nset sample Au (2*t) Si 1000tfu\nsave spectra \"out_\" . sprintf(\"%g\", t/1tfu) . \".csv\"\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.cmds, "set sample Au <60 tfu> Si 1000tfu\nsave spectra <out_30.csv>\n");
+
+    /* Flow control */
+    CHECK(run(&h, in, "do for [th = 150:170:10] {\n  print th\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "150\n160\n170\n");
+    CHECK(run(&h, in, "do for [E = 1MeV:2MeV:500keV] { print E }") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1000 keV\n1500 keV\n2000 keV\n");
+    CHECK(run(&h, in, "do for [f in \"a.dat b.dat\"] { load_exp f }") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.cmds, "load_exp f\nload_exp f\n"); /* Bare words are not evaluated by the core */
+    CHECK(run(&h, in, "do for [f in \"a.dat b.dat\"] { load_exp (f) }") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.cmds, "load_exp <a.dat>\nload_exp <b.dat>\n");
+    CHECK(run(&h, in, "n = 0\nwhile (n < 10) {\n n = n + 1\n if (n == 3) { continue }\n if (n > 4) { break }\n print n\n}\nprint \"done\", n\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1\n2\n4\ndone 5\n");
+    CHECK(run(&h, in, "x = 5\nif (x > 10) {\n print \"big\"\n} else if (x > 3) {\n print \"medium\"\n} else {\n print \"small\"\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "medium\n");
+    CHECK(run(&h, in, "if (1) print \"one-liner\"\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "one-liner\n");
+    CHECK(run(&h, in, "if (0) {\n print 1\n}\nelse {\n print 2\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "2\n");
+
+    /* Strings */
+    CHECK(run(&h, in, "s = \"hello world\"\nprint strlen(s), s[1:5], s[7:*], word(s, 2), words(s), strstrt(s, \"wor\"), trim(\"  x \") . \"|\"\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "11 hello world world 2 7 x|\n");
+    CHECK(run(&h, in, "print sprintf(\"%05.1f|%d|%s|%x\", 3.14159, 42, 2MeV, 255)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "003.1|42|2000 keV|ff\n");
+    CHECK(run(&h, in, "print \"a\" eq \"a\", \"a\" ne \"a\", 1 ? \"yes\" : \"no\", 2**-1, -2**2, 7 % 3\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1 0 yes 0.5 -4 1\n");
+    CHECK(run(&h, in, "print value(2MeV, \"keV\"), sqrt(4 m^2)/1m, cos(60deg), atan(1)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "2000 2 0.5 45 deg\n");
+    CHECK(run(&h, in, "eval \"q = 3\" . \"; print q*2\"\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "6\n");
+    CHECK(run(&h, in, "z = 1\nundefine z\nprint exists(\"z\"), exists(\"q\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "0 1\n");
+
+    /* Namespaces */
+    h.sim_energy = 2000.0 * KEV;
+    CHECK(run(&h, in, "print sim.energy, det[1].theta\nsim.energy = sim.energy * 1.5\nprint sim.energy\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "2000 keV 165 deg\n3000 keV\n");
+    CHECK(run(&h, in, "print det[99].theta\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "no detector 99") != NULL);
+    CHECK(run(&h, in, "sim = 3\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "sim.energy = 5deg\n") == SCRIPT_EXEC_ERROR);
+    h.strict = 1;
+    CHECK(run(&h, in, "sim.energy = 1MeV\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "strict") != NULL);
+    h.strict = 0;
+
+    /* Runtime errors */
+    CHECK(run(&h, in, "print undefined_thing\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "test:1:7: error: undefined variable") != NULL);
+    CHECK(run(&h, in, "x = 2MeV + 3deg\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "incompatible dimensions") != NULL);
+    CHECK(run(&h, in, "print 1\nfail\nprint 2\n") == SCRIPT_EXEC_ERROR);
+    CHECK_STR(h.out, "1\n");
+    CHECK(run(&h, in, "exit error \"bad fit \" . 3\n") == SCRIPT_EXEC_EXIT_ERROR);
+    CHECK(strstr(h.diags, "bad fit 3") != NULL);
+    CHECK(run(&h, in, "print 1\nexit\nprint 2\n") == SCRIPT_EXEC_EXIT);
+    CHECK_STR(h.out, "1\n");
+    CHECK(run(&h, in, "break\n") == SCRIPT_EXEC_ERROR);
+
+    /* Syntax errors are reported before anything runs */
+    CHECK(run(&h, in, "print 1\nx = (2 + \nprint 3\nif (x { }\n") == SCRIPT_EXEC_ERROR);
+    CHECK_STR(h.out, "");
+    CHECK(h.n_errors == 2);
+    CHECK(strstr(h.diags, "test:2:") != NULL);
+    CHECK(strstr(h.diags, "test:4:") != NULL);
+    CHECK(run(&h, in, "do for [i = 1:3] {\n print i\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "missing \"}\"") != NULL);
+    CHECK(run(&h, in, "}\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "else { }\n") == SCRIPT_EXEC_ERROR);
+
+    /* Recursion with a depth limit */
+    FILE *f = fopen("recursive_test.jbs", "w");
+    if(f) {
+        fputs("depth = exists(\"depth\") ? depth + 1 : 1\nload recursive_test.jbs\n", f);
+        fclose(f);
+        script_interp_vars_clear(in);
+        CHECK(run(&h, in, "load recursive_test.jbs\n") == SCRIPT_EXEC_ERROR);
+        CHECK(strstr(h.diags, "nested too deeply") != NULL);
+        const script_value *d = script_interp_var_get(in, "depth");
+        CHECK(d && d->num == SCRIPT_INTERP_DEPTH_MAX_DEFAULT - 1);
+        remove("recursive_test.jbs");
+    }
+    script_interp_free(in);
+}
+
+static void test_parser_incomplete(void) {
+    script_diag *d = NULL;
+    const char *t = "if (1) {\n print 1\n";
+    script_program *p = script_parse(t, strlen(t), "x", &d);
+    CHECK(p->incomplete);
+    script_program_free(p);
+    script_diag_free(d);
+    d = NULL;
+    t = "if (1) {\n print 1\n}\n";
+    p = script_parse(t, strlen(t), "x", &d);
+    CHECK(!p->incomplete && d == NULL);
+    script_program_free(p);
+}
+
+static void test_exact(void) {
+    script_quantity q;
+    CHECK(script_quantity_parse("2.5g/cm3", &q) == 0);
+    CHECK(q.value == 2500.0); /* Exact, like JIBAL's g/cm3 */
+    CHECK(script_quantity_parse("2027keV", &q) == 0);
+    CHECK(q.value == 2027.0 * (1.602176634e-19 * 1e3));
+    CHECK(script_quantity_parse("12mm", &q) == 0);
+    CHECK(q.value == 12.0 * 1e-3);
+    char buf[128];
+    script_quantity in = {2027.0 * KEV / 3.0, script_dim_energy};
+    script_quantity_format_exact(in, buf, sizeof(buf));
+    CHECK(script_quantity_parse(buf, &q) == 0);
+    CHECK(q.value == in.value);
+    CHECK(script_dim_equal(q.dim, script_dim_energy));
+    in = (script_quantity) {0.1234567, script_dim_none};
+    script_quantity_format_exact(in, buf, sizeof(buf));
+    CHECK_STR(buf, "0.1234567");
+    in = (script_quantity) {3e-21, script_dim_density};
+    script_quantity_format_exact(in, buf, sizeof(buf));
+    CHECK(script_quantity_parse(buf, &q) == 0 && q.value == in.value && script_dim_equal(q.dim, script_dim_density));
+}
+
+static void test_eval_word_and_names(void) {
+    test_host h;
+    script_interp *in = th_new(&h);
+    run(&h, in, "t = 500tfu");
+    script_value v;
+    char err[SCRIPT_ERR_LEN];
+    CHECK(script_interp_eval_word(in, "2*t", &v, err) == 0);
+    CHECK_CLOSE(v.num, 1000.0 * 1e19);
+    script_value_free(&v);
+    h.n_errors = 0;
+    CHECK(script_interp_eval_word(in, "t2", &v, err) != 0);
+    CHECK(strstr(err, "t2") != NULL);
+    CHECK(h.n_errors == 0); /* Quiet */
+    script_diag *d = NULL;
+    const char *text = "x = 1\nprint x + y\ndo for [i=1:2] { print i }\nif (exists(\"z\")) { print z }\nprint sim.energy, pi, t\n";
+    script_program *prog = script_parse(text, strlen(text), NULL, &d);
+    CHECK(prog && !d);
+    script_names *names = script_names_new();
+    script_names_add_program(names, prog);
+    for(size_t i = 0; prog && i < prog->body->n_stmts; i++) {
+        script_names_check_stmt(in, names, prog->body->stmts[i], NULL, &d);
+    }
+    CHECK(script_diag_count(d, SCRIPT_DIAG_ERROR) == 1);
+    CHECK(d && strstr(d->msg, "\"y\"") && d->loc.line == 2);
+    CHECK(script_names_known(in, names, "i") && script_names_known(in, names, "z") && !script_names_known(in, names, "y"));
+    script_diag_free(d);
+    script_names_free(names);
+    script_program_free(prog);
+    script_interp_free(in);
+}
+
+int main(void) {
+    test_units();
+    test_exact();
+    test_eval_word_and_names();
+    test_values();
+    test_lexer();
+    test_interp();
+    test_parser_incomplete();
+    fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
+    return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
+}

@@ -1,0 +1,14 @@
+#
+#    Jaakko's Backscattering Simulator (JaBS)
+#    Copyright (C) 2021 - 2026 Jaakko Julin
+#
+#   This program is free software; you can redistribute it and/or modify
+#   it under the terms of the GNU General Public License as published by
+#   the Free Software Foundation; either version 2 of the License, or
+#   (at your option) any later version.
+#   See LICENSE.txt for the full license.
+#
+set(CMAKE_C_STANDARD 99)
+add_executable(script_core_test script_core_test.c)
+target_link_libraries(script_core_test PRIVATE jabsscript "$<$<BOOL:${UNIX}>:m>")
+add_test(NAME script_core COMMAND script_core_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

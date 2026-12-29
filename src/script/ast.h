@@ -1,0 +1,139 @@
+/*
+
+    Jaakko's Backscattering Simulator (JaBS)
+    Copyright (C) 2021 - 2026 Jaakko Julin
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    See LICENSE.txt for the full license.
+
+ */
+
+#ifndef JABS_SCRIPT_AST_H
+#define JABS_SCRIPT_AST_H
+
+#include <stddef.h>
+#include "lexer.h"
+#include "value.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    SCRIPT_EXPR_LITERAL = 0,
+    SCRIPT_EXPR_VAR, /* name */
+    SCRIPT_EXPR_MEMBER, /* a.name */
+    SCRIPT_EXPR_INDEX, /* a[b] or a[b:c], b or c NULL if omitted or "*" */
+    SCRIPT_EXPR_UNARY, /* op a */
+    SCRIPT_EXPR_BINARY, /* a op b */
+    SCRIPT_EXPR_TERNARY, /* a ? b : c */
+    SCRIPT_EXPR_CALL /* name(args) */
+} script_expr_kind;
+
+typedef struct script_expr {
+    script_expr_kind kind;
+    script_loc loc;
+    script_value val;
+    char *name;
+    script_op op;
+    struct script_expr *a, *b, *c;
+    int is_range;
+    struct script_expr **args;
+    size_t n_args;
+} script_expr;
+
+typedef enum {
+    SCRIPT_ARG_WORD = 0, /* Meaning depends on the command */
+    SCRIPT_ARG_STRING, /* Quoted string */
+    SCRIPT_ARG_EXPR /* (expr) or "a" . b */
+} script_arg_kind;
+
+typedef struct script_arg {
+    script_arg_kind kind;
+    script_loc loc;
+    char *text; /* Raw text of word or contents of string */
+    script_expr *expr; /* SCRIPT_ARG_EXPR */
+} script_arg;
+
+typedef enum {
+    SCRIPT_STMT_COMMAND = 0,
+    SCRIPT_STMT_ASSIGN,
+    SCRIPT_STMT_IF,
+    SCRIPT_STMT_WHILE,
+    SCRIPT_STMT_FOR_RANGE,
+    SCRIPT_STMT_FOR_IN,
+    SCRIPT_STMT_BLOCK,
+    SCRIPT_STMT_PRINT,
+    SCRIPT_STMT_EVAL,
+    SCRIPT_STMT_UNDEFINE,
+    SCRIPT_STMT_BREAK,
+    SCRIPT_STMT_CONTINUE,
+    SCRIPT_STMT_EXIT
+} script_stmt_kind;
+
+typedef struct script_stmt {
+    script_stmt_kind kind;
+    script_loc loc;
+    script_arg *args; /* COMMAND */
+    size_t n_args;
+    script_expr *target; /* ASSIGN */
+    script_expr *value; /* ASSIGN, EVAL, EXIT (message) */
+    script_expr *cond; /* IF, WHILE */
+    struct script_stmt *then_s, *else_s; /* IF */
+    char *var; /* FOR */
+    script_expr *start, *end, *step; /* FOR_RANGE (step may be NULL) */
+    script_expr *list; /* FOR_IN */
+    struct script_stmt *body; /* WHILE, FOR */
+    struct script_stmt **stmts; /* BLOCK */
+    size_t n_stmts;
+    script_expr **exprs; /* PRINT */
+    size_t n_exprs;
+    char **names; /* UNDEFINE */
+    size_t n_names;
+    int exit_error; /* EXIT */
+} script_stmt;
+
+typedef enum {
+    SCRIPT_DIAG_ERROR = 0,
+    SCRIPT_DIAG_WARNING = 1,
+    SCRIPT_DIAG_NOTE = 2
+} script_diag_severity;
+
+typedef struct script_diag {
+    script_diag_severity severity;
+    char *filename;
+    script_loc loc;
+    char *msg;
+    struct script_diag *next;
+} script_diag;
+
+typedef struct script_program {
+    char *filename;
+    char *text; /* Source, owned */
+    size_t len;
+    script_stmt *body; /* Block */
+    int incomplete; /* More input could make this valid (open block) */
+} script_program;
+
+script_expr *script_expr_new(script_expr_kind kind, script_loc loc);
+void script_expr_free(script_expr *e);
+script_stmt *script_stmt_new(script_stmt_kind kind, script_loc loc);
+void script_stmt_free(script_stmt *s);
+void script_program_free(script_program *p);
+const char *script_stmt_kind_name(script_stmt_kind kind);
+void script_stmt_walk(const script_stmt *s, void (*cb)(const script_stmt *s, void *data), void *data);
+
+void script_diag_add(script_diag **list, script_diag_severity severity, const char *filename, script_loc loc, const char *fmt, ...);
+void script_diag_free(script_diag *list);
+size_t script_diag_count(const script_diag *list, script_diag_severity severity);
+char *script_diag_format(const script_diag *d);
+void script_diag_append(script_diag **list, script_diag *other);
+
+#ifdef __cplusplus
+}
+#endif
+#endif // JABS_SCRIPT_AST_H
