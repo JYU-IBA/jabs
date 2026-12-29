@@ -48,6 +48,17 @@ static const jibal_option ms_model_option[] = {
         {NULL, 0}
 };
 
+typedef enum ms_screening_type { /* Screening length a of Amsel et al. Eq. (7), a = 0.8853 a0 / sqrt(Z1b^(2/3) + Z2^(2/3)), Z1b is the number of electrons bound to the ion */
+    MS_SCREENING_BARE = 0, /* Z1b = 0, fully stripped ion */
+    MS_SCREENING_ZBL = 1 /* Z1b = Z1 * (1 - q), q is the degree of ionization in ZBL (Ziegler, Biersack, Littmark 1985), which Amsel et al. refer to for partially stripped ions */
+} ms_screening_type;
+
+static const jibal_option ms_screening_option[] = {
+        {"bare", MS_SCREENING_BARE},
+        {"ZBL", MS_SCREENING_ZBL},
+        {NULL, 0}
+};
+
 typedef struct ms_mix {
     double w[MS_MIX_N]; /* Weights, sum is one */
     double v[MS_MIX_N]; /* Variances, increasing */
@@ -64,6 +75,7 @@ typedef struct ms_table_point {
 
 typedef struct ms_model {
     ms_model_type type;
+    ms_screening_type screening;
     size_t n;
     ms_table_point *t;
     size_t n_nu;
@@ -72,15 +84,17 @@ typedef struct ms_model {
     ms_mix *unit; /* Table of n_nu scale mixtures with unit HWHM */
 } ms_model;
 
-ms_model *ms_model_new(ms_model_type type);
+ms_model *ms_model_new(ms_model_type type, ms_screening_type screening);
 void ms_model_free(ms_model *ms);
 const char *ms_model_name(ms_model_type type);
-double ms_screening_length(int Z2); /* Thomas-Fermi screening length, assuming bare projectile */
+const char *ms_screening_name(ms_screening_type screening);
+double ms_bound_electrons(int Z1, double em); /* Mean number of electrons bound to the ion in matter, em is energy divided by mass */
+double ms_screening_length(ms_screening_type screening, int Z1, int Z2, double em); /* Amsel et al. Eq. (7) */
 double ms_scaling_factor(int Z1, int Z2, double a, double E); /* mu, Amsel et al. Eq. (22), reduced angle is mu times lab angle */
 double ms_w_reduced(const ms_model *ms, double tau); /* Reduced HWHM of projected angular distribution at reduced thickness tau */
 double ms_tau(const ms_model *ms, double w_reduced); /* Inverse of ms_w_reduced() */
 void ms_table_params(const ms_model *ms, double tau, double *C_b, double *m_b, double *nu);
-void ms_step_element(const ms_model *ms, ion_ms *s, int Z1, int Z2, double c, double E, double h); /* Updates angular spread after path length h (at/m2) in element Z2 with concentration c */
+void ms_step_element(const ms_model *ms, ion_ms *s, int Z1, int Z2, double c, double E, double em, double h); /* Updates angular spread after path length h (at/m2) in element Z2 with concentration c */
 double ms_tau_star(const ms_model *ms, const ion_ms *s); /* Equivalent reduced thickness for determining shape (Szilagyi et al. Eq. (53)) */
 double ms_sz(double k, double m); /* HWHM scaling factor of alpha + k * beta, compared to alpha (Amsel et al. Eq. (72)) */
 double ms_leg_hwhm(const ms_model *ms, const ion_ms *s, const double a[2], const double b[2], double *nu); /* HWHM of energy spread a * alpha + b * beta in two orthogonal directions, shape returned in nu */

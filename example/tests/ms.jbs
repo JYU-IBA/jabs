@@ -1,0 +1,12 @@
+#Small angle multiple scattering, both screening lengths
+set ion 4He
+set energy 1MeV
+set sample Au 118tfu Si0.333333O0.666667 1320tfu Si 10000tfu
+set alpha 60deg
+set det theta 150deg
+set ms LJ
+simulate
+save spectra "ms_bare_out.csv"
+set ms_screening ZBL
+simulate
+save spectra "ms_zbl_out.csv"

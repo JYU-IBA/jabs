@@ -60,7 +60,7 @@ void stop_ms_step(const ms_model *ms, ion *ion, const sample *sample, const dept
         }
         if(Z2 != Z2_prev) {
             if(Z2_prev > 0 && c_sum > CONC_TOLERANCE) {
-                ms_step_element(ms, &ion->ms, ion->Z, Z2_prev, c_sum, E, h);
+                ms_step_element(ms, &ion->ms, ion->Z, Z2_prev, c_sum, E, E * ion->mass_inverse, h);
             }
             c_sum = 0.0;
             Z2_prev = Z2;

@@ -26,7 +26,7 @@
 
 int main(int argc, char **argv) {
     if(argc < 6) {
-        fprintf(stderr, "Usage: amsel <incident isotope> <material> <max depth> <incident E lab> <angle of incidence> [TF|LJ] [n_out]\n");
+        fprintf(stderr, "Usage: amsel <incident isotope> <material> <max depth> <incident E lab> <angle of incidence> [TF|LJ] [n_out] [bare|ZBL]\n");
         fprintf(stderr, "Angle of incidence is measured from the surface normal.\n");
         return EXIT_FAILURE;
     }
@@ -54,6 +54,10 @@ int main(int argc, char **argv) {
         type = jibal_option_get_value(ms_model_option, argv[6]);
     }
     int n_out = 50;
+    ms_screening_type screening = MS_SCREENING_BARE;
+    if(argc > 8) {
+        screening = jibal_option_get_value(ms_screening_option, argv[8]);
+    }
     if(argc > 7) {
         n_out = atoi(argv[7]);
     }
@@ -62,12 +66,12 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     jibal_gsto_load_all(jibal->gsto);
-    ms_model *ms = ms_model_new(type);
+    ms_model *ms = ms_model_new(type, screening);
     if(!ms) {
         fprintf(stderr, "Could not initialize multiple scattering model.\n");
         return EXIT_FAILURE;
     }
-    fprintf(stderr, "%s in %s, E = %g keV, angle of incidence %g deg, model %s\n", incident->name, argv[2], E / C_KEV, alpha / C_DEG, ms_model_name(type));
+    fprintf(stderr, "%s in %s, E = %g keV, angle of incidence %g deg, model %s, screening length %s\n", incident->name, argv[2], E / C_KEV, alpha / C_DEG, ms_model_name(type), ms_screening_name(screening));
     const int substeps = 50;
     const double inv_cos = 1.0 / cos(alpha);
     const double dl = depth_max * inv_cos / (n_out * substeps); /* Path length step */
@@ -102,7 +106,7 @@ int main(int argc, char **argv) {
             }
             double S_end = jibal_stop(jibal->gsto, incident, material, E_new);
             for(size_t i_elem = 0; i_elem < material->n_elements; i_elem++) {
-                ms_step_element(ms, &s, incident->Z, material->elements[i_elem].Z, material->concs[i_elem], E_mid, dl);
+                ms_step_element(ms, &s, incident->Z, material->elements[i_elem].Z, material->concs[i_elem], E_mid, E_mid / incident->mass, dl);
             }
             s.I = s.I * S_end / S + dl * S_end;
             E = E_new;

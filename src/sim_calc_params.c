@@ -56,6 +56,7 @@ sim_calc_params *sim_calc_params_defaults(sim_calc_params *p) {
     p->ds_accurate = FALSE;
     p->ds_reaction_spectra = DS_REACTION_SPECTRA_INCLUDED;
     p->ms = MS_MODEL_NONE;
+    p->ms_screening = MS_SCREENING_BARE;
     p->rk4 = TRUE;
     p->nuclear_stopping = TRUE;
     p->mean_conc_and_energy = FALSE;
@@ -236,6 +237,7 @@ void sim_calc_params_print(const sim_calc_params *params, jabs_msg_level msg_lev
     }
     jabs_message(msg_level, "geometric broadening = %s\n", params->geostragg?"true":"false");
     jabs_message(msg_level, "multiple scattering = %s\n", ms_model_name(params->ms));
+    jabs_message(msg_level, "multiple scattering screening length = %s\n", ms_screening_name(params->ms_screening));
     jabs_message(msg_level, "brick width = %g times detector and straggling sum sigma\n", params->brick_width_sigmas);
     jabs_message(msg_level, "maximum relative variation of yield (cross section times concentration) across a brick = %g (0 = no limit)\n", params->brick_yield_max_variation);
     jabs_message(msg_level, "bricks where reaction products start or stop exiting the sample are counted partially = %s\n", params->brick_exit_threshold ? "true" : "false");

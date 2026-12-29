@@ -173,7 +173,7 @@ static void ms_mix_unit(double nu, ms_mix *m) { /* Student's t with nu degrees o
     }
 }
 
-ms_model *ms_model_new(ms_model_type type) {
+ms_model *ms_model_new(ms_model_type type, ms_screening_type screening) {
     const double (*table)[5];
     switch(type) {
         case MS_MODEL_AMSEL_TF:
@@ -190,6 +190,7 @@ ms_model *ms_model_new(ms_model_type type) {
         return NULL;
     }
     ms->type = type;
+    ms->screening = screening;
     ms->n = MS_TABLE_N;
     ms->t = malloc(ms->n * sizeof(ms_table_point));
     ms->n_nu = MS_MIX_N_NU;
@@ -228,7 +229,25 @@ const char *ms_model_name(ms_model_type type) {
     return jibal_option_get_string(ms_model_option, type);
 }
 
-double ms_screening_length(int Z2) {
+const char *ms_screening_name(ms_screening_type screening) {
+    return jibal_option_get_string(ms_screening_option, screening);
+}
+
+double ms_bound_electrons(int Z1, double em) { /* Ion velocity is used for the relative velocity y_r of ZBL, i.e. Fermi velocity of the target is neglected (the difference is important only below approx. 25 keV/u) */
+    if(em <= 0.0) {
+        return Z1;
+    }
+    const double v0 = C_E * C_E * C_COULOMB / C_HBAR; /* Bohr velocity */
+    const double y = sqrt(2.0 * em) / (v0 * pow(Z1, 2.0 / 3.0));
+    const double x = pow(y, 0.3);
+    const double bound = exp(0.803 * x - 1.3167 * x * x - 0.38157 * y - 0.008983 * y * y); /* 1 - q */
+    return Z1 * (bound < 1.0 ? bound : 1.0); /* The fit gives q < 0 at very low velocities */
+}
+
+double ms_screening_length(ms_screening_type screening, int Z1, int Z2, double em) {
+    if(screening == MS_SCREENING_ZBL) {
+        return 0.8853 * C_BOHR_RADIUS / sqrt(pow(ms_bound_electrons(Z1, em), 2.0 / 3.0) + pow(Z2, 2.0 / 3.0));
+    }
     return 0.8853 * C_BOHR_RADIUS * pow(Z2, -1.0 / 3.0);
 }
 
@@ -316,8 +335,8 @@ void ms_table_params(const ms_model *ms, double tau, double *C_b, double *m_b, d
     }
 }
 
-void ms_step_element(const ms_model *ms, ion_ms *s, int Z1, int Z2, double c, double E, double h) {
-    double a = ms_screening_length(Z2);
+void ms_step_element(const ms_model *ms, ion_ms *s, int Z1, int Z2, double c, double E, double em, double h) {
+    double a = ms_screening_length(ms->screening, Z1, Z2, em);
     double tau = C_PI * a * a * c * h;
     if(tau <= 0.0) {
         return;

@@ -87,11 +87,11 @@ The scripting language is not a programming language, there is no flow control, 
  - Simulation of large angle plural scattering (dual scattering model), with the assumption that first scattering is RBS (not ERD).
  - Multiprocessor support when simulating multiple detectors and when fitting multiple parameters
  - Pile-up of pulse pairs with a trapezoidal (digital) or Gaussian (analog, CR-RC^n) shaper, with or without pile-up rejection, including tail pile-up (e.g. `set det live_time 100s real_time 102s pileup_shaper gaussian pileup_shaping 0.5us pileup_pair_resolution 0.4us` or `pileup_shaper trapezoid pileup_rise 1us pileup_flat 0.5us`). Second pulse of a pair is lost (`pileup_tail first`, default, peak detector holds the first maximum until conversion starts, see `pileup_conversion_delay`) or recorded (`both`), or the pair is recorded at the highest maximum (`sum`). See [docs/pileup.md](docs/pileup.md).
+ - Small angle multiple scattering by the model of Amsel et al. (2003) with Thomas-Fermi or Lenz-Jensen potential (`set ms TF` or `set ms LJ`). The screening length is either that of a fully stripped ion (`set ms_screening bare`, default) or includes the electrons bound to the ion, given by the ZBL degree of ionization (`set ms_screening ZBL`).
  - Empirical low energy tail (exponential and flat) added to simulated spectra, e.g. for slit scattering (`set det tail_fraction 0.01 tail_length 20keV tail_flat 3e-6`). Tail counts are added, not moved from the peaks. See [docs/tail.md](docs/tail.md).
 
 ### Not implemented, but planned or being worked on
  - Support for more input and output data formats (CSV, ...)
- - Multiple scattering (small angle)
  - Simulation of dead time
  - Simulation of time-of-flight spectra
 

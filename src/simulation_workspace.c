@@ -261,7 +261,7 @@ sim_workspace *sim_workspace_init(const jibal *jibal, const simulation *sim, con
     ws->ms = NULL;
     ws->ms_spread = (ws->params->ms != MS_MODEL_NONE);
     if(ws->ms_spread || (ws->params->ds && ws->params->ds_lateral_spread)) {
-        ws->ms = ms_model_new(ws->ms_spread ? ws->params->ms : MS_MODEL_AMSEL_TF); /* Lateral spread in dual scattering also requires a model */
+        ws->ms = ms_model_new(ws->ms_spread ? ws->params->ms : MS_MODEL_AMSEL_TF, ws->params->ms_screening); /* Lateral spread in dual scattering also requires a model */
         if(!ws->ms) {
             jabs_message(MSG_ERROR, "Could not initialize multiple scattering model.\n");
             sim_workspace_free(ws);
