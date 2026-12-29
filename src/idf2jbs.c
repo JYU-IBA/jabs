@@ -31,6 +31,7 @@ idf_error idf_parse(const char *filename, char **filename_out) {
     } else {
         free(fn);
     }
+    idf_error error = idf->error;
     idf_file_free(idf);
-    return idf->error;
+    return error;
 }
