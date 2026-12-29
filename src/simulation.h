@@ -25,6 +25,7 @@
 #include "prob_dist.h"
 #include "stop.h"
 #include "sim_calc_params.h"
+struct script_interp;
 
 #ifdef __cplusplus
 extern "C" {
@@ -60,7 +61,7 @@ simulation *sim_init(jibal *jibal);
 void sim_free(simulation *sim);
 jabs_reaction_cs sim_cs(const simulation *sim, reaction_type type); /* Default model for reactions of given type, never JABS_CS_AUTO */
 jabs_reaction_cs sim_cs_ds(const simulation *sim); /* Model of dual scattering, never JABS_CS_AUTO */
-reaction *sim_reaction_make_from_argv(const jibal *jibal, const simulation *sim, int *argc, char * const **argv); /* Note confusing naming, this does not make a sim_reaction */
+reaction *sim_reaction_make_from_argvals(const jibal *jibal, const simulation *sim, const script_argval *v, size_t n); /* Values bound to reaction_spec. Default cross section is set. Note confusing naming, this does not make a sim_reaction */
 int sim_reactions_add_reaction(simulation *sim, reaction *r, int silent);
 int sim_reactions_remove_reaction(simulation *sim, size_t i);
 int sim_reactions_add_auto(simulation *sim, const sample_model *sm, reaction_type type, jabs_reaction_cs cs, int silent); /* Add RBS or ERD reactions automagically */

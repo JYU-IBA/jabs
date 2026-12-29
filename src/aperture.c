@@ -4,6 +4,7 @@
 #include "jabs_debug.h"
 #include "generic.h"
 #include "aperture.h"
+#include "message.h"
 
 const char *aperture_name(const aperture *a) {
     if(!a)
@@ -57,62 +58,80 @@ double aperture_width_shape_product(const aperture *a, const char direction) {
     return 0.0;
 }
 
-aperture *aperture_set_from_argv(const jibal *jibal, aperture *a, int * const argc, char * const ** const argv) {
-    if(*argc < 1) {
-        return a;
-    }
+enum {
+    APERTURE_ARG_TYPE = 200,
+    APERTURE_ARG_WIDTH,
+    APERTURE_ARG_HEIGHT,
+    APERTURE_ARG_DIAMETER
+};
+
+static const script_argdef aperture_width_args[] = {{.type = SCRIPT_ARGT_QUANTITY, .id = APERTURE_ARG_WIDTH, .unit = JIBAL_UNIT_TYPE_DISTANCE}, {0}};
+static const script_argdef aperture_height_args[] = {{.type = SCRIPT_ARGT_QUANTITY, .id = APERTURE_ARG_HEIGHT, .unit = JIBAL_UNIT_TYPE_DISTANCE}, {0}};
+static const script_argdef aperture_diameter_args[] = {{.type = SCRIPT_ARGT_QUANTITY, .id = APERTURE_ARG_DIAMETER, .unit = JIBAL_UNIT_TYPE_DISTANCE}, {0}};
+
+static const script_keydef aperture_keys[] = {
+        {.key = "width", .args = aperture_width_args, .help = "Width (or side of a square)"},
+        {.key = "height", .args = aperture_height_args, .help = "Height"},
+        {.key = "diameter", .args = aperture_diameter_args, .help = "Diameter of a circle"},
+        {0}
+};
+
+const script_argdef aperture_spec[] = {
+        {.type = SCRIPT_ARGT_OPTION, .id = APERTURE_ARG_TYPE, .name = "shape", .flags = SCRIPT_ARG_OPTIONAL | SCRIPT_ARG_PREFIX, .options = aperture_option},
+        {.type = SCRIPT_ARGT_KEYED, .name = "size", .flags = SCRIPT_ARG_OPTIONAL | SCRIPT_ARG_PREFIX, .keys = aperture_keys},
+        {0}
+};
+
+aperture *aperture_set_from_argvals(aperture *a, const script_argval *v, size_t n) {
     if(!a) {
         a = aperture_default();
     }
-    char *str = (*argv[0]);
-    size_t len = strlen(str);
-    for(const jibal_option *o = aperture_option; o->s; o++) { /* look for a matching aperture_option keyword (circle, rectangle, ...) */
-        if(strncmp(o->s, str, len) == 0) {
-            (*argv)++;
-            (*argc)--;
-            a->type = o->val;
-            break;
-        }
-    }
-    while((*argc) >= 1) {
-        str = (*argv)[0];
-        if((*argc) >= 2) {
-            double *val = NULL;
-            if(strcmp(str, "width") == 0) {
-                val = &(a->width);
-            } else if(strcmp(str, "height") == 0) {
-                val = &(a->height);
-            } else if(a->type == APERTURE_CIRCLE && strncmp(str, "dia", 3) == 0) { /* Diameter can be abbreviated */
-                val = &(a->width); /* Diameter is just width. Height is also set later. */
-            }
-            if(val) {
-                if(jabs_unit_convert(jibal->units, JIBAL_UNIT_TYPE_DISTANCE, (*argv)[1], val) < 0) {
+    for(size_t i = 0; i < n; i++) {
+        switch(v[i].id) {
+            case 0:
+                break;
+            case APERTURE_ARG_TYPE:
+                a->type = script_argval_int(&v[i]);
+                break;
+            case APERTURE_ARG_WIDTH:
+                a->width = script_argval_double(&v[i]);
+                break;
+            case APERTURE_ARG_HEIGHT:
+                a->height = script_argval_double(&v[i]);
+                break;
+            case APERTURE_ARG_DIAMETER:
+                if(a->type != APERTURE_CIRCLE) {
+                    jabs_message(MSG_ERROR, "Diameter can be given for a circular aperture only (aperture type is %s).\n", aperture_name(a));
                     aperture_free(a);
                     return NULL;
                 }
-
-                (*argc) -= 2;
-                (*argv) += 2;
-                continue;
-            }
+                a->width = script_argval_double(&v[i]); /* Height is set below */
+                break;
+            default:
+                jabs_message(MSG_ERROR, "Internal error: unhandled aperture argument %i.\n", v[i].id);
+                aperture_free(a);
+                return NULL;
         }
-        DEBUGMSG("Aperture parsing ends, starting from str = %s. %i remain.", str, *argc);
-        break;
     }
     if(a->type == APERTURE_CIRCLE || a->type == APERTURE_SQUARE) { /* One parameter only, override the second one */
         a->height = a->width;
     }
-    return a; /* Does not guarantee the aperture makes sense, unparsed arguments may remain! */
+    return a;
 }
 
 aperture *aperture_from_string(const jibal *jibal, const char *str) {
-    int argc_orig = 0;
-    char *s_out;
-    char **argv_orig = string_to_argv(str, &argc_orig, &s_out);
-    char **argv = argv_orig;
-    int argc = argc_orig;
-    aperture *a = aperture_set_from_argv(jibal, NULL, &argc, (char *const **) &argv);
-    argv_free(argv_orig, s_out);
+    script_diag *diags = NULL;
+    script_bind_ctx ctx = {.jibal = jibal, .diags = &diags};
+    script_args args;
+    aperture *a = NULL;
+    if(script_args_bind_text(&ctx, aperture_spec, str, &args) == 0) {
+        a = aperture_set_from_argvals(NULL, args.v, args.n);
+    }
+    for(const script_diag *d = diags; d; d = d->next) {
+        jabs_message(d->severity == SCRIPT_DIAG_ERROR ? MSG_ERROR : MSG_WARNING, "Aperture \"%s\": %s\n", str, d->msg);
+    }
+    script_diag_free(diags);
+    script_args_free(&args);
     return a;
 }
 

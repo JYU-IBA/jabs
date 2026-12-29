@@ -20,6 +20,7 @@
 #include "script_command.h"
 #include "script_file.h"
 #include "script_session.h"
+#include "script_host.h"
 
 script_session *script_session_init(jibal *jibal, simulation *sim) {
     if(!jibal)
@@ -43,6 +44,9 @@ script_session *script_session_init(jibal *jibal, simulation *sim) {
     s->file_depth = 0;
     s->files[0] = NULL;
     s->commands = script_commands_create(s);
+    s->interp = script_host_interp_new(s);
+    s->strict = TRUE;
+    s->echo_depth_min = 2; /* Echo only loaded scripts */
     return s;
 }
 
@@ -72,73 +76,6 @@ void script_session_free(script_session *s) {
     sample_model_free(s->fit->sm);
     fit_data_free(s->fit);
     script_commands_free(s->commands);
+    script_interp_free(s->interp);
     free(s);
-}
-
-int script_get_detector_number(const simulation *sim, int allow_empty, int * const argc, char * const ** const argv, size_t *i_det) {
-    char *end;
-    if(!argc || !argv || !i_det) {
-        DEBUGSTR("Null pointer passed to script_get_detector_number()");
-        return EXIT_FAILURE;
-    }
-    if(*argc < 1) {
-        return EXIT_SUCCESS;
-    }
-    char *s = (*argv)[0];
-    if(*s == '\0') {
-        return EXIT_FAILURE;
-    }
-    int found = FALSE;
-    DEBUGMSG("Trying to determine if %s is a detector number.", s);
-    if(strcmp(s, "first") == 0) {
-        if(sim->n_det) {
-            *i_det = 0;
-            DEBUGMSG("First detector, i_det = %zu", *i_det);
-            found = TRUE;
-        } else {
-            jabs_message(MSG_ERROR, "No detectors.\n");
-            return EXIT_FAILURE;
-        }
-    } else if(strcmp(s, "last") == 0) {
-        if(sim->n_det) {
-            *i_det = sim->n_det - 1;
-            DEBUGMSG("Last detector, i_det = %zu", *i_det);
-            found = TRUE;
-        } else {
-            jabs_message(MSG_ERROR, "No detectors.\n");
-            return EXIT_FAILURE;
-        }
-    } else if(isdigit(*s)) { /* Starts with a digit, could be a number */
-        size_t number = strtoul(s, &end, 10);
-        if(*end == '\0') { /* Entire string was valid */
-            *i_det = number - 1;
-            DEBUGMSG("Detector, i_det = %zu", *i_det);
-            if(*i_det >= sim->n_det) {
-                jabs_message(MSG_ERROR, "Detector number %zu is not valid (n_det = %zu).\n", number, sim->n_det);
-                return EXIT_FAILURE;
-            }
-            found = TRUE;
-        } else {
-#if 0 /* We can't assume that something beginning with a digit is always a detector number */
-            jabs_message(MSG_ERROR, "I thought %s could be a detector number (maybe %zu?) but it is garbage instead. \n", s, number);
-            return EXIT_FAILURE;
-#endif
-        }
-    } else {
-        for(size_t i = 0; i < sim->n_det; i++) {
-            if(sim->det[i]->name && strcmp(s, sim->det[i]->name) == 0) {
-                *i_det = i;
-                DEBUGMSG("Given string matches with detector %zu name.", i);
-                found = TRUE;
-                break;
-            }
-        }
-    }
-    if(!found) {
-        return allow_empty ? EXIT_SUCCESS : EXIT_FAILURE;
-    }
-    /* All branches that consumed an argument successfully lead here */
-    (*argc)--;
-    (*argv)++;
-    return EXIT_SUCCESS;
 }

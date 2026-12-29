@@ -23,6 +23,8 @@
 extern "C" {
 #endif
 
+struct script_interp;
+struct script_program;
 struct script_command; /* Declaration is required, because script_session has struct script_command pointer and script_command has script_session pointer */
 
 typedef struct script_file {
@@ -42,8 +44,13 @@ typedef struct script_session {
     script_file *files[SCRIPT_FILES_NESTED_MAX];
     size_t file_depth;
     struct script_command *commands;
-    size_t i_det_active; /* Used by "set detector" */
-    int Z_active; /* Used by "set detector calibration" */
+    struct script_interp *interp;
+    int strict;
+    int echo_depth_min;
+    const struct script_program *echo_prog;
+    size_t echo_line_start;
+    void (*statement_callback)(void *user_data, const struct script_command *cmd, int line); /* cmd is NULL for other than commands */
+    void *statement_callback_data;
 } script_session;
 
 #define SCRIPT_COMMAND_SUCCESS (0) /* Anything above and including zero is success */
@@ -52,20 +59,23 @@ typedef struct script_session {
 #define SCRIPT_COMMAND_EXIT (-3)
 #define SCRIPT_COMMAND_EOF (-4)
 #define SCRIPT_COMMAND_RESET (-5)
+#define SCRIPT_COMMAND_NESTED_ERROR (-7) /* Already reported */
 
-typedef int script_command_status; /* Script commands should return negative on error (see defines above) and number of arguments (zero or positive) consumed successfully */
+typedef int script_command_status; /* Negative on error (see defines above), SCRIPT_COMMAND_SUCCESS otherwise */
+
+struct script_args;
+struct script_argdef;
+typedef script_command_status (*script_command_fn)(script_session *s, struct script_args *a);
 
 typedef struct script_command {
     char *name;
-    script_command_status (*f)(script_session *, int, char * const *); /* Function to process argument vectors. Called if it is non-NULL, even if subcommands exist! Return value is important.*/
-    script_command_status (*f_var)(script_session *, jibal_config_var *var, int, char * const *); /* Function to process variables (from subcommands). */
-    script_command_status (*f_val)(script_session *, int, int, char * const *); /* Function to process vals (from subcommands). */
     char *help_text; /* Short help text */
+    script_command_fn f; /* Runs the command when arguments (args) match, can be NULL if there are subcommands */
+    const struct script_argdef *args; /* Arguments of f, terminated by SCRIPT_ARGT_END. NULL: no arguments. */
+    struct script_argdef *args_owned; /* Generated, e.g. for properties */
+    const struct script_prop *prop; /* Generated commands of properties */
     struct script_command *subcommands;
-    jibal_config_var *var;
-    int val;
     struct script_command *next;
-    int argc_min; /* Minimum number of arguments to run f. Set to zero to handle argc < argc_min in f. */
 } script_command;
 
 struct help_topic {

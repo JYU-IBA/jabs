@@ -729,146 +729,160 @@ sample_model *sample_model_clone(const sample_model *sm_orig) {
     return sm;
 }
 
-sample_model *sample_model_from_argv(const jibal *jibal, int * const argc, char * const ** const argv) {
-    sample_model *sm = malloc(sizeof(sample_model));
+enum {
+    SAMPLE_ARG_NOSIMPLIFY = 100,
+    SAMPLE_ARG_MATERIAL,
+    SAMPLE_ARG_THICKNESS,
+    SAMPLE_ARG_ROUGH,
+    SAMPLE_ARG_N_ROUGH,
+    SAMPLE_ARG_ROUGHNESSFILE,
+    SAMPLE_ARG_YIELD,
+    SAMPLE_ARG_YIELD_SLOPE,
+    SAMPLE_ARG_BRAGG,
+    SAMPLE_ARG_STRAGG,
+    SAMPLE_ARG_DENSITY
+};
+
+static const script_argdef sample_layer_args[] = {
+        {.type = SCRIPT_ARGT_MATERIAL, .id = SAMPLE_ARG_MATERIAL, .name = "material"},
+        {.type = SCRIPT_ARGT_QUANTITY, .id = SAMPLE_ARG_THICKNESS, .name = "thickness", .unit = JIBAL_UNIT_TYPE_LAYER_THICKNESS},
+        {0}
+};
+static const script_argdef sample_rough_args[] = {{.type = SCRIPT_ARGT_QUANTITY, .id = SAMPLE_ARG_ROUGH, .name = "roughness", .unit = JIBAL_UNIT_TYPE_LAYER_THICKNESS}, {0}};
+static const script_argdef sample_n_rough_args[] = {{.type = SCRIPT_ARGT_SIZE, .id = SAMPLE_ARG_N_ROUGH, .name = "number of thickness steps"}, {0}};
+static const script_argdef sample_roughnessfile_args[] = {{.type = SCRIPT_ARGT_FILE, .id = SAMPLE_ARG_ROUGHNESSFILE, .name = "file"}, {0}};
+static const script_argdef sample_yield_args[] = {{.type = SCRIPT_ARGT_NUMBER, .id = SAMPLE_ARG_YIELD, .name = "yield"}, {0}};
+static const script_argdef sample_yield_slope_args[] = {{.type = SCRIPT_ARGT_NUMBER, .id = SAMPLE_ARG_YIELD_SLOPE, .name = "yield slope"}, {0}};
+static const script_argdef sample_bragg_args[] = {{.type = SCRIPT_ARGT_NUMBER, .id = SAMPLE_ARG_BRAGG, .name = "stopping correction"}, {0}};
+static const script_argdef sample_stragg_args[] = {{.type = SCRIPT_ARGT_NUMBER, .id = SAMPLE_ARG_STRAGG, .name = "straggling correction"}, {0}};
+static const script_argdef sample_density_args[] = {{.type = SCRIPT_ARGT_QUANTITY, .id = SAMPLE_ARG_DENSITY, .name = "density", .unit = JIBAL_UNIT_TYPE_DENSITY}, {0}};
+
+static const script_keydef sample_keys[] = {
+        {.args = sample_layer_args, .help = "Layer: material and areal density (thickness)"},
+        {.key = "rough", .args = sample_rough_args, .after_entry = 1, .help = "Roughness (gamma distributed thickness, standard deviation) of the layer"},
+        {.key = "gamma", .args = sample_rough_args, .after_entry = 1, .help = "Same as rough"},
+        {.key = "n_rough", .args = sample_n_rough_args, .after_entry = 1, .help = "Number of thickness steps of a rough layer"},
+        {.key = "roughnessfile", .args = sample_roughnessfile_args, .after_entry = 1, .help = "Thickness distribution of the layer from a file"},
+        {.key = "yield", .args = sample_yield_args, .after_entry = 1, .help = "Yield correction (e.g. channeling)"},
+        {.key = "yield_slope", .args = sample_yield_slope_args, .after_entry = 1, .help = "Yield correction slope (per tfu)"},
+        {.key = "bragg", .args = sample_bragg_args, .after_entry = 1, .help = "Stopping correction factor"},
+        {.key = "stragg", .args = sample_stragg_args, .after_entry = 1, .help = "Straggling correction factor"},
+        {.key = "density", .args = sample_density_args, .after_entry = 1, .help = "Density of the layer (for thickness in length units)"},
+        {0}
+};
+
+const script_argdef sample_spec[] = {
+        {.type = SCRIPT_ARGT_KEYWORD, .id = SAMPLE_ARG_NOSIMPLIFY, .name = "nosimplify", .flags = SCRIPT_ARG_OPTIONAL},
+        {.type = SCRIPT_ARGT_KEYED, .name = "layer property", .keys = sample_keys},
+        {0}
+};
+
+sample_model *sample_model_from_argvals(const jibal *jibal, script_argval *v, size_t n) {
+    (void) jibal;
+    sample_model *sm = calloc(1, sizeof(sample_model));
     sm->type = SAMPLE_MODEL_LAYERED;
-    size_t n = 0;
-    sm->n_ranges = 0;
-    sm->n_materials = 0;
-    sm->materials = NULL;
-    sm->ranges = NULL;
-    sm->cbins = NULL;
+    size_t n_alloc = 0;
     int simplify = TRUE;
-    if((*argc) >= 1) {
-        if(strcmp((*argv)[0], "nosimplify") == 0) {
-            simplify = FALSE;
-            (*argc)--;
-            (*argv)++;
-        }
-    }
-    while ((*argc) >= 2) {
-        if(sm->n_ranges == n) {
-            size_t n_old = n;
-            if(n == 0) {
-                n = 8;
-            } else {
-                n *= 2;
-            }
-            DEBUGMSG("(Re)allocating space for up to %zu ranges.", n);
-            sm->ranges = realloc(sm->ranges, n * sizeof(sample_range));
-            sm->materials = realloc(sm->materials, n * sizeof(jibal_material *));
-            if(!sm->ranges || !sm->materials) {
-                return NULL;
-            }
-            for(size_t i = n_old; i < n; i++) { /* In case we need to bail out, set pointers to NULL so free doesn't fail */
-                sm->materials[i] = NULL;
-            }
-        }
-        sample_range *range = NULL;
-        if(sm->n_ranges) {
-            range = &sm->ranges[sm->n_ranges - 1];
-        }
-        if(range && (strcmp((*argv)[0], "rough") == 0 || strcmp((*argv)[0], "gamma") == 0)) {
-            if(jabs_unit_convert(jibal->units, JIBAL_UNIT_TYPE_LAYER_THICKNESS, (*argv)[1], &range->rough.x) < 0) {
-                jabs_message(MSG_WARNING, "Unit conversion or parsing of thickness (roughness) from \"%s\" failed.\n", (*argv)[1]);
-                sample_model_free(sm);
-                return NULL;
-            } else {
+    sample_range *range = NULL;
+    for(size_t i = 0; i < n; i++) {
+        script_argval *a = &v[i];
+        switch(a->id) {
+            case 0: /* Keys */
+                break;
+            case SAMPLE_ARG_NOSIMPLIFY:
+                simplify = FALSE;
+                break;
+            case SAMPLE_ARG_MATERIAL:
+                if(sm->n_ranges == n_alloc) {
+                    n_alloc = n_alloc ? 2 * n_alloc : 8;
+                    sm->ranges = realloc(sm->ranges, n_alloc * sizeof(sample_range));
+                    sm->materials = realloc(sm->materials, n_alloc * sizeof(jibal_material *));
+                }
+                sm->materials[sm->n_ranges] = script_argval_take_material(a);
+                range = &sm->ranges[sm->n_ranges];
+                range->x = 0.0;
+                range->bragg = 1.0;
+                range->yield = 1.0;
+                range->yield_slope = 0.0;
+                range->stragg = 1.0;
+                range->density = 0.0;
+                range->rough.model = ROUGHNESS_NONE;
+                roughness_reset(&range->rough);
+                sm->n_ranges++;
+                sm->n_materials++;
+                break;
+            case SAMPLE_ARG_THICKNESS:
+                range->x = script_argval_double(a);
+                break;
+            case SAMPLE_ARG_ROUGH:
+                range->rough.x = script_argval_double(a);
                 range->rough.model = ROUGHNESS_GAMMA;
                 range->rough.file = NULL;
-            }
-        } else if(range && strcmp((*argv)[0], "n_rough") == 0) {
-            if(range->rough.model == ROUGHNESS_GAMMA) {
-                range->rough.n = strtoul((*argv)[1], NULL, 10);
-            } else {
-                jabs_message(MSG_WARNING, "Warning: setting rough_n to %.\n", (*argv)[1]);
-            }
-        } else if(range && strcmp((*argv)[0], "roughnessfile") == 0) {
-            if(roughness_set_from_file(&range->rough, (*argv)[1])) {
-                jabs_message(MSG_WARNING, "Warning: setting roughness from file \"%s\" failed.\n", (*argv)[1]);
-            } else {
-                range->x = thickness_probability_table_areal_density(range->rough.file->tpd);
-            }
-        } else if(range && strcmp((*argv)[0], "yield") == 0) {
-            range->yield = strtod((*argv)[1], NULL);
-        } else if(range && strcmp((*argv)[0], "yield_slope") == 0) {
-            range->yield_slope = strtod((*argv)[1], NULL);
-        } else if(range && strcmp((*argv)[0], "bragg") == 0) {
-            range->bragg = strtod((*argv)[1], NULL);
-        } else if(range && strcmp((*argv)[0], "stragg") == 0) {
-            range->stragg = strtod((*argv)[1], NULL);
-        } else if(range && strcmp((*argv)[0], "density") == 0) {
-            if(jabs_unit_convert(jibal->units, JIBAL_UNIT_TYPE_DENSITY, (*argv)[1], &range->density) < 0) {
-                jabs_message(MSG_WARNING, "Unit conversion or parsing of density from \"%s\" failed.\n", (*argv)[1]);
-                sample_model_free(sm);
-                return NULL;
-            }
-        } else {
-            jibal_material *mat = jibal_material_create(jibal->elements, (*argv)[0]);
-            if(!mat) {
-                jabs_message(MSG_WARNING, "Could not parse a valid material from string \"%s\".\n", (*argv)[0]);
-                DEBUGMSG("Material from formula \"%s\" was NOT created. Finishing after %zu ranges and %zu materials.", (*argv)[0], sm->n_ranges, sm->n_materials);
                 break;
-            }
-            DEBUGMSG("Material from formula \"%s\" was created, there are now %zu ranges", (*argv)[0], sm->n_ranges);
-            sm->materials[sm->n_ranges] = mat;
-            range = &sm->ranges[sm->n_ranges];
-            if(jabs_unit_convert(jibal->units, JIBAL_UNIT_TYPE_LAYER_THICKNESS, (*argv)[1], &range->x) < 0) {
-                jabs_message(MSG_WARNING, "Unit conversion or parsing of thickness from \"%s\" failed.\n", (*argv)[1]);
+            case SAMPLE_ARG_N_ROUGH:
+                if(range->rough.model == ROUGHNESS_GAMMA) {
+                    range->rough.n = script_argval_size(a);
+                } else {
+                    jabs_message(MSG_WARNING, "Number of thickness steps (n_rough) is ignored, roughness (rough) of the layer must be given first.\n");
+                }
+                break;
+            case SAMPLE_ARG_ROUGHNESSFILE:
+                if(roughness_set_from_file(&range->rough, script_argval_string(a))) {
+                    jabs_message(MSG_WARNING, "Warning: setting roughness from file \"%s\" failed.\n", script_argval_string(a));
+                } else {
+                    range->x = thickness_probability_table_areal_density(range->rough.file->tpd);
+                }
+                break;
+            case SAMPLE_ARG_YIELD:
+                range->yield = script_argval_double(a);
+                break;
+            case SAMPLE_ARG_YIELD_SLOPE:
+                range->yield_slope = script_argval_double(a);
+                break;
+            case SAMPLE_ARG_BRAGG:
+                range->bragg = script_argval_double(a);
+                break;
+            case SAMPLE_ARG_STRAGG:
+                range->stragg = script_argval_double(a);
+                break;
+            case SAMPLE_ARG_DENSITY:
+                range->density = script_argval_double(a);
+                break;
+            default:
+                jabs_message(MSG_ERROR, "Internal error: unhandled sample argument %i.\n", a->id);
                 sample_model_free(sm);
                 return NULL;
-            }
-            range->bragg = 1.0;
-            range->yield = 1.0;
-            range->yield_slope = 0.0;
-            range->stragg = 1.0;
-            range->density = 0.0;
-            range->rough.model = ROUGHNESS_NONE;
-            roughness_reset(&range->rough);
-            sm->n_ranges++;
-            sm->n_materials++;
         }
-        (*argc) -= 2;
-        (*argv) += 2;
     }
-
     if(sm->n_ranges == 0) {
-        DEBUGSTR("No ranges were parsed.\n");
         sample_model_free(sm);
         return NULL;
     }
-
     sm->cbins = calloc(sm->n_ranges * sm->n_ranges, sizeof(double));
     for(size_t i = 0; i < sm->n_ranges; i++) {
         *sample_model_conc_bin(sm, i, i) = 1.0;
     }
     if(simplify) {
-#ifdef DEBUG_VERBOSE
-        DEBUGVERBOSESTR("Sample model from argv before splitting elements:\n");
-        sample_model_print(NULL, sm);
-#endif
         sample_model *sm2 = sample_model_split_elements(sm);
         sample_model_free(sm);
         sm = sm2;
-#ifdef DEBUG_VERBOSE
-        DEBUGVERBOSESTR("Sample model after splitting elements:");
-        sample_model_print(NULL, sm);
-#endif
     }
     return sm;
 }
 
 sample_model *sample_model_from_string(const jibal *jibal, const char *str) {
-    int argc_orig = 0;
-    char *s_out;
-    char **argv_orig = string_to_argv(str, &argc_orig, &s_out);
-    char **argv = argv_orig;
-    int argc = argc_orig;
-    sample_model *sm = sample_model_from_argv(jibal, &argc, (char *const **) &argv);
-#ifdef DEBUG
-    fprintf(stderr, "%i arguments remain after sample conversion\n", argc);
-#endif
-    argv_free(argv_orig, s_out);
+    script_diag *diags = NULL;
+    script_bind_ctx ctx = {.jibal = jibal, .diags = &diags};
+    script_args a;
+    sample_model *sm = NULL;
+    if(script_args_bind_text(&ctx, sample_spec, str, &a) == 0) {
+        sm = sample_model_from_argvals(jibal, a.v, a.n);
+    }
+    for(const script_diag *d = diags; d; d = d->next) {
+        jabs_message(d->severity == SCRIPT_DIAG_ERROR ? MSG_ERROR : MSG_WARNING, "Sample \"%s\": %s\n", str, d->msg);
+    }
+    script_diag_free(diags);
+    script_args_free(&a);
     return sm;
 }
 

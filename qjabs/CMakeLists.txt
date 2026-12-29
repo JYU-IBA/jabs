@@ -89,6 +89,15 @@ set(PROJECT_SOURCES
         ../src/script_command.c
         ../src/script_session.c
         ../src/script_file.c
+        ../src/script_host.c
+        ../src/script_props.c
+        ../src/script_args.c ../src/script_argdef.c
+        ../src/script/units.c
+        ../src/script/value.c
+        ../src/script/lexer.c
+        ../src/script/ast.c
+        ../src/script/parser.c
+        ../src/script/interp.c
         ../src/script_generic.h
         ../src/calibration.c
         ../src/prob_dist.c

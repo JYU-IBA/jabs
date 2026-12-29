@@ -145,21 +145,90 @@ reaction *reaction_make(const jibal_isotope *incident, const jibal_isotope *targ
     return r;
 }
 
-reaction *reaction_make_from_argv(const jibal *jibal, const jibal_isotope *incident, int *argc, char * const **argv) {
-    if((*argc) < 2) {
-        jabs_message(MSG_ERROR, "Not enough arguments\n");
-        return NULL;
+enum {
+    REACTION_ARG_FILE = 400,
+    REACTION_ARG_TYPE,
+    REACTION_ARG_TARGET,
+    REACTION_ARG_MAX,
+    REACTION_ARG_MIN,
+    REACTION_ARG_CS,
+    REACTION_ARG_YIELD
+};
+
+static const jibal_option reaction_type_option[] = {
+        {"RBS", REACTION_RBS},
+        {"RBS-", REACTION_RBS_ALT},
+        {"ERD", REACTION_ERD},
+        {NULL, 0}
+};
+
+static const script_argdef reaction_max_args[] = {{.type = SCRIPT_ARGT_QUANTITY, .id = REACTION_ARG_MAX, .name = "maximum energy", .unit = JIBAL_UNIT_TYPE_ENERGY}, {0}};
+static const script_argdef reaction_min_args[] = {{.type = SCRIPT_ARGT_QUANTITY, .id = REACTION_ARG_MIN, .name = "minimum energy", .unit = JIBAL_UNIT_TYPE_ENERGY}, {0}};
+static const script_argdef reaction_cs_args[] = {{.type = SCRIPT_ARGT_OPTION, .id = REACTION_ARG_CS, .name = "cross section model", .options = jabs_cs_types}, {0}};
+static const script_argdef reaction_yield_args[] = {{.type = SCRIPT_ARGT_NUMBER, .id = REACTION_ARG_YIELD, .name = "cross section scaling factor"}, {0}};
+
+const script_keydef reaction_modifier_keys[] = {
+        {.key = "max", .args = reaction_max_args, .help = "Maximum energy of the incident ion"},
+        {.key = "min", .args = reaction_min_args, .help = "Minimum energy of the incident ion"},
+        {.key = "cs", .args = reaction_cs_args, .help = "Cross section model"},
+        {.key = "yield", .args = reaction_yield_args, .help = "Cross section scaling factor"},
+        {0}
+};
+
+#define REACTION_MODIFIERS {.type = SCRIPT_ARGT_KEYED, .name = "reaction option", .flags = SCRIPT_ARG_OPTIONAL, .keys = reaction_modifier_keys}
+
+const script_argdef reaction_modifiers_spec[] = {REACTION_MODIFIERS, {0}};
+
+static const script_argdef reaction_file_spec[] = {
+        {.type = SCRIPT_ARGT_KEYWORD, .name = "FILE"},
+        {.type = SCRIPT_ARGT_FILE, .id = REACTION_ARG_FILE, .name = "R33 file"},
+        REACTION_MODIFIERS,
+        {0}
+};
+
+static const script_argdef reaction_type_spec[] = {
+        {.type = SCRIPT_ARGT_OPTION, .id = REACTION_ARG_TYPE, .name = "reaction type", .options = reaction_type_option},
+        {.type = SCRIPT_ARGT_ISOTOPE, .id = REACTION_ARG_TARGET, .name = "target isotope"},
+        REACTION_MODIFIERS,
+        {0}
+};
+
+static const script_argdef * const reaction_alts[] = {reaction_file_spec, reaction_type_spec, NULL};
+
+const script_argdef reaction_spec[] = {{.type = SCRIPT_ARGT_ALT, .name = "reaction", .alts = reaction_alts}, {0}};
+
+const script_argdef reaction_type_target_spec[] = {
+        {.type = SCRIPT_ARGT_OPTION, .id = REACTION_ARG_TYPE, .name = "reaction type", .options = reaction_type_option},
+        {.type = SCRIPT_ARGT_ISOTOPE, .id = REACTION_ARG_TARGET, .name = "target isotope"},
+        {0}
+};
+
+const script_argdef reaction_type_optional_spec[] = {{.type = SCRIPT_ARGT_OPTION, .id = REACTION_ARG_TYPE, .name = "reaction type", .flags = SCRIPT_ARG_OPTIONAL, .options = reaction_type_option}, {0}};
+
+reaction_type reaction_type_from_argvals(const script_argval *v, size_t n, const jibal_isotope **target) {
+    reaction_type type = REACTION_NONE;
+    for(size_t i = 0; i < n; i++) {
+        if(v[i].id == REACTION_ARG_TYPE) {
+            type = script_argval_int(&v[i]);
+        } else if(v[i].id == REACTION_ARG_TARGET && target) {
+            *target = script_argval_isotope(&v[i]);
+        }
     }
-    reaction_type type = reaction_type_from_string((*argv)[0]);
-    (*argc) -= 1;
-    (*argv) += 1;
-    if(type == REACTION_NONE) {
-        jabs_message(MSG_ERROR, "This is not a valid reaction type: \"%s\".\n", (*argv)[0]);
-        return NULL;
-    }
+    return type;
+}
+
+reaction *reaction_make_from_argvals(const jibal *jibal, const jibal_isotope *incident, const script_argval *v, size_t n) {
     reaction *r = NULL;
-    if(type == REACTION_FILE) {
-        const char *filename = (*argv)[0];
+    const script_argval *file = NULL;
+    const jibal_isotope *target = NULL;
+    reaction_type type = reaction_type_from_argvals(v, n, &target);
+    for(size_t i = 0; i < n; i++) {
+        if(v[i].id == REACTION_ARG_FILE) {
+            file = &v[i];
+        }
+    }
+    if(file) {
+        const char *filename = script_argval_string(file);
         r33_file *rfile = r33_file_read(filename);
         if(!rfile) {
             jabs_message(MSG_ERROR, "Could not load R33 from file \"%s\".\n", filename);
@@ -167,53 +236,38 @@ reaction *reaction_make_from_argv(const jibal *jibal, const jibal_isotope *incid
         }
         r = r33_file_to_reaction(jibal->isotopes, rfile);
         r33_file_free(rfile);
-        (*argc) -= 1;
-        (*argv) += 1;
-    } else if(type == REACTION_RBS || type ==REACTION_RBS_ALT || type == REACTION_ERD) {
-        const jibal_isotope *target = jibal_isotope_find(jibal->isotopes, (*argv)[0], 0, 0);
-
-        if(!target) {
-            jabs_message(MSG_ERROR, "This is not a valid isotope: \"%s\".\n", (*argv)[0]);
-            return NULL;
-        }
+    } else if(type != REACTION_NONE) {
         r = reaction_make(incident, target, type, JABS_CS_NONE); /* Warning: JABS_CS_NONE used here, something sane must be supplied after this somewhere! */
-        (*argc) -= 1;
-        (*argv) += 1;
     }
-
     if(!r) {
         jabs_message(MSG_ERROR, "Could not make a reaction.\n");
         return NULL;
     }
-
-    if(reaction_modifiers_from_argv(jibal, r, argc, argv)) {
+    if(reaction_modifiers_set(r, v, n)) {
         reaction_free(r);
         return NULL;
     }
     return r;
 }
 
-int reaction_modifiers_from_argv(const jibal *jibal, reaction *r, int *argc, char * const **argv) {
-    while ((*argc) >= 2) {
-        if(strcmp((*argv)[0], "max") == 0) {
-            if(jabs_unit_convert(jibal->units, JIBAL_UNIT_TYPE_ENERGY, (*argv)[1], &r->E_max) < 0) {
-                return -1;
-            }
-        } else if(strcmp((*argv)[0], "min") == 0) {
-            if(jabs_unit_convert(jibal->units, JIBAL_UNIT_TYPE_ENERGY, (*argv)[1], &r->E_min) < 0) {
-                return -1;
-            }
-        } else if(strcmp((*argv)[0], "cs") == 0) {
-            r->cs = jibal_option_get_value(jabs_cs_types, (*argv)[1]);
-            if(r->cs == 0) {
-                jabs_message(MSG_ERROR, "Cross section type \"%s\" not recognized.\n", (*argv)[1]);
-                return -1;
-            }
-        } else if(strcmp((*argv)[0], "yield") == 0) {
-            r->yield = strtod((*argv)[1], NULL);
+int reaction_modifiers_set(reaction *r, const script_argval *v, size_t n) {
+    for(size_t i = 0; i < n; i++) {
+        switch(v[i].id) {
+            case REACTION_ARG_MAX:
+                r->E_max = script_argval_double(&v[i]);
+                break;
+            case REACTION_ARG_MIN:
+                r->E_min = script_argval_double(&v[i]);
+                break;
+            case REACTION_ARG_CS:
+                r->cs = script_argval_int(&v[i]);
+                break;
+            case REACTION_ARG_YIELD:
+                r->yield = script_argval_double(&v[i]);
+                break;
+            default: /* E.g. type and target */
+                break;
         }
-        (*argc) -= 2;
-        (*argv) += 2;
     }
     return 0;
 }

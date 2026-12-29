@@ -12,6 +12,7 @@
 #include "script.h"
 #include "script_session.h"
 #include "script_command.h"
+#include "script_host.h"
 #include "idf2jbs.h"
 extern "C" {
 int fit_iter_callback(fit_stats stats);
@@ -739,8 +740,9 @@ void MainWindow::on_action_Run_triggered()
     } else {
         updateListOfVisibleGraphs();
         ui->msgTextBrowser->clear();
-        script_reset(session, 0, NULL);
+        script_reset(session, NULL);
     }
+    script_interp_vars_clear(session->interp);
     if(!filedirpath.isEmpty()) {
         QDir::setCurrent(filedirpath);
     }
@@ -1033,7 +1035,7 @@ void MainWindow::resetAll()
     ui->widget->replot();
     ui->msgTextBrowser->clear();
     firstRun = true;
-    script_reset(session, 0, NULL);
+    script_reset(session, NULL);
     visibleGraphs.clear();
     visibleGraphs.append("Simulated");
     visibleGraphs.append("Experimental");

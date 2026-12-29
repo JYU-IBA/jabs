@@ -21,6 +21,8 @@
 #include "calibration.h"
 #include "pileup.h"
 #include "tail.h"
+struct script_interp;
+#include "script/units.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -82,14 +84,15 @@ detector *detector_default(detector *det); /* if det is NULL, this returns point
 void detector_free(detector *det);
 void detector_calibrations_free(detector *det);
 int detector_print(const jibal *jibal, const detector *det);
-int detector_aperture_set_from_argv(const jibal *jibal, detector *det, int *argc, char * const **argv);
-int detector_foil_set_from_argv(const jibal *jibal, detector *det, int *argc, char * const **argv);
+extern const script_keydef detector_keys[]; /* E.g. "theta 160deg calibration slope 2keV offset 10keV" */
+int detector_set_from_argvals(const jibal *jibal, detector *det, script_argval *v, size_t n); /* Values bound to detector_keys */
 int detector_update_foil(detector *det);
 double detector_angle(const detector *det, char direction);
 double detector_solid_angle_calc(const detector *det);
 double detector_resolution(const detector *det, const jibal_isotope *isotope, double E); /* Isotope is used for Z (Z specific resolution) and for mass (ToF detector) */
 char *detector_resolution_to_string(const detector *det, int Z);
 void detector_update(detector *det);
+script_dim detector_param_dim(const detector *det, int param); /* Dimension of a calibration parameter (CALIBRATION_PARAM_...) */
 const char *detector_param_unit(const detector *det); /* return a suitable unit based on detector type, e.g. "keV" when type == DETECTOR_ENERGY. TODO: use this wisely (we can simulate energy spectra with a ToF detector!) */
 double detector_param_unit_factor(const detector *det);
 int detector_pileup(const detector *det); /* TRUE if pile-up is simulated */

@@ -22,6 +22,8 @@
 #include "ion.h"
 #include "plugin.h"
 #include "sim_calc_params.h"
+#include "script_argdef.h"
+struct script_interp;
 
 
 #ifdef __cplusplus
@@ -98,8 +100,14 @@ typedef struct reaction {
 
 void reactions_print(reaction * const *reactions, size_t n_reactions);
 reaction *reaction_make(const jibal_isotope *incident, const jibal_isotope *target, reaction_type type, jabs_reaction_cs cs);
-reaction *reaction_make_from_argv(const jibal *jibal, const jibal_isotope *incident, int *argc, char * const **argv);
-int reaction_modifiers_from_argv(const jibal *jibal, reaction *r, int *argc, char * const **argv);
+extern const script_argdef reaction_spec[]; /* "<type> <target> [modifiers]" or "FILE <file> [modifiers]" */
+extern const script_argdef reaction_modifiers_spec[]; /* E.g. "max 3MeV cs Andersen" */
+extern const script_keydef reaction_modifier_keys[];
+extern const script_argdef reaction_type_target_spec[]; /* E.g. "RBS 28Si" */
+extern const script_argdef reaction_type_optional_spec[]; /* E.g. "ERD" */
+reaction *reaction_make_from_argvals(const jibal *jibal, const jibal_isotope *incident, const script_argval *v, size_t n); /* Values bound to reaction_spec */
+int reaction_modifiers_set(reaction *r, const script_argval *v, size_t n); /* Values bound to reaction_modifiers_spec, other values are ignored */
+reaction_type reaction_type_from_argvals(const script_argval *v, size_t n, const jibal_isotope **target); /* REACTION_NONE if not given, target can be NULL */
 const char *reaction_name(const reaction *r);
 const char *reaction_type_to_string(reaction_type type);
 reaction_type reaction_type_from_string(const char *s);

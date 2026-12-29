@@ -45,7 +45,7 @@ add_executable(jabs
         sample.c brick.c ion.c simulation.c reaction.c options.c
         spectrum.c fit.c fit_params.c rotate.c detector.c jabs.c
         roughness.c  script.c  generic.c message.c aperture.c
-        geostragg.c  script_command.c script_session.c script_file.c
+        geostragg.c  script_command.c script_session.c script_file.c script_host.c script_props.c script_args.c script_argdef.c
         calibration.c prob_dist.c idf2jbs.c idfelementparsers.c
         idfparse.c nuclear_stopping.c stop.c des.c
         simulation_workspace.c sim_reaction.c sim_calc_params.c
@@ -58,10 +58,10 @@ add_executable(amsel amsel.c ms.c)
 target_link_libraries(amsel PRIVATE jibal PRIVATE GSL::gsl)
 
 add_executable(stop_accuracy EXCLUDE_FROM_ALL
-        stop_accuracy.c stop.c ion.c sample.c nuclear_stopping.c ms.c message.c roughness.c generic.c rotate.c sim_calc_params.c prob_dist.c
+        stop_accuracy.c stop.c ion.c sample.c nuclear_stopping.c ms.c message.c roughness.c generic.c rotate.c sim_calc_params.c prob_dist.c script_argdef.c
         "$<$<BOOL:${WIN32}>:win_compat.c>"
         )
-target_link_libraries(stop_accuracy PRIVATE jibal PRIVATE GSL::gsl PRIVATE "$<$<BOOL:${UNIX}>:m>")
+target_link_libraries(stop_accuracy PRIVATE jibal PRIVATE GSL::gsl PRIVATE jabsscript PRIVATE "$<$<BOOL:${UNIX}>:m>")
 
 target_include_directories(jabs PRIVATE ${GETOPT_INCLUDE_DIR})
 
@@ -72,6 +72,7 @@ target_link_libraries(jabs
     PRIVATE LibXml2::LibXml2
     PRIVATE "$<$<BOOL:${UNIX}>:m>"
     ${GETOPT_LIBRARY} gitwatcher
+    PRIVATE jabsscript
     )
 
 

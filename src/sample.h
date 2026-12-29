@@ -21,6 +21,8 @@
 #include <jibal.h>
 #include "roughness.h"
 #include "message.h"
+#include "script_argdef.h"
+struct script_interp;
 
 
 #ifdef __cplusplus
@@ -80,7 +82,8 @@ int sample_model_renormalize(sample_model *sm);
 void sample_renormalize(sample *sample);
 sample_model *sample_model_split_elements(const sample_model *sm);
 sample_model *sample_model_from_file(const jibal *jibal, const char *filename);
-sample_model *sample_model_from_argv(const jibal *jibal, int *argc, char * const **argv);
+extern const script_argdef sample_spec[]; /* E.g. "nosimplify Si 1000tfu rough 100tfu" */
+sample_model *sample_model_from_argvals(const jibal *jibal, script_argval *v, size_t n); /* Values bound to sample_spec, materials are taken */
 sample_model *sample_model_from_string(const jibal *jibal, const char *str);
 char *sample_model_to_string(const sample_model *sm);
 sample_model *sample_model_to_point_by_point(const sample_model *sm);

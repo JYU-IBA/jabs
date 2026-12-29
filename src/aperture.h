@@ -16,6 +16,8 @@
 #define JABS_APERTURE_H
 
 #include <jibal.h>
+#include "script_argdef.h"
+struct script_interp;
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,7 +50,8 @@ aperture *aperture_default(void);
 aperture *aperture_clone(const aperture *a_orig);
 void aperture_free(aperture *a);
 double aperture_width_shape_product(const aperture *a, char direction);
-aperture *aperture_set_from_argv(const jibal *jibal, aperture *a, int * const argc, char * const ** const argv);
+extern const script_argdef aperture_spec[]; /* E.g. "circle diameter 5mm" */
+aperture *aperture_set_from_argvals(aperture *a, const script_argval *v, size_t n); /* Values bound to aperture_spec, a can be NULL */
 aperture *aperture_from_string(const jibal *jibal, const char *str);
 char *aperture_to_string(const aperture *a);
 #ifdef __cplusplus

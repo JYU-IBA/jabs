@@ -25,6 +25,7 @@ signals:
     void finished(bool error, qsizetype lineno);
 
 private:
+    static void statementCallback(void *user_data, const script_command *c, int line);
     script_session *session;
 };
 

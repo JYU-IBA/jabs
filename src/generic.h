@@ -19,6 +19,7 @@
 #endif
 #include <stdio.h>
 #include <jibal_units.h>
+#include "script/units.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -41,7 +42,7 @@ char *jabs_strip_newline(char *str);
 int jabs_line_is_comment(const char *line);
 char *jabs_file_extension(char *filename); /* Returns pointer in filename to the LAST dot, '.' in string filename or beginning of filename if not found. */
 const char *jabs_file_extension_const(const char *filename);
-int jabs_unit_convert(const jibal_units *units, char type, const char *str, double *out); /* Wrapper for jibal_unit_convert with error reporting using jabs_message and sanity checker (jabs_unit_sanity_check()). Negative values are errors that should not be ignored. */
+script_dim script_dim_from_jibal_unit_type(char unit_type, int *any); /* any is set if all dimensions are ok */
 int jabs_unit_sanity_check(double value, int type); /* returns 1 if no issue was found, returns 0 and prints a warning via jabs_message() if value is suspicious, and returns -1 for really crazy stuff */
 int jabs_str_to_size_t(const char *str, size_t *out);
 double jabs_clock(void);

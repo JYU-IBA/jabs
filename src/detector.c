@@ -278,24 +278,343 @@ int detector_print(const jibal *jibal, const detector *det) {
     return EXIT_SUCCESS;
 }
 
-int detector_aperture_set_from_argv(const jibal *jibal, detector *det, int *argc, char * const **argv) {
-    det->aperture = aperture_set_from_argv(jibal, det->aperture, argc, argv);
-    if(!det->aperture) {
-        return EXIT_FAILURE;
+enum {
+    DET_ARG_COLUMN = 300,
+    DET_ARG_CHANNELS,
+    DET_ARG_COMPRESS,
+    DET_ARG_DISTANCE,
+    DET_ARG_TYPE,
+    DET_ARG_SLOPE,
+    DET_ARG_OFFSET,
+    DET_ARG_RESOLUTION,
+    DET_ARG_RSLOPE,
+    DET_ARG_SOLID,
+    DET_ARG_THETA,
+    DET_ARG_LENGTH,
+    DET_ARG_BETA,
+    DET_ARG_PHI,
+    DET_ARG_NAME,
+    DET_ARG_LIVE_TIME,
+    DET_ARG_REAL_TIME,
+    DET_ARG_PILEUP_SHAPER,
+    DET_ARG_PILEUP_RISE,
+    DET_ARG_PILEUP_SHAPING,
+    DET_ARG_PILEUP_FLAT,
+    DET_ARG_PILEUP_ORDER,
+    DET_ARG_PILEUP_CONVERSION_DELAY,
+    DET_ARG_PILEUP_TAIL,
+    DET_ARG_PILEUP_PAIR_RESOLUTION,
+    DET_ARG_PILEUP_REJECT,
+    DET_ARG_TAIL_FRACTION,
+    DET_ARG_TAIL_LENGTH,
+    DET_ARG_TAIL_FLAT,
+    DET_KEY_APERTURE,
+    DET_KEY_FOIL,
+    DET_KEY_CALIBRATION,
+    DET_ARG_CALIB_Z,
+    DET_KEY_CALIB_LINEAR,
+    DET_ARG_CALIB_POLY_N,
+    DET_ARG_CALIB_POLY_P,
+    DET_ARG_CALIB_SLOPE,
+    DET_ARG_CALIB_OFFSET,
+    DET_ARG_CALIB_RESOLUTION,
+    DET_ARG_CALIB_RSLOPE
+};
+
+#define DET_VALUE(name, t, i, u) static const script_argdef name[] = {{.type = t, .id = i, .unit = u}, {0}}
+#define DET_OPTION(name, i, o) static const script_argdef name[] = {{.type = SCRIPT_ARGT_OPTION, .id = i, .options = o}, {0}}
+
+DET_VALUE(det_column_args, SCRIPT_ARGT_SIZE, DET_ARG_COLUMN, 0);
+DET_VALUE(det_channels_args, SCRIPT_ARGT_SIZE, DET_ARG_CHANNELS, 0);
+DET_VALUE(det_compress_args, SCRIPT_ARGT_SIZE, DET_ARG_COMPRESS, 0);
+DET_VALUE(det_distance_args, SCRIPT_ARGT_QUANTITY, DET_ARG_DISTANCE, JIBAL_UNIT_TYPE_DISTANCE);
+DET_OPTION(det_type_args, DET_ARG_TYPE, detector_option);
+DET_VALUE(det_slope_args, SCRIPT_ARGT_QUANTITY, DET_ARG_SLOPE, JIBAL_UNIT_TYPE_ENERGY);
+DET_VALUE(det_offset_args, SCRIPT_ARGT_QUANTITY, DET_ARG_OFFSET, JIBAL_UNIT_TYPE_ENERGY);
+DET_VALUE(det_resolution_args, SCRIPT_ARGT_QUANTITY, DET_ARG_RESOLUTION, 'r');
+DET_VALUE(det_rslope_args, SCRIPT_ARGT_QUANTITY, DET_ARG_RSLOPE, JIBAL_UNIT_TYPE_ENERGY);
+DET_VALUE(det_solid_args, SCRIPT_ARGT_QUANTITY, DET_ARG_SOLID, JIBAL_UNIT_TYPE_SOLID_ANGLE);
+DET_VALUE(det_theta_args, SCRIPT_ARGT_QUANTITY, DET_ARG_THETA, JIBAL_UNIT_TYPE_ANGLE);
+DET_VALUE(det_length_args, SCRIPT_ARGT_QUANTITY, DET_ARG_LENGTH, JIBAL_UNIT_TYPE_DISTANCE);
+DET_VALUE(det_beta_args, SCRIPT_ARGT_QUANTITY, DET_ARG_BETA, JIBAL_UNIT_TYPE_ANGLE);
+DET_VALUE(det_phi_args, SCRIPT_ARGT_QUANTITY, DET_ARG_PHI, JIBAL_UNIT_TYPE_ANGLE);
+DET_VALUE(det_name_args, SCRIPT_ARGT_STRING, DET_ARG_NAME, 0);
+DET_VALUE(det_live_time_args, SCRIPT_ARGT_QUANTITY, DET_ARG_LIVE_TIME, JIBAL_UNIT_TYPE_TIME);
+DET_VALUE(det_real_time_args, SCRIPT_ARGT_QUANTITY, DET_ARG_REAL_TIME, JIBAL_UNIT_TYPE_TIME);
+DET_OPTION(det_pileup_shaper_args, DET_ARG_PILEUP_SHAPER, pileup_shaper_option);
+DET_VALUE(det_pileup_rise_args, SCRIPT_ARGT_QUANTITY, DET_ARG_PILEUP_RISE, JIBAL_UNIT_TYPE_TIME);
+DET_VALUE(det_pileup_shaping_args, SCRIPT_ARGT_QUANTITY, DET_ARG_PILEUP_SHAPING, JIBAL_UNIT_TYPE_TIME);
+DET_VALUE(det_pileup_flat_args, SCRIPT_ARGT_QUANTITY, DET_ARG_PILEUP_FLAT, JIBAL_UNIT_TYPE_TIME);
+DET_VALUE(det_pileup_order_args, SCRIPT_ARGT_SIZE, DET_ARG_PILEUP_ORDER, 0);
+DET_VALUE(det_pileup_conversion_delay_args, SCRIPT_ARGT_QUANTITY, DET_ARG_PILEUP_CONVERSION_DELAY, JIBAL_UNIT_TYPE_TIME);
+DET_OPTION(det_pileup_tail_args, DET_ARG_PILEUP_TAIL, pileup_tail_option);
+DET_VALUE(det_pileup_pair_resolution_args, SCRIPT_ARGT_QUANTITY, DET_ARG_PILEUP_PAIR_RESOLUTION, JIBAL_UNIT_TYPE_TIME);
+DET_VALUE(det_pileup_reject_args, SCRIPT_ARGT_BOOL, DET_ARG_PILEUP_REJECT, 0);
+DET_VALUE(det_tail_fraction_args, SCRIPT_ARGT_QUANTITY, DET_ARG_TAIL_FRACTION, '*');
+DET_VALUE(det_tail_length_args, SCRIPT_ARGT_QUANTITY, DET_ARG_TAIL_LENGTH, JIBAL_UNIT_TYPE_ENERGY);
+DET_VALUE(det_tail_flat_args, SCRIPT_ARGT_QUANTITY, DET_ARG_TAIL_FLAT, '*');
+
+DET_VALUE(calib_slope_args, SCRIPT_ARGT_QUANTITY, DET_ARG_CALIB_SLOPE, JIBAL_UNIT_TYPE_ENERGY);
+DET_VALUE(calib_offset_args, SCRIPT_ARGT_QUANTITY, DET_ARG_CALIB_OFFSET, JIBAL_UNIT_TYPE_ENERGY);
+DET_VALUE(calib_resolution_args, SCRIPT_ARGT_QUANTITY, DET_ARG_CALIB_RESOLUTION, 'r');
+DET_VALUE(calib_rslope_args, SCRIPT_ARGT_QUANTITY, DET_ARG_CALIB_RSLOPE, JIBAL_UNIT_TYPE_ENERGY);
+
+static const script_argdef calib_poly_args[] = {
+        {.type = SCRIPT_ARGT_SIZE, .id = DET_ARG_CALIB_POLY_N, .name = "degree"},
+        {.type = SCRIPT_ARGT_QUANTITY, .id = DET_ARG_CALIB_POLY_P, .name = "coefficient", .unit = JIBAL_UNIT_TYPE_ENERGY, .flags = SCRIPT_ARG_REPEAT},
+        {0}
+};
+
+static const script_keydef calib_keys[] = {
+        {.key = "linear", .id = DET_KEY_CALIB_LINEAR, .help = "Linear calibration (default)"},
+        {.key = "poly", .args = calib_poly_args, .help = "Polynomial calibration of degree n with n + 1 coefficients, constant term first"},
+        {.key = "slope", .args = calib_slope_args, .help = "Slope of a linear calibration"},
+        {.key = "offset", .args = calib_offset_args, .help = "Offset of a linear calibration"},
+        {.key = "resolution", .args = calib_resolution_args, .help = "Resolution (FWHM)"},
+        {.key = "rslope", .args = calib_rslope_args, .help = "Resolution slope"},
+        {0}
+};
+
+static const script_argdef det_calibration_args[] = {
+        {.type = SCRIPT_ARGT_ELEMENT, .id = DET_ARG_CALIB_Z, .name = "element", .flags = SCRIPT_ARG_OPTIONAL},
+        {.type = SCRIPT_ARGT_KEYED, .name = "calibration property", .flags = SCRIPT_ARG_PREFIX, .keys = calib_keys},
+        {0}
+};
+
+const script_keydef detector_keys[] = {
+        {.key = "aperture", .id = DET_KEY_APERTURE, .args = aperture_spec, .help = "Detector aperture"},
+        {.key = "beta", .args = det_beta_args, .help = "Exit angle (angle of ion in sample), set manually"},
+        {.key = "calibration", .id = DET_KEY_CALIBRATION, .args = det_calibration_args, .help = "Calibration, optionally for an element"},
+        {.key = "channels", .args = det_channels_args, .help = "Number of channels"},
+        {.key = "column", .args = det_column_args, .help = "Column number (for data input)"},
+        {.key = "compress", .args = det_compress_args, .help = "Compress (summing of channels)"},
+        {.key = "distance", .args = det_distance_args, .help = "Distance from target"},
+        {.key = "foil", .id = DET_KEY_FOIL, .args = sample_spec, .help = "Detector foil"},
+        {.key = "length", .args = det_length_args, .help = "Length (for ToF)"},
+        {.key = "live_time", .args = det_live_time_args, .help = "Live time. Pile-up is simulated if this is set."},
+        {.key = "name", .args = det_name_args, .help = "Name"},
+        {.key = "offset", .args = det_offset_args, .help = "Calibration offset"},
+        {.key = "phi", .args = det_phi_args, .help = "Azimuth angle, 0 = IBM, 90 deg = Cornell"},
+        {.key = "pileup_conversion_delay", .args = det_pileup_conversion_delay_args, .help = "Time from first maximum of pulse to start of conversion (Gaussian shaper)"},
+        {.key = "pileup_flat", .args = det_pileup_flat_args, .help = "Flat top of trapezoidal shaper"},
+        {.key = "pileup_order", .args = det_pileup_order_args, .help = "Order n of CR-RC^n pulse shape of Gaussian shaper, default 7"},
+        {.key = "pileup_pair_resolution", .args = det_pileup_pair_resolution_args, .help = "Pair resolution time of pile-up rejector or trigger filter, zero = not known"},
+        {.key = "pileup_reject", .args = det_pileup_reject_args, .help = "Pile-up rejection, pairs resolved by pile-up inspection are rejected"},
+        {.key = "pileup_rise", .args = det_pileup_rise_args, .help = "Rise time of trapezoidal shaper"},
+        {.key = "pileup_shaper", .args = det_pileup_shaper_args, .help = "Pulse shaper for pile-up calculation"},
+        {.key = "pileup_shaping", .args = det_pileup_shaping_args, .help = "Shaping time of Gaussian shaper, peaking time is 2.2 times this"},
+        {.key = "pileup_tail", .args = det_pileup_tail_args, .help = "Recording of pulse pairs: sum, first (default) or both"},
+        {.key = "real_time", .args = det_real_time_args, .help = "Real time (pile-up count rate, spectrum is scaled by live time / real time)"},
+        {.key = "resolution", .args = det_resolution_args, .help = "Resolution (FWHM)"},
+        {.key = "rslope", .args = det_rslope_args, .help = "Resolution slope"},
+        {.key = "slope", .args = det_slope_args, .help = "Calibration slope"},
+        {.key = "solid", .args = det_solid_args, .help = "Solid angle"},
+        {.key = "tail_flat", .args = det_tail_flat_args, .help = "Flat low energy tail, fraction of counts per keV"},
+        {.key = "tail_fraction", .args = det_tail_fraction_args, .help = "Fraction of counts in exponential low energy tail"},
+        {.key = "tail_length", .args = det_tail_length_args, .help = "Decay length (energy) of exponential low energy tail"},
+        {.key = "theta", .args = det_theta_args, .help = "Scattering angle"},
+        {.key = "type", .args = det_type_args, .help = "Type"},
+        {0}
+};
+
+static int calib_param_value(const detector *det, int param, const script_argval *v, double *out) {
+    script_quantity q = script_argval_quantity(v);
+    script_dim expected = detector_param_dim(det, param);
+    if(!script_dim_is_none(q.dim) && !script_dim_equal(q.dim, expected)) {
+        char d_exp[64], d_got[64];
+        script_dim_to_string(expected, d_exp, sizeof(d_exp));
+        script_dim_to_string(q.dim, d_got, sizeof(d_got));
+        int hint = (param == CALIBRATION_PARAM_RESOLUTION && script_dim_equal(q.dim, script_dim_time));
+        jabs_message(MSG_ERROR, "Detector \"%s\" (type %s) needs %s, got %s.%s\n", det->name ? det->name : "", jibal_option_get_string(detector_option, det->type),
+                     d_exp, d_got, hint ? " Set the detector type first (\"set detector type tof\")." : "");
+        return -1;
     }
-    return EXIT_SUCCESS;
+    *out = q.value;
+    return 0;
 }
 
-int detector_foil_set_from_argv(const jibal *jibal, detector *det, int *argc, char * const **argv) {
-    sample_model *sm = sample_model_from_argv(jibal, argc, argv);
-    if(sm) {
-        free(det->foil_sm);
-        det->foil_sm = sm;
-        detector_update_foil(det);
-    } else {
-        return EXIT_FAILURE;
+static int calib_param_id(int id) {
+    switch(id) {
+        case DET_ARG_SLOPE:
+        case DET_ARG_CALIB_SLOPE:
+            return CALIBRATION_PARAM_SLOPE;
+        case DET_ARG_OFFSET:
+        case DET_ARG_CALIB_OFFSET:
+            return CALIBRATION_PARAM_OFFSET;
+        case DET_ARG_RESOLUTION:
+        case DET_ARG_CALIB_RESOLUTION:
+            return CALIBRATION_PARAM_RESOLUTION;
+        default:
+            break;
     }
-    return EXIT_SUCCESS;
+    return CALIBRATION_PARAM_RESOLUTION_SLOPE;
+}
+
+static int detector_set_poly(const jibal *jibal, detector *det, int Z, const script_argval *v, size_t n_coeffs) {
+    size_t n = script_argval_size(v);
+    if(n == 0) {
+        jabs_message(MSG_ERROR, "Calibration should be a zero degree polynomial? Just no.\n");
+        return -1;
+    }
+    if(n_coeffs != n + 1) {
+        jabs_message(MSG_ERROR, "A polynomial of degree %zu needs %zu coefficients, got %zu.\n", n, n + 1, n_coeffs);
+        return -1;
+    }
+    calibration *c = calibration_init_poly(n);
+    calibration_copy_params(c, detector_get_calibration(det, Z)); /* This, de facto, only copies resolution from old calibration, since the rest are overwritten very soon. */
+    for(size_t i = 0; i <= n; i++) {
+        if(calib_param_value(det, CALIBRATION_PARAM_OFFSET, &v[i + 1], calibration_get_param_ref(c, (int)i))) {
+            calibration_free(c);
+            return -1;
+        }
+    }
+    calibration_params_poly *params = (calibration_params_poly *) c->params;
+    for(size_t i = n; i > 0; i--) { /* Reduce the degree of polynomial to match reality */
+        if(calibration_get_param(c, (int)i) == 0.0) {
+            params->n--;
+        } else {
+            break;
+        }
+    }
+    if(params->n == 0) {
+        jabs_message(MSG_ERROR, "Calibration should be a zero degree polynomial? Just no.\n");
+        calibration_free(c);
+        return -1;
+    }
+    return detector_set_calibration_Z(jibal->config, det, c, Z);
+}
+
+int detector_set_from_argvals(const jibal *jibal, detector *det, script_argval *v, size_t n) {
+    int Z = JIBAL_ANY_Z;
+    for(size_t i = 0; i < n; i++) {
+        script_argval *a = &v[i];
+        double *value = NULL;
+        size_t *value_size = NULL;
+        switch(a->id) {
+            case 0:
+                break;
+            case DET_KEY_APERTURE:
+                det->aperture = aperture_set_from_argvals(det->aperture, a + 1, a->n_children);
+                if(!det->aperture) {
+                    return -1;
+                }
+                i += a->n_children;
+                break;
+            case DET_KEY_FOIL: {
+                sample_model *sm = sample_model_from_argvals(jibal, a + 1, a->n_children);
+                if(!sm) {
+                    return -1;
+                }
+                sample_model_free(det->foil_sm);
+                det->foil_sm = sm;
+                detector_update_foil(det);
+                i += a->n_children;
+                break;
+            }
+            case DET_KEY_CALIBRATION:
+                Z = JIBAL_ANY_Z;
+                break;
+            case DET_ARG_CALIB_Z:
+                Z = script_argval_int(a);
+                break;
+            case DET_KEY_CALIB_LINEAR: {
+                calibration *c = calibration_init_linear();
+                calibration_copy_params(c, detector_get_calibration(det, Z)); /* Copy parameters from old calibration, as much as possible */
+                if(detector_set_calibration_Z(jibal->config, det, c, Z)) {
+                    jabs_message(MSG_ERROR, "Could not set linear calibration (element = %s).\n", jibal_element_name(jibal->elements, Z));
+                    return -1;
+                }
+                break;
+            }
+            case DET_ARG_CALIB_POLY_N: {
+                size_t n_coeffs = 0;
+                while(i + 1 + n_coeffs < n && v[i + 1 + n_coeffs].id == DET_ARG_CALIB_POLY_P) {
+                    n_coeffs++;
+                }
+                if(detector_set_poly(jibal, det, Z, a, n_coeffs)) {
+                    return -1;
+                }
+                i += n_coeffs;
+                break;
+            }
+            case DET_ARG_CALIB_SLOPE:
+            case DET_ARG_CALIB_OFFSET:
+            case DET_ARG_CALIB_RESOLUTION:
+            case DET_ARG_CALIB_RSLOPE: {
+                calibration *c = detector_get_calibration(det, Z);
+                double x;
+                int param = calib_param_id(a->id);
+                if(!c) {
+                    jabs_message(MSG_ERROR, "No calibration set for element = %s\n", jibal_element_name(jibal->elements, Z));
+                    return -1;
+                }
+                if(calib_param_value(det, param, a, &x) || calibration_set_param(c, param, x)) {
+                    jabs_message(MSG_ERROR, "Can not set calibration parameter.\n");
+                    return -1;
+                }
+                break;
+            }
+            case DET_ARG_SLOPE:
+            case DET_ARG_OFFSET:
+            case DET_ARG_RESOLUTION:
+            case DET_ARG_RSLOPE: {
+                int param = calib_param_id(a->id);
+                value = calibration_get_param_ref(det->calibration, param);
+                if(!value || calib_param_value(det, param, a, value)) {
+                    return -1;
+                }
+                value = NULL;
+                break;
+            }
+            case DET_ARG_TYPE:
+                det->type = script_argval_int(a);
+                break;
+            case DET_ARG_NAME:
+                if(detector_set_name(det, script_argval_string(a))) {
+                    jabs_message(MSG_ERROR, "Could not set name \"%s\". Please note some names are forbidden because they could be confused with detector numbers and commands.\n", script_argval_string(a));
+                    return -1;
+                }
+                break;
+            case DET_ARG_PILEUP_SHAPER:
+                det->pileup_shaper = script_argval_int(a);
+                break;
+            case DET_ARG_PILEUP_TAIL:
+                det->pileup_tail = script_argval_int(a);
+                break;
+            case DET_ARG_PILEUP_REJECT:
+                det->pileup_reject = script_argval_int(a);
+                break;
+            case DET_ARG_COLUMN: value_size = &det->column; break;
+            case DET_ARG_CHANNELS: value_size = &det->channels; break;
+            case DET_ARG_COMPRESS: value_size = &det->compress; break;
+            case DET_ARG_PILEUP_ORDER: value_size = &det->pileup_order; break;
+            case DET_ARG_DISTANCE: value = &det->distance; break;
+            case DET_ARG_SOLID: value = &det->solid; break;
+            case DET_ARG_THETA: value = &det->theta; break;
+            case DET_ARG_LENGTH: value = &det->length; break;
+            case DET_ARG_BETA: value = &det->beta; break;
+            case DET_ARG_PHI: value = &det->phi; break;
+            case DET_ARG_LIVE_TIME: value = &det->live_time; break;
+            case DET_ARG_REAL_TIME: value = &det->real_time; break;
+            case DET_ARG_PILEUP_RISE: value = &det->pileup_rise; break;
+            case DET_ARG_PILEUP_SHAPING: value = &det->pileup_shaping; break;
+            case DET_ARG_PILEUP_FLAT: value = &det->pileup_flat; break;
+            case DET_ARG_PILEUP_CONVERSION_DELAY: value = &det->pileup_conversion_delay; break;
+            case DET_ARG_PILEUP_PAIR_RESOLUTION: value = &det->pileup_pair_resolution; break;
+            case DET_ARG_TAIL_FRACTION: value = &det->tail.fraction; break;
+            case DET_ARG_TAIL_LENGTH: value = &det->tail.length; break;
+            case DET_ARG_TAIL_FLAT: value = &det->tail.flat; break;
+            default:
+                jabs_message(MSG_ERROR, "Internal error: unhandled detector argument %i.\n", a->id);
+                return -1;
+        }
+        if(value) {
+            *value = script_argval_double(a);
+        } else if(value_size) {
+            *value_size = script_argval_size(a);
+        }
+    }
+    return 0;
 }
 
 int detector_update_foil(detector *det) {
@@ -380,6 +699,20 @@ void detector_update(detector *det) {
         DEBUGMSG("Updating detector, Z = %i, resolution = %g keV FWHM, variance = %g", Z, det->calibration->resolution/C_KEV, det->calibration->resolution_variance);
     }
 
+}
+
+script_dim detector_param_dim(const detector *det, int param) {
+    if(param != CALIBRATION_PARAM_RESOLUTION) {
+        return script_dim_energy;
+    }
+    switch(det->type) {
+        case DETECTOR_TOF:
+            return script_dim_time;
+        case DETECTOR_ELECTROSTATIC:
+            return script_dim_none; /* Relative */
+        default:
+            return script_dim_energy;
+    }
 }
 
 const char *detector_param_unit(const detector *det) { /* Units to match detector type (at the moment for resolution). Match these with detector_param_unit_factor() */

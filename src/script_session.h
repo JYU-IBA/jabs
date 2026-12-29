@@ -27,7 +27,6 @@ extern "C" {
 script_session *script_session_init(jibal *jibal, simulation *sim); /* sim can be NULL or a previously initialized sim can be given. Note that it will be free'd by script_session_free()! */
 void script_session_free(script_session *s);
 int script_session_load_script(script_session *s, const char *filename);
-int script_get_detector_number(const simulation *sim, int allow_empty, int *argc, char * const **argv, size_t *i_det);
 #ifdef __cplusplus
 }
 #endif

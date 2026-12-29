@@ -14,12 +14,86 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include "jabs_debug.h"
 #include "message.h"
 #include "script.h"
 #include "script_session.h"
 #include "script_command.h"
 #include "script_file.h"
+#include "script_host.h"
+#include "script/parser.h"
+
+#define PROMPT_CONTINUATION "  ...> "
+
+static script_command_status script_process_file(script_session *s, script_file *sfile) {
+    size_t len;
+    char *text = script_file_read_all(sfile, &len);
+    if(!text) {
+        jabs_message(MSG_ERROR, "Could not read file \"%s\".\n", sfile->filename);
+        return SCRIPT_COMMAND_FAILURE;
+    }
+    int echo_old = s->echo_depth_min;
+    s->echo_depth_min = 1;
+    script_exec_status st = script_interp_run_string(s->interp, text, len, sfile->filename);
+    s->echo_depth_min = echo_old;
+    free(text);
+    if(st == SCRIPT_EXEC_ERROR || st == SCRIPT_EXEC_EXIT_ERROR) {
+        jabs_message(MSG_ERROR, "Aborting script \"%s\" due to errors.\n", sfile->filename);
+    }
+    return script_exec_status_to_command_status(st);
+}
+
+static script_command_status script_process_interactive(script_session *s, script_file *sfile) {
+    char *buf = NULL;
+    size_t len = 0;
+    while(1) {
+        if(script_file_getline(sfile, len ? PROMPT_CONTINUATION : PROMPT) < 0) {
+            free(buf);
+            if(len) {
+                jabs_message(MSG_ERROR, "End of input inside a block.\n");
+            }
+            return SCRIPT_COMMAND_EXIT;
+        }
+        size_t l = strlen(sfile->line);
+        char *b = realloc(buf, len + l + 2);
+        if(!b) {
+            free(buf);
+            return SCRIPT_COMMAND_FAILURE;
+        }
+        buf = b;
+        memcpy(buf + len, sfile->line, l);
+        len += l;
+        buf[len++] = '\n';
+        buf[len] = '\0';
+        script_diag *diags = NULL;
+        script_program *prog = script_parse(buf, len, sfile->filename, &diags);
+        if(!prog) {
+            free(buf);
+            return SCRIPT_COMMAND_FAILURE;
+        }
+        if(prog->incomplete) {
+            script_diag_free(diags);
+            script_program_free(prog);
+            continue;
+        }
+        script_exec_status st;
+        if(script_diag_count(diags, SCRIPT_DIAG_ERROR)) {
+            script_interp_report(s->interp, diags);
+            st = SCRIPT_EXEC_ERROR;
+        } else {
+            script_interp_report(s->interp, diags);
+            st = script_interp_run_program(s->interp, prog);
+        }
+        script_program_free(prog);
+        free(buf);
+        buf = NULL;
+        len = 0;
+        if(st == SCRIPT_EXEC_EXIT) {
+            return SCRIPT_COMMAND_EXIT;
+        }
+    }
+}
 
 int script_process(script_session *s) {
     if(!s)
@@ -27,27 +101,12 @@ int script_process(script_session *s) {
     script_command_status status = SCRIPT_COMMAND_SUCCESS;
     while(s->file_depth > 0) {
         script_file *sfile = s->files[s->file_depth - 1];
-        int interactive = sfile->interactive;
-        if(status == SCRIPT_COMMAND_EXIT || (status != SCRIPT_COMMAND_SUCCESS && !interactive)) { /* on exit, close all nested script files. When non-interactive, close scripts on error until interactive (or exit). */
-            script_file_close(sfile);
-            s->file_depth--;
-            DEBUGMSG("Depth now %zu, status = %s", s->file_depth, script_command_status_to_string(status));
-            if(status == SCRIPT_COMMAND_EOF) {
-                status = SCRIPT_COMMAND_SUCCESS;
-            }
-            continue;
+        if(status == SCRIPT_COMMAND_SUCCESS) {
+            status = sfile->interactive ? script_process_interactive(s, sfile) : script_process_file(s, sfile);
         }
-        if(script_file_getline(sfile) > 0) {
-            status = script_execute_command(s, sfile->line);
-            if(!interactive && status != SCRIPT_COMMAND_SUCCESS) {
-                jabs_message(MSG_ERROR, "Error %i (%s) on line %zu in file \"%s\". Aborting.\n", status,
-                             script_command_status_to_string(status), sfile->lineno, sfile->filename);
-            }
-        } else {
-            status = SCRIPT_COMMAND_EOF;
-            if(interactive)
-                status = SCRIPT_COMMAND_EXIT;
-        }
+        script_file_close(sfile);
+        s->file_depth--;
+        DEBUGMSG("Depth now %zu, status = %s", s->file_depth, script_command_status_to_string(status));
     }
     fflush(stderr);
     return status;

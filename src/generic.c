@@ -18,6 +18,8 @@
 #define _GNU_SOURCE /* Needed by vasprintf() on Linux, since it is a GNU extension */
 #endif
 #include <stdlib.h>
+#include <math.h>
+#include <ctype.h>
 #include <string.h>
 #include <stdarg.h>
 #include <limits.h>
@@ -31,6 +33,7 @@
 #include "jabs_debug.h"
 #include "win_compat.h"
 #include "generic.h"
+#include "script/interp.h"
 #include "defaults.h"
 #include "message.h"
 
@@ -259,15 +262,33 @@ const char *jabs_file_extension_const(const char *filename) {
     return ext;
 }
 
-int jabs_unit_convert(const jibal_units *units, char type, const char *str, double *out) {
-    int error;
-    DEBUGMSG("JaBS unit conversion, type '%c' (%i), string %s", type, type, str);
-    if((error = jibal_unit_convert(units, type, str, out)) < 0) {
-        jabs_message(MSG_ERROR, "Conversion of value \"%s\" failed: %s\n", str, jibal_unit_conversion_error_string(error));
-        return error;
+script_dim script_dim_from_jibal_unit_type(char unit_type, int *any) {
+    static const script_dim voltage = {{2, 1, -3, -1, 0, 0, 0}};
+    static const script_dim current = {{0, 0, 0, 1, 0, 0, 0}};
+    static const script_dim magnetic_field = {{0, 1, -2, -1, 0, 0, 0}};
+    if(any) {
+        *any = 0;
     }
-    DEBUGMSG("Converted output to %p should have been set to %g successfully, running sanity check.", (void *)out, *out);
-    return jabs_unit_sanity_check(*out, type);
+    switch(unit_type) {
+        case JIBAL_UNIT_TYPE_ENERGY: return script_dim_energy;
+        case JIBAL_UNIT_TYPE_ANGLE: return script_dim_angle;
+        case JIBAL_UNIT_TYPE_DISTANCE: return script_dim_length;
+        case JIBAL_UNIT_TYPE_MASS: return script_dim_mass;
+        case JIBAL_UNIT_TYPE_LAYER_THICKNESS: return script_dim_areal_density;
+        case JIBAL_UNIT_TYPE_TIME: return script_dim_time;
+        case JIBAL_UNIT_TYPE_CHARGE: return script_dim_charge;
+        case JIBAL_UNIT_TYPE_VOLTAGE: return voltage;
+        case JIBAL_UNIT_TYPE_CURRENT: return current;
+        case JIBAL_UNIT_TYPE_MAGNETIC_FIELD: return magnetic_field;
+        case JIBAL_UNIT_TYPE_SOLID_ANGLE: return script_dim_solid_angle;
+        case JIBAL_UNIT_TYPE_DENSITY: return script_dim_density;
+        default:
+            break;
+    }
+    if(any) {
+        *any = 1;
+    }
+    return script_dim_none;
 }
 
 int jabs_unit_sanity_check(double value, int type) {

@@ -90,8 +90,8 @@ jabs_reaction_cs sim_cs_ds(const simulation *sim) {
     return sim->cs_ds == JABS_CS_AUTO ? sim_cs(sim, REACTION_RBS) : sim->cs_ds;
 }
 
-reaction *sim_reaction_make_from_argv(const jibal *jibal, const simulation *sim, int *argc, char * const **argv) {
-    reaction *r = reaction_make_from_argv(jibal, sim->beam_isotope, argc, argv);
+reaction *sim_reaction_make_from_argvals(const jibal *jibal, const simulation *sim, const script_argval *v, size_t n) {
+    reaction *r = reaction_make_from_argvals(jibal, sim->beam_isotope, v, n);
     if(!r) {
         return NULL;
     }

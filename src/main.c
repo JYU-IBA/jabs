@@ -95,27 +95,39 @@ int main(int argc, char * const *argv) {
         greeting(FALSE);
     }
     int status = 0;
+    int failed = FALSE;
     for(int i = 0; i < argc; i++) {
         if(script_session_load_script(session, argv[i])) {
-            return EXIT_FAILURE;
+            failed = TRUE;
+            break;
         }
         status = script_process(session);
         DEBUGMSG("Script %i/%i given from command line has been processed. Status: %s", i + 1, argc, script_command_status_to_string(status));
+        if(status == SCRIPT_COMMAND_EXIT) {
+            cmd_opt->interactive = FALSE;
+            status = SCRIPT_COMMAND_SUCCESS;
+            break;
+        }
         if(status != SCRIPT_COMMAND_SUCCESS) {
-            return status;
+            failed = TRUE;
+            break;
         }
     }
     DEBUGSTR("All scripts given from command line have been processed.");
-    if(cmd_opt->interactive) {
+    if(!failed && cmd_opt->interactive) {
         greeting(TRUE);
         if(script_session_load_script(session, NULL)) {
-            return EXIT_FAILURE;
+            failed = TRUE;
+        } else {
+            status = script_process(session);
         }
-        status = script_process(session);
     }
     script_session_free(session);
     cmdline_options_free(cmd_opt);
     screening_tables_free();
     jibal_free(jibal);
-    return status == SCRIPT_COMMAND_FAILURE ? EXIT_FAILURE : EXIT_SUCCESS;
+    if(failed) {
+        return EXIT_FAILURE;
+    }
+    return (status == SCRIPT_COMMAND_SUCCESS || status == SCRIPT_COMMAND_EXIT) ? EXIT_SUCCESS : EXIT_FAILURE;
 }

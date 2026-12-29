@@ -127,11 +127,9 @@ void Highlighter::highlightArgv(int argc, char **argv) {
         }
         while(c) { /* Subcommand found */
             size_t arg_len = strlen(argv[0]);
-            if(c->f) {
-                setFormat(argv[0] - argv_start, arg_len, commandFormat);
-            } else if(c->var) {
+            if(c->prop) {
                 setFormat(argv[0] - argv_start, arg_len, variableFormat);
-            } else if(c->val) {
+            } else if(c->f) {
                 setFormat(argv[0] - argv_start, arg_len, commandFormat);
             }
             if(c->subcommands) {
