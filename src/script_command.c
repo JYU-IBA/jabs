@@ -24,6 +24,7 @@
 #include <jibal_generic.h>
 #include <jibal_defaults.h>
 #include <gsl/gsl_version.h>
+#include "screening.h"
 #include "jabs_debug.h"
 #include "message.h"
 #include "sample.h"
@@ -1020,7 +1021,7 @@ script_command *script_commands_create(script_session *s) {
     add(&c->subcommands, "reference", "Reset reference spectrum.", script_reset_reference, NULL);
     c2 = add(&c->subcommands, "fit", "Reset fit data.", script_reset_fit, NULL);
     add(&c2->subcommands, "ranges", "Reset fit ranges.", script_reset_fit_ranges, NULL);
-    add(&c->subcommands, "reactions", "Reset reactions.", script_reset_reactions, NULL);
+    add(&c->subcommands, "reactions", "Reset reactions (and cached screening tables of cross sections).", script_reset_reactions, NULL);
     add(&c->subcommands, "sample", "Reset sample.", script_reset_sample, NULL);
     add(&c->subcommands, "stopping", "Reset stopping assignments.", script_reset_stopping, NULL);
 
@@ -1243,9 +1244,14 @@ script_command_status script_load_roughness(script_session *s, script_args *a) {
     return SCRIPT_COMMAND_SUCCESS;
 }
 
+static void reactions_reset(script_session *s) { /* Shared by reset and reset reactions */
+    sim_reactions_free(s->fit->sim);
+    screening_tables_free(); /* Cached for reactions and cross sections, not in use between commands */
+}
+
 script_command_status script_reset_reactions(script_session *s, script_args *a) {
     (void) a;
-    sim_reactions_free(s->fit->sim);
+    reactions_reset(s);
     return SCRIPT_COMMAND_SUCCESS;
 }
 
@@ -1302,6 +1308,7 @@ script_command_status script_reset(script_session *s, script_args *a) { /* a can
         return SCRIPT_COMMAND_FAILURE;
     }
     fit_data *fit = s->fit;
+    reactions_reset(s);
     fit_data_exp_reset(fit);
     jabs_histogram_free(fit->ref);
     fit->ref = NULL;

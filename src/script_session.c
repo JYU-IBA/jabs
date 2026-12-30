@@ -14,6 +14,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "screening.h"
 #include "jabs_debug.h"
 #include "fit.h"
 #include "message.h"
@@ -79,5 +80,6 @@ void script_session_free(script_session *s) {
     fit_data_free(s->fit);
     script_commands_free(s->commands);
     script_interp_free(s->interp);
+    screening_tables_free();
     free(s);
 }
