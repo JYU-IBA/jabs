@@ -213,7 +213,7 @@ double cross_section_concentration_product_stepping(const sim_workspace *ws, con
     const double E_step_max = ws->params->cs_energy_step_max;
     const double depth_step_max = ws->params->cs_depth_step_max;
     const double S_avg_FWHM = ws->params->cs_stragg_step_sigmas * sqrt((S_front + S_back) / 2.0);
-    const double E_step_nominal = -1.0 * GSL_MIN_DBL(E_step_max, S_avg_FWHM); /* Actual step is negative */
+    const double E_step_nominal = -1.0 * (S_avg_FWHM > 0.0 ? GSL_MIN_DBL(E_step_max, S_avg_FWHM) : E_step_max); /* Actual step is negative. No straggling (surface of a thin layer): no limit from it, step would be zero. */
     const double d_diff = fabs(d_after->x - d_before->x); /* Since depth_step_max is (typically) always absolute number, we should use absolute value here to determine number of steps. */
     assert(d_diff > 0);
     assert(E_step_nominal < 0.0);
