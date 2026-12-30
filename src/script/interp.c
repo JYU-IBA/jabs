@@ -87,6 +87,8 @@ struct script_interp {
     char *capture; /* If set, the first error goes here and nothing is reported */
     FILE **files; /* fopen(), handle i is files[i - 1], NULL if closed */
     size_t n_files;
+    char **args; /* Arguments of the running script, arg() takes args[i_arg] */
+    size_t n_args, i_arg;
 };
 
 static char *str_dup(const char *s) {
@@ -1184,6 +1186,27 @@ static int no_side_effects(script_interp *in, char *err) {
     return 0;
 }
 
+static int fn_arg(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    if(no_side_effects(in, err)) {
+        return -1;
+    }
+    if(in->i_arg < in->n_args) {
+        *out = script_value_string(in->args[in->i_arg++]);
+        return 0;
+    }
+    if(n > 0) { /* Default */
+        *out = script_value_copy(&a[0]);
+        return 0;
+    }
+    BERR("no arguments left (give them after \"--\" on the command line or after the file name in \"load script\")");
+}
+
+static int fn_nargs(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)a; (void)n; (void)err;
+    *out = script_value_dimensionless((double)(in->n_args - in->i_arg));
+    return 0;
+}
+
 static int fn_fopen(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
     (void)n;
     if(no_side_effects(in, err)) {
@@ -1270,7 +1293,7 @@ typedef struct {
     int n_min, n_max;
     script_builtin_fn fn;
     const char *usage, *help;
-    int impure; /* Side effects: not in err() or result() */
+    const char *effect; /* Side effect (not allowed in err() or result()), NULL if none */
 } builtin_def;
 
 static const builtin_def builtins[] = {
@@ -1299,10 +1322,12 @@ static const builtin_def builtins[] = {
     {"find", 2, 2, fn_find, "find(l, x)", "Index of the first element of list l equal to x (the first element is 1), 0 if not found"},
     {"split", 1, 2, fn_split, "split(s [, sep])", "List of the words of a string, or of its parts between separators sep"},
     {"join", 1, 2, fn_join, "join(l [, sep])", "String of the elements of a list, separated by sep (a space if not given)"},
-    {"fopen", 2, 2, fn_fopen, "fopen(\"file\", \"w\")", "Opens a file for writing (\"w\", emptied first) or appending (\"a\"), the value is a handle for fprintf(), fprint() and fclose()", 1},
-    {"fprintf", 2, -1, fn_fprintf, "fprintf(f, format, ...)", "Writes a formatted string to file f, like sprintf() (no newline is added, use \"\\n\")", 1},
-    {"fprint", 1, -1, fn_fprint, "fprint(f, a, b, ...)", "Writes the values to file f like print: separated by spaces, with a newline", 1},
-    {"fclose", 1, 1, fn_fclose, "fclose(f)", "Closes file f (files are also closed by \"reset\" and when JaBS exits)", 1},
+    {"arg", 0, 1, fn_arg, "arg([default])", "Next argument of the script as a string (jabs script.jbs -- a b, load script \"file\" a b), or the default if none are left", "takes an argument of the script"},
+    {"nargs", 0, 0, fn_nargs, "nargs()", "Number of arguments of the script not yet taken by arg()"},
+    {"fopen", 2, 2, fn_fopen, "fopen(\"file\", \"w\")", "Opens a file for writing (\"w\", emptied first) or appending (\"a\"), the value is a handle for fprintf(), fprint() and fclose()", "writes a file"},
+    {"fprintf", 2, -1, fn_fprintf, "fprintf(f, format, ...)", "Writes a formatted string to file f, like sprintf() (no newline is added, use \"\\n\")", "writes a file"},
+    {"fprint", 1, -1, fn_fprint, "fprint(f, a, b, ...)", "Writes the values to file f like print: separated by spaces, with a newline", "writes a file"},
+    {"fclose", 1, 1, fn_fclose, "fclose(f)", "Closes file f (files are also closed by \"reset\" and when JaBS exits)", "writes a file"},
     {"strlen", 1, 1, fn_strlen, "strlen(s)", "Length of a string"},
     {"substr", 3, 3, fn_substr, "substr(s, i, j)", "Characters i to j of a string, the first character is 1 (same as s[i:j])"},
     {"strstrt", 2, 2, fn_strstrt, "strstrt(s, t)", "Position of string t in s (first character is 1), 0 if not found"},
@@ -1403,6 +1428,20 @@ script_interp *script_interp_new(const script_host *host) {
     return in;
 }
 
+void script_interp_set_args(script_interp *in, char * const *args, size_t n) {
+    strs_free(in->args, in->n_args);
+    in->args = NULL;
+    in->n_args = 0;
+    in->i_arg = 0;
+    if(n) {
+        in->args = malloc(sizeof(char *) * n);
+        for(size_t i = 0; i < n; i++) {
+            in->args[i] = str_dup(args[i]);
+        }
+        in->n_args = n;
+    }
+}
+
 size_t script_interp_files_close(script_interp *in) {
     size_t n = 0;
     for(size_t i = 0; i < in->n_files; i++) {
@@ -1423,6 +1462,7 @@ void script_interp_free(script_interp *in) {
     free(in->top_filename);
     script_interp_files_close(in);
     free(in->files);
+    script_interp_set_args(in, NULL, 0);
     func_entry *f = in->funcs;
     while(f) {
         func_entry *next = f->next;
@@ -1923,11 +1963,13 @@ static int impure_expr(purity *pu, const script_expr *e, const user_func *owner,
         return 1;
     }
     const builtin_def *bd = e->kind == SCRIPT_EXPR_CALL && !user_func_find_const(pu->in, e->name) ? builtin_find(e->name) : NULL;
-    if(bd && bd->impure) {
+    if(bd && bd->effect) {
         if(owner) {
-            return impure_found(pu, owner, owner->block ? owner_loc : e->loc, "%s() writes a file", e->name);
+            char what[SCRIPT_ERR_LEN];
+            snprintf(what, sizeof(what), "%s() %s", e->name, bd->effect);
+            return impure_found(pu, owner, owner->block ? owner_loc : e->loc, "%s", what);
         }
-        snprintf(pu->msg, sizeof(pu->msg), "%s() writes a file", e->name);
+        snprintf(pu->msg, sizeof(pu->msg), "%s() %s", e->name, bd->effect);
         return 1;
     }
     const user_func *g = e->kind == SCRIPT_EXPR_CALL ? user_func_find_const(pu->in, e->name) : NULL;
@@ -2991,6 +3033,10 @@ char *script_read_file(const char *filename, size_t *len) {
 }
 
 script_exec_status script_interp_run_file(script_interp *in, const char *filename) {
+    return script_interp_run_file_args(in, filename, NULL, 0);
+}
+
+script_exec_status script_interp_run_file_args(script_interp *in, const char *filename, char * const *args, size_t n) {
     if(in->depth >= in->max_depth) {
         script_loc loc = in->stmt ? in->stmt->loc : (script_loc){0, 0, 0, 0};
         script_interp_error(in, loc, "scripts nested too deeply (maximum depth is %i), not loading \"%s\"", in->max_depth, filename);
@@ -3003,7 +3049,16 @@ script_exec_status script_interp_run_file(script_interp *in, const char *filenam
         script_interp_error(in, loc, "can not open file \"%s\"", filename);
         return SCRIPT_EXEC_ERROR;
     }
+    char **args_caller = in->args;
+    size_t n_caller = in->n_args, i_caller = in->i_arg;
+    in->args = NULL; /* Kept for the caller */
+    in->n_args = 0;
+    script_interp_set_args(in, args, n);
     script_exec_status st = script_interp_run_string(in, text, len, filename);
+    script_interp_set_args(in, NULL, 0);
+    in->args = args_caller;
+    in->n_args = n_caller;
+    in->i_arg = i_caller;
     free(text);
     return st;
 }
@@ -3159,8 +3214,29 @@ static void names_check_expr(names_check *nc, const script_expr *e) {
     }
 }
 
+static int call_without_effect(const script_interp *in, const char *name) { /* Built-in and host functions only read */
+    if(strcmp(name, "err") == 0 || strcmp(name, "result") == 0) {
+        return 1;
+    }
+    for(const func_entry *f = in->funcs; f; f = f->next) {
+        if(strcmp(f->name, name) == 0) {
+            return 1;
+        }
+    }
+    const builtin_def *b = builtin_find(name);
+    return b && !b->effect;
+}
+
 static void names_check_cb(const script_stmt *s, void *data) {
     names_check *nc = data;
+    if(s->kind == SCRIPT_STMT_CALL && s->value && s->value->kind == SCRIPT_EXPR_CALL && nc->in && call_without_effect(nc->in, s->value->name)) {
+        const script_expr *e = s->value;
+        if(strcmp(e->name, "append") == 0 && e->n_args > 0 && e->args[0]->kind == SCRIPT_EXPR_VAR) {
+            script_diag_add(nc->diags, SCRIPT_DIAG_WARNING, nc->filename, s->loc, "append() does not change %s, it gives a new list: %s = append(%s, ...)", e->args[0]->name, e->args[0]->name, e->args[0]->name);
+        } else {
+            script_diag_add(nc->diags, SCRIPT_DIAG_WARNING, nc->filename, s->loc, "the value of %s() is not used, the call does nothing", e->name);
+        }
+    }
     if(s->kind == SCRIPT_STMT_FUNCTION_BLOCK) {
         if(is_builtin_function(nc->in, s->var)) {
             script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, s->loc, "\"%s\" is a built-in function", s->var);

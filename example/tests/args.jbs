@@ -1,0 +1,25 @@
+#!/usr/bin/env jabs
+# Script arguments: load script "file" args..., arg() takes them in order, each script has its own
+function check(ok, what) = {
+    if(!ok) {
+        exit error "args.jbs: " . what
+    }
+}
+
+# A helper script, written here so that it is not run alone by run_tests.sh
+f = fopen("args_helper_out.jbs", "w")
+fprint(f, "n_given = nargs()")
+fprint(f, "file = arg()")
+fprint(f, "theta = arg()")
+fprint(f, "extra = arg(\"default\")")
+fprint(f, "n_left = nargs()")
+fclose(f)
+
+n_mine = nargs() # Arguments of this script (none when run by run_tests.sh)
+load script "args_helper_out.jbs" "sample 1.dat" 165deg
+check(n_given == 2 && file eq "sample 1.dat" && extra eq "default" && n_left == 0, "arguments of a loaded script are wrong")
+check(theta == 165deg && theta*2 == 330deg, "an argument is not a quantity when needed: " . theta)
+th = 150deg
+load script "args_helper_out.jbs" a (th + 10deg) x
+check(n_given == 3 && file eq "a" && theta == 160deg && extra eq "x", "expression as an argument is wrong")
+check(nargs() == n_mine, "loaded scripts changed the arguments of this script")

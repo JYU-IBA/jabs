@@ -40,6 +40,7 @@
 #include "script.h"
 #include "script_session.h"
 #include "script_command.h"
+#include "script/interp.h"
 #include "idf2jbs.h"
 #include "message.h"
 #include "screening.h"
@@ -84,10 +85,36 @@ int main(int argc, char * const *argv) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
+    char * const *script_args = NULL; /* After "--", split before getopt sees them */
+    int n_script_args = 0;
+    for(int i = 1; i < argc; i++) {
+        if(strcmp(argv[i], "--") == 0) {
+            script_args = argv + i + 1;
+            n_script_args = argc - i - 1;
+            argc = i;
+            break;
+        }
+    }
     cmdline_options *cmd_opt = cmdline_options_init();
     read_options(cmd_opt, &argc, &argv);
     jabs_message_verbosity = cmd_opt->verbose;
     DEBUGMSG("Verbosity %i", jabs_message_verbosity);
+    script_interp_set_args(session->interp, script_args, (size_t)n_script_args);
+    session->evals = cmd_opt->evals;
+    session->n_evals = cmd_opt->n_evals;
+    for(size_t i = 0; i < cmd_opt->n_evals; i++) {
+        script_exec_status st = script_interp_run_string(session->interp, cmd_opt->evals[i], strlen(cmd_opt->evals[i]), "-e");
+        if(st == SCRIPT_EXEC_ERROR || st == SCRIPT_EXEC_EXIT_ERROR || st == SCRIPT_EXEC_EXIT) {
+            if(st != SCRIPT_EXEC_EXIT) {
+                jabs_message(MSG_ERROR, "Error in -e \"%s\".\n", cmd_opt->evals[i]);
+            }
+            script_session_free(session);
+            cmdline_options_free(cmd_opt);
+            screening_tables_free();
+            jibal_free(jibal);
+            return st == SCRIPT_EXEC_EXIT ? EXIT_SUCCESS : EXIT_FAILURE;
+        }
+    }
     if(cmd_opt->check) {
         int n_errors = 0;
         if(argc == 0) {

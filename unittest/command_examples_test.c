@@ -86,6 +86,24 @@ static int check_rejected(script_session *s) { /* Must be errors */
     return fails;
 }
 
+static int check_unused_call(script_session *s) { /* Calls that do nothing are warned about */
+    const char *text = "th = [1]\nappend(th, 2)\nsqrt(2)\nth = append(th, 2)\n";
+    script_analysis *an = script_analyze(s, text, strlen(text), "test", 1);
+    int fails = 0;
+    size_t n = 0;
+    for(const script_diag *d = an ? an->diags : NULL; d; d = d->next) {
+        if(d->severity == SCRIPT_DIAG_WARNING && (strstr(d->msg, "append() does not change th") || strstr(d->msg, "value of sqrt() is not used"))) {
+            n++;
+        }
+    }
+    if(n != 2 || script_diag_count(an->diags, SCRIPT_DIAG_ERROR)) {
+        fprintf(stderr, "unused calls: %zu warnings, expected 2\n", n);
+        fails++;
+    }
+    script_analysis_free(an);
+    return fails;
+}
+
 int main(void) {
     jibal *jibal = jibal_init(NULL);
     if(!jibal || jibal->error) {
@@ -98,7 +116,7 @@ int main(void) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
-    int fails = check_highlight() + check_rejected(s);
+    int fails = check_highlight() + check_rejected(s) + check_unused_call(s);
     size_t n_examples = 0;
     for(const script_command *c = s->commands; c; c = c->next) {
         fails += check_command(s, c, "", &n_examples);

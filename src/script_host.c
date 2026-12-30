@@ -651,6 +651,13 @@ script_analysis *script_analyze(script_session *s, const char *text, size_t len,
     script_names *names;
     if(check) {
         names = names_collect(s, in, prog);
+        for(size_t i = 0; i < s->n_evals; i++) { /* Variables defined with -e */
+            script_program *ep = script_parse(s->evals[i], strlen(s->evals[i]), "-e", NULL);
+            if(ep) {
+                script_names_add_program(names, ep);
+            }
+            script_program_free(ep);
+        }
     } else {
         names = script_names_new();
         script_names_add_program(names, prog);

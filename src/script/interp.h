@@ -70,7 +70,9 @@ void *script_interp_host_ctx(const script_interp *in);
 
 /* Nothing is run if there are syntax errors */
 script_exec_status script_interp_run_string(script_interp *in, const char *text, size_t len, const char *filename);
-script_exec_status script_interp_run_file(script_interp *in, const char *filename);
+script_exec_status script_interp_run_file(script_interp *in, const char *filename); /* No arguments for arg() */
+script_exec_status script_interp_run_file_args(script_interp *in, const char *filename, char * const *args, size_t n); /* The file has its own arguments, the caller's are restored */
+void script_interp_set_args(script_interp *in, char * const *args, size_t n); /* Arguments of the running (top level) script, copied */
 script_exec_status script_interp_run_program(script_interp *in, const script_program *prog);
 char *script_read_file(const char *filename, size_t *len);
 

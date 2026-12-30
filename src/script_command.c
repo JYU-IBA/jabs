@@ -62,6 +62,11 @@ enum { /* Argument ids of commands, see the specs below */
 };
 
 static const script_argdef args_file[] = {{.type = SCRIPT_ARGT_FILE, .id = ARG_FILE, .name = "file"}, {0}};
+static const script_argdef args_load_script[] = {
+        {.type = SCRIPT_ARGT_FILE, .id = ARG_FILE, .name = "file"},
+        {.type = SCRIPT_ARGT_REST, .id = ARG_REST, .name = "arguments"},
+        {0}
+};
 static const script_argdef args_detector_file[] = {
         {.type = SCRIPT_ARGT_DETECTOR, .id = ARG_DETECTOR, .name = "detector", .flags = SCRIPT_ARG_OPTIONAL},
         {.type = SCRIPT_ARGT_FILE, .id = ARG_FILE, .name = "file"},
@@ -935,8 +940,9 @@ script_command *script_commands_create(script_session *s) {
         "load exp \"spectrum.dat\"     # Spectrum of detector 1\n"
         "load exp 2 \"spectrum2.dat\"  # Spectrum of detector 2";
     add(&c->subcommands, "reference", "Load a reference spectrum.", script_load_reference, args_file);
-    add(&c->subcommands, "script", "Load (run) a script.", script_load_script, args_file)->examples =
-        "load script \"detector.jbs\"  # Run commands of another script";
+    add(&c->subcommands, "script", "Load (run) a script, arguments after the file are taken with arg() in the script.", script_load_script, args_load_script)->examples =
+        "load script \"detector.jbs\"  # Run commands of another script\n"
+        "load script \"detector.jbs\" 2 165deg  # Arguments: arg() gives \"2\", then \"165deg\" in the script";
     add(&c->subcommands, "sample", "Load a sample.", script_load_sample, args_file)->examples =
         "load sample \"sample.txt\"  # Sample as a table, see \"save sample\"";
     c2 = add(&c->subcommands, "reaction", "Load a reaction from R33 file.", script_load_reaction, args_load_reaction);
@@ -1126,7 +1132,15 @@ void script_print_command_tree(const script_command *commands) {
 }
 
 script_command_status script_load_script(script_session *s, script_args *a) {
-    script_exec_status st = script_interp_run_file(s->interp, string_arg(a, ARG_FILE));
+    char **args = malloc(sizeof(char *) * (a->n ? a->n : 1)); /* Not owned */
+    size_t n = 0;
+    for(size_t i = 0; i < a->n; i++) {
+        if(a->v[i].id == ARG_REST && a->v[i].str) {
+            args[n++] = a->v[i].str;
+        }
+    }
+    script_exec_status st = script_interp_run_file_args(s->interp, string_arg(a, ARG_FILE), args, n);
+    free(args);
     if(st == SCRIPT_EXEC_OK) {
         return SCRIPT_COMMAND_SUCCESS;
     }
@@ -1326,6 +1340,7 @@ script_command_status script_reset(script_session *s, script_args *a) { /* a can
     jibal_gsto_assign_clear_all(s->jibal->gsto);
     if(s->interp) {
         script_interp_vars_clear(s->interp);
+        script_interp_set_args(s->interp, NULL, 0);
         size_t n_files = script_interp_files_close(s->interp);
         if(n_files) {
             jabs_message(MSG_INFO, "Closed %zu open file%s.\n", n_files, n_files == 1 ? "" : "s");
@@ -1884,6 +1899,12 @@ static const struct help_topic topics[] = {
              "                                   the value is i before the change, as in C: print i++, while(i++ < 3).\n"
              "  undefine E                       Removes a variable (or a function).\n"
              "Strings are in double quotes (\"a\\\"b\") or single quotes ('it''s').\n"
+             "\n"
+             "Script arguments:\n"
+             "  load script \"fit.jbs\" a.dat 165deg  Arguments of a script, also on the command line: jabs fit.jbs -- a.dat 165deg\n"
+             "  f = arg()                        Takes the next argument (a string, converted to a number when needed).\n"
+             "  th = arg(\"165deg\")               The default, if no arguments are left. nargs() is the number left.\n"
+             "Each script has its own arguments. jabs -e 'th = 165deg' fit.jbs runs statements before the scripts.\n"
              "\n"
              "Files:\n"
              "  f = fopen(\"out.csv\", \"w\")       Opens a file for writing (\"a\" appends), f is a handle.\n"

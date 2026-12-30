@@ -22,6 +22,8 @@ typedef struct {
     int verbose;
     int interactive;
     int check;
+    const char **evals; /* -e statements, in order (strings of argv) */
+    size_t n_evals;
 } cmdline_options;
 
 

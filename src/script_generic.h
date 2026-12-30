@@ -53,6 +53,8 @@ typedef struct script_session {
     size_t echo_line_start;
     void (*statement_callback)(void *user_data, const struct script_command *cmd, int line); /* cmd is NULL for other than commands */
     void *statement_callback_data;
+    const char * const *evals; /* -e statements of the command line (not owned), their names are known to checks */
+    size_t n_evals;
 } script_session;
 
 #define SCRIPT_COMMAND_SUCCESS (0) /* Anything above and including zero is success */

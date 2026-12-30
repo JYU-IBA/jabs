@@ -836,6 +836,42 @@ static void test_files(void) {
     free(path);
 }
 
+static void test_args(void) {
+    test_host h;
+    memset(&h, 0, sizeof(h));
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty_eval};
+    script_interp *in = script_interp_new(&host);
+    char * const top[] = {"a", "a", "165deg"};
+    script_interp_set_args(in, top, 3);
+    CHECK(run(&h, in, "print nargs(), arg(), arg(), arg()*2, arg(\"d\"), nargs()\n") == SCRIPT_EXEC_OK); /* Repeated values are kept, strings become quantities */
+    CHECK_STR(h.out, "3 a a 330 deg d 0\n");
+    CHECK(run(&h, in, "x = arg()\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "arg: no arguments left") != NULL);
+    script_interp_set_args(in, top, 3);
+    CHECK(run(&h, in, "print err(sim.energy*arg())\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "err: arg() takes an argument of the script") != NULL);
+    CHECK(run(&h, in, "print nargs()\n") == SCRIPT_EXEC_OK); /* Not taken */
+    CHECK_STR(h.out, "3\n");
+
+    const char *tmp = getenv("TMPDIR");
+    char *path = str_printf("%s/jabs_script_core_test_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    const char *inner = "print \"inner\", nargs(), arg(\"none\"), arg(\"none\")\n";
+    CHECK(write(fd, inner, strlen(inner)) == (ssize_t)strlen(inner));
+    close(fd);
+    char * const args[] = {"x y", "2"};
+    CHECK(run(&h, in, "print arg()\n") == SCRIPT_EXEC_OK);
+    CHECK(script_interp_run_file_args(in, path, args, 2) == SCRIPT_EXEC_OK); /* Own arguments */
+    CHECK(script_interp_run_file(in, path) == SCRIPT_EXEC_OK); /* None, the caller's are not shared */
+    CHECK(run(&h, in, "print nargs(), arg()\n") == SCRIPT_EXEC_OK); /* Caller's restored */
+    CHECK_STR(h.out, "2 a\n");
+    script_interp_set_args(in, NULL, 0);
+    unlink(path);
+    free(path);
+    script_interp_free(in);
+}
+
 static void test_jumps(void) {
     test_host h;
     script_interp *in = th_new(&h);
@@ -871,6 +907,7 @@ int main(void) {
     test_jumps();
     test_lists();
     test_files();
+    test_args();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
     return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

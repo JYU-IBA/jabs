@@ -24,7 +24,7 @@
 #include "options.h"
 #include "git.h"
 
-#define USAGE_STRING "Usage: jabs [OPTION [<argument>]] [OPTION2 ...] ... [<FILE> [<FILE2>] ...] | \n\nRun without arguments or \"-i\" to use JaBS interactively.\n\nExample: jabs example.jbs\n"
+#define USAGE_STRING "Usage: jabs [OPTION [<argument>]] [OPTION2 ...] ... [<FILE> [<FILE2>] ...] [-- <ARG> ...] | \n\nRun without arguments or \"-i\" to use JaBS interactively.\n\nExample: jabs example.jbs\n"
 
 const char *jabs_version(void) {
     if(git_populated()) {
@@ -57,6 +57,7 @@ void read_options(cmdline_options *cmd_opt, int *argc, char *const **argv) {
             {"interactive", no_argument,       NULL, 'i'},
             {"verbose",     optional_argument, NULL, 'v'},
             {"check",       no_argument,       NULL, 'c'},
+            {"eval",        required_argument, NULL, 'e'},
             {NULL, 0,                          NULL, 0}
     };
     static const char *help_texts[] = {
@@ -65,11 +66,12 @@ void read_options(cmdline_options *cmd_opt, int *argc, char *const **argv) {
             "Interactive mode (-i). If script file(s) are given, they will be run first.",
             "Increase verbosity (no argument) or set it (-v).",
             "Check script file(s) for errors without running them (-c).",
+            "Run statements before the scripts, e.g. -e 'f = \"a.dat\"; th = 165deg' (-e, can be repeated).",
             NULL
     }; /* It is important to have the elements of this array correspond to the elements of the long_options[] array to avoid confusion. */
     while (1) {
         int option_index = 0;
-        int c = getopt_long(*argc, *argv, "ihvVc", long_options, &option_index);
+        int c = getopt_long(*argc, *argv, "ihvVce:", long_options, &option_index);
         if (c == -1)
             break;
         switch (c) {
@@ -88,6 +90,7 @@ void read_options(cmdline_options *cmd_opt, int *argc, char *const **argv) {
                     }
                     o++;
                 }
+                fprintf(stderr, "\nArguments after \"--\" are taken with arg() in the script(s), e.g. jabs fit.jbs -- \"sample 1.dat\" 165deg\n");
                 fprintf(stderr, "\nExample: jabs --verbose=2 example.jbs\n");
                 exit(EXIT_SUCCESS);
             case 'V':
@@ -111,6 +114,10 @@ void read_options(cmdline_options *cmd_opt, int *argc, char *const **argv) {
             case 'c':
                 cmd_opt->check = TRUE;
                 break;
+            case 'e':
+                cmd_opt->evals = realloc(cmd_opt->evals, sizeof(char *) * (cmd_opt->n_evals + 1));
+                cmd_opt->evals[cmd_opt->n_evals++] = optarg;
+                break;
             default:
                 usage();
                 exit(EXIT_FAILURE);
@@ -128,5 +135,6 @@ cmdline_options *cmdline_options_init(void) {
 }
 
 void cmdline_options_free(cmdline_options *cmd_opt) {
+    free(cmd_opt->evals);
     free(cmd_opt);
 }
