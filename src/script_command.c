@@ -267,8 +267,9 @@ script_command_status script_fit(script_session *s, script_args *a) {
     }
     fit_params_print(p_all, TRUE, NULL, MSG_VERBOSE);
     fit_params_free(fit->fit_params);
-    fit->fit_params = NULL;
     fit->fit_params = p_all;
+    gsl_matrix_free(fit->covar); /* Results of the previous fit */
+    fit->covar = NULL;
 
     if(fit->fit_params->n_active == 0) {
         jabs_message(MSG_ERROR, fit_usage);
@@ -989,6 +990,11 @@ script_command *script_commands_create(script_session *s) {
         "add reaction RBS 16O cs Andersen max 1.769MeV  # Andersen cross section, incident ion energy up to 1.769 MeV\n"
         "add reaction ERD 1H                            # Recoils of 1H\n"
         "add reaction FILE \"reaction.r33\"               # Reaction from an R33 file";
+    c2 = add(&c->subcommands, "sample", "Add something to the sample.", NULL, NULL);
+    add(&c2->subcommands, "layer", "Add layer(s) under the layers of the sample.", script_add_sample_layer, sample_spec)->examples =
+        "add sample layer Au 30tfu                # First layer, if there is no sample\n"
+        "add sample layer SiO2 2000tfu rough 50tfu  # Under the Au layer, same keys as in \"set sample\"\n"
+        "reset sample; do for [i = 1:3] { add sample layer Ni 100tfu Cu 100tfu }  # Ni/Cu multilayer";
     add(&c->subcommands, "reactions", "Add reactions (of some type).", script_add_reactions, reaction_type_optional_spec)->examples =
         "add reactions RBS  # RBS reactions for all isotopes in the sample\n"
         "add reactions ERD  # ERD reactions";
@@ -1596,6 +1602,29 @@ script_command_status script_set_sample(script_session *s, script_args *a) {
     return SCRIPT_COMMAND_SUCCESS;
 }
 
+script_command_status script_add_sample_layer(script_session *s, script_args *a) {
+    sample_model *sm_layers = sample_model_from_argvals(s->fit->jibal, a->v, a->n);
+    if(!sm_layers) {
+        jabs_message(MSG_ERROR, "Adding a layer fails.\n");
+        return SCRIPT_COMMAND_FAILURE;
+    }
+    sample_model *sm_new = sm_layers;
+    if(s->fit->sm) {
+        sm_new = sample_model_append(s->fit->sm, sm_layers);
+        sample_model_free(sm_layers);
+        if(!sm_new) {
+            jabs_message(MSG_ERROR, "Layers can be added only to a sample made of layers (not point-by-point).\n");
+            return SCRIPT_COMMAND_FAILURE;
+        }
+    }
+    if(fit_data_set_sample_model(s->fit, sm_new)) {
+        jabs_message(MSG_ERROR, "Adding a layer fails due to sample model sanity check.\n");
+        sample_model_free(sm_new);
+        return SCRIPT_COMMAND_FAILURE;
+    }
+    return SCRIPT_COMMAND_SUCCESS;
+}
+
 script_command_status script_set_stopping(script_session *s, script_args *a) {
     jibal_gsto *gsto = s->jibal->gsto;
     const char *name = string_arg(a, ARG_TEXT);
@@ -1822,8 +1851,13 @@ script_command_status script_help(script_session *s, script_args *a) {
              "  eval \"set energy 2MeV\"           Runs a string as a script.\n"
              "  exit, exit error \"message\"       Stops the script, with an error if \"error\" is given.\n"
              "\n"
-             "Simulation, fit and detectors can be accessed as values, e.g. sim.energy, fit.chisq, det[1].theta or\n"
-             "det[\"name\"].theta (see \"show members\"). They are read-only unless \"set strict false\" is given.\n"
+             "Simulation, fit, detectors and sample can be accessed as values (see \"show members\"):\n"
+             "  sim.energy, det[1].theta, det[\"name\"].theta   Simulation and detectors\n"
+             "  fitvar.thick1, fitvar.thick1.err             Fit variables (see \"show fit variables\") and errors of the last fit\n"
+             "  fit.chisq, fit.vars                          Fit results, variables of the last fit (separated by spaces)\n"
+             "  fit.covar[a][b], fit.corr[a][b]              Covariance, correlation (a and b: e.g. \"thick1\" or 2 in fit.vars)\n"
+             "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"]\n"
+             "Simulation, detectors and fit variables can be written (e.g. fitvar.thick1 = 30tfu) after \"set strict false\".\n"
              "\n"
              "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},
             {NULL, NULL}

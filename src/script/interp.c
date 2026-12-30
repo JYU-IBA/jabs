@@ -784,7 +784,9 @@ static int eval(script_interp *in, const script_expr *e, script_value *out);
 
 static void free_path(script_path_segment *path, size_t n) {
     for(size_t i = 0; i < n; i++) {
-        script_value_free(&path[i].index);
+        for(int k = 0; k < path[i].n_index; k++) {
+            script_value_free(&path[i].index[k]);
+        }
     }
     free(path);
 }
@@ -798,27 +800,28 @@ static int build_path(script_interp *in, const script_expr *e, script_path_segme
     }
     script_path_segment *path = calloc(n, sizeof(script_path_segment));
     size_t i = n;
-    const script_expr *pending_index = NULL;
+    const script_expr *pending[SCRIPT_PATH_INDEX_MAX]; /* Outermost first */
+    int n_pending = 0;
     for(const script_expr *x = e; x; x = (x->kind == SCRIPT_EXPR_VAR) ? NULL : x->a) {
         if(x->kind == SCRIPT_EXPR_INDEX) {
-            if(pending_index || x->is_range) {
-                script_interp_error(in, x->loc, x->is_range ? "ranges can not be used here" : "only one index is allowed per name");
+            if(n_pending == SCRIPT_PATH_INDEX_MAX || x->is_range) {
+                script_interp_error(in, x->loc, x->is_range ? "ranges can not be used here" : "at most %i indices are allowed per name", SCRIPT_PATH_INDEX_MAX);
                 free_path(path, n);
                 return -1;
             }
-            pending_index = x;
+            pending[n_pending++] = x;
             continue;
         }
         i--;
         path[i].name = x->name;
-        if(pending_index) {
-            path[i].has_index = 1;
-            if(eval(in, pending_index->b, &path[i].index)) {
+        for(int k = 0; k < n_pending; k++) {
+            if(eval(in, pending[n_pending - 1 - k]->b, &path[i].index[k])) {
                 free_path(path, n);
                 return -1;
             }
-            pending_index = NULL;
+            path[i].n_index++;
         }
+        n_pending = 0;
     }
     *path_out = path;
     *n_out = n;

@@ -84,6 +84,13 @@ static const test_case cases[] = {
     {"# set det th", NULL, NULL, 0, 0},
     {"undefine my", "myvar", NULL, 0, 1},
     {"x = 2; set det t", "theta type", "detector", 0, -1},
+    {"x = fitvar.flu", "fitvar.fluence", NULL, 0, 1},
+    {"x = fitvar.fluence.", "fitvar.fluence.err", NULL, 0, 1},
+    {"x = sample.", "sample.n_layers sample.layer[", NULL, 0, 2},
+    {"x = sample.layer[1].", "sample.layer[1].thickness sample.layer[1].conc[", NULL, 0, 2},
+    {"x = fit.c", "fit.chisq fit.covar[ fit.corr[", NULL, 0, -1},
+    {"x = ", "fitvar. sample. fit. sim. det[", NULL, 0, -1},
+    {"add sample l", "layer", NULL, 0, 1},
     {NULL, NULL, NULL, 0, 0}
 };
 

@@ -26,6 +26,9 @@
 #include "reaction.h"
 #include "script_props.h"
 #include "table.h"
+#include "sample.h"
+#include "fit_params.h"
+#include "script_host.h"
 
 #define SET_ERR(...) snprintf(err, SCRIPT_ERR_LEN, __VA_ARGS__)
 
@@ -209,7 +212,295 @@ static void *prop_base(script_session *s, const script_prop *p, size_t i, char *
     return NULL;
 }
 
+/* fitvar.<name>, fitvar.<name>.err: fit variables (see "show fit variables") */
+
+static script_dim fit_variable_dim(const fit_variable *var) {
+    if(!var->unit || !*var->unit || strcmp(var->unit, "%") == 0) {
+        return script_dim_none;
+    }
+    char buf[64];
+    snprintf(buf, sizeof(buf), "1%s%s", var->unit[0] == '1' ? "" : " ", var->unit); /* "1 keV", "1/keV" */
+    script_quantity q;
+    if(script_quantity_parse(buf, &q)) {
+        return script_dim_none;
+    }
+    return q.dim;
+}
+
+static fit_variable *fit_variable_find(fit_params *p, const char *name) {
+    for(size_t i = 0; p && i < p->n; i++) {
+        if(strcmp(p->vars[i].name, name) == 0) {
+            return &p->vars[i];
+        }
+    }
+    return NULL;
+}
+
+static int fit_results_available(const fit_data *fit, char *err) {
+    if(!fit->fit_params || fit->fit_params->n_active == 0 || !fit->covar || fit->stats.error < 0) {
+        SET_ERR("no fit results (the last fit failed or there is no fit)");
+        return 0;
+    }
+    return 1;
+}
+
+static int no_index(const script_path_segment *seg, char *err) {
+    if(seg->n_index) {
+        SET_ERR("\"%s\" can not be indexed", seg->name);
+        return -1;
+    }
+    return 0;
+}
+
+static int fitvar_resolve(script_session *s, const script_path_segment *path, size_t n, fit_params **all, fit_variable **var, char *err) {
+    if(n < 2) {
+        SET_ERR("\"fitvar\" needs a fit variable, e.g. fitvar.fluence (see \"show fit variables\")");
+        return -1;
+    }
+    if(n > 3 || (n == 3 && strcmp(path[2].name, "err") != 0)) {
+        SET_ERR("fit variables have only one member, \"err\" (e.g. fitvar.%s.err)", path[1].name);
+        return -1;
+    }
+    for(size_t i = 0; i < n; i++) {
+        if(no_index(&path[i], err)) {
+            return -1;
+        }
+    }
+    *all = fit_params_all(s->fit);
+    *var = fit_variable_find(*all, path[1].name);
+    if(!*var) {
+        SET_ERR("no fit variable \"%s\" (see \"show fit variables\")", path[1].name);
+        fit_params_free(*all);
+        return -1;
+    }
+    return 0;
+}
+
+static int fitvar_err(script_session *s, const fit_variable *current, script_value *out, char *err) {
+    if(!fit_results_available(s->fit, err)) {
+        return -1;
+    }
+    const fit_variable *var = fit_variable_find(s->fit->fit_params, current->name);
+    if(!var || !var->active) {
+        SET_ERR("%s was not fitted in the last fit", current->name);
+        return -1;
+    }
+    if(*current->value != var->value_final) {
+        SET_ERR("%s has changed after the last fit", current->name);
+        return -1;
+    }
+    *out = script_value_number(var->err, fit_variable_dim(current));
+    return 0;
+}
+
+static int fitvar_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
+    fit_params *all;
+    fit_variable *var;
+    if(fitvar_resolve(s, path, n, &all, &var, err)) {
+        return -1;
+    }
+    int r = 0;
+    if(n == 3) {
+        r = fitvar_err(s, var, out, err);
+    } else {
+        *out = script_value_number(*var->value, fit_variable_dim(var));
+    }
+    fit_params_free(all);
+    return r;
+}
+
+static int fitvar_set(script_session *s, const script_path_segment *path, size_t n, const script_value *v, char *err) {
+    fit_params *all;
+    fit_variable *var;
+    if(fitvar_resolve(s, path, n, &all, &var, err)) {
+        return -1;
+    }
+    int r = -1;
+    script_quantity q;
+    script_dim dim = fit_variable_dim(var);
+    if(n == 3) {
+        SET_ERR("fitvar.%s.err is read-only", var->name);
+    } else if(s->strict) {
+        SET_ERR("fitvar.%s is read-only in strict mode (\"set strict false\" allows writing)", var->name);
+    } else if(script_value_to_quantity(v, &q, err) == 0) {
+        if(!script_dim_equal(q.dim, dim)) {
+            char d_exp[64], d_got[64];
+            script_dim_to_string(dim, d_exp, sizeof(d_exp));
+            script_dim_to_string(q.dim, d_got, sizeof(d_got));
+            SET_ERR("fitvar.%s needs %s, got %s", var->name, d_exp, d_got);
+        } else {
+            *var->value = q.value;
+            r = 0;
+            if(strcmp(var->unit, "%") == 0 && sample_model_renormalize(s->fit->sm)) { /* Concentration, renormalized like after a fit */
+                SET_ERR("concentrations can not be renormalized");
+                r = -1;
+            }
+        }
+    }
+    fit_params_free(all);
+    return r;
+}
+
+/* fit.vars, fit.covar[a][b], fit.corr[a][b] */
+
+static int fit_var_index(const fit_params *p, const script_value *v, size_t *i_v, char *err) {
+    if(v->type == SCRIPT_VALUE_STRING) {
+        for(size_t i = 0; i < p->n; i++) {
+            if(p->vars[i].active && strcmp(p->vars[i].name, v->str) == 0) {
+                *i_v = p->vars[i].i_v;
+                return 0;
+            }
+        }
+        SET_ERR("%s was not fitted in the last fit (see fit.vars)", v->str);
+        return -1;
+    }
+    double d;
+    if(script_value_to_number(v, &d, NULL) || d != floor(d) || d < 1.0 || d > (double)p->n_active) {
+        char *str = script_value_to_string(v);
+        SET_ERR("no fit variable %s (fit variables of the last fit are numbered 1 to %zu, see fit.vars)", str, p->n_active);
+        free(str);
+        return -1;
+    }
+    *i_v = (size_t)d - 1;
+    return 0;
+}
+
+static int fit_member_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
+    fit_data *fit = s->fit;
+    const char *name = path[1].name;
+    if(n != 2 || path[0].n_index) {
+        SET_ERR(n != 2 ? "fit.%s has no members" : "\"fit\" can not be indexed", name);
+        return -1;
+    }
+    if(strcmp(name, "vars") == 0) {
+        if(no_index(&path[1], err)) {
+            return -1;
+        }
+        char *str = calloc(1, 1);
+        for(size_t i_v = 0; fit->fit_params && i_v < fit->fit_params->n_active; i_v++) {
+            const fit_variable *var = fit_params_find_active(fit->fit_params, i_v);
+            asprintf_append(&str, "%s%s", i_v ? " " : "", var->name);
+        }
+        *out = script_value_string_take(str);
+        return 0;
+    }
+    int corr = (strcmp(name, "corr") == 0);
+    if(path[1].n_index != 2) {
+        SET_ERR("fit.%s needs two fit variables, e.g. fit.%s[\"fluence\"][\"thick1\"] or fit.%s[1][2] (see fit.vars)", name, name, name);
+        return -1;
+    }
+    if(!fit_results_available(fit, err)) {
+        return -1;
+    }
+    size_t i, j;
+    if(fit_var_index(fit->fit_params, &path[1].index[0], &i, err) || fit_var_index(fit->fit_params, &path[1].index[1], &j, err)) {
+        return -1;
+    }
+    double c = gsl_matrix_get(fit->covar, i, j) / sqrt(gsl_matrix_get(fit->covar, i, i) * gsl_matrix_get(fit->covar, j, j));
+    if(corr) {
+        *out = script_value_dimensionless(c);
+        return 0;
+    }
+    const fit_variable *a = fit_params_find_active(fit->fit_params, i);
+    const fit_variable *b = fit_params_find_active(fit->fit_params, j);
+    *out = script_value_number(c * a->err * b->err, script_dim_mul(fit_variable_dim(a), fit_variable_dim(b))); /* Consistent with errors: sqrt(covar[a][a]) == err */
+    return 0;
+}
+
+static int is_fit_member(const script_path_segment *path, size_t n) {
+    return n >= 2 && strcmp(path[0].name, "fit") == 0 &&
+           (strcmp(path[1].name, "vars") == 0 || strcmp(path[1].name, "covar") == 0 || strcmp(path[1].name, "corr") == 0);
+}
+
+/* sample.n_layers, sample.layer[i].thickness, sample.layer[i].conc["Si"] */
+
+static const sample_model *layered_sample(script_session *s, char *err) {
+    const sample_model *sm = s->fit->sm;
+    if(sm && sm->type != SAMPLE_MODEL_LAYERED) {
+        SET_ERR("sample is not a layered sample (sample.layer works only with layers)");
+        return NULL;
+    }
+    return sm;
+}
+
+static int sample_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
+    char e[SCRIPT_ERR_LEN] = "";
+    const sample_model *sm = layered_sample(s, e);
+    if(e[0]) {
+        SET_ERR("%s", e);
+        return -1;
+    }
+    size_t n_layers = sm ? sm->n_ranges : 0;
+    if(no_index(&path[0], err)) {
+        return -1;
+    }
+    if(n == 2 && strcmp(path[1].name, "n_layers") == 0) {
+        if(no_index(&path[1], err)) {
+            return -1;
+        }
+        *out = script_value_dimensionless((double)n_layers);
+        return 0;
+    }
+    if(n < 2 || strcmp(path[1].name, "layer") != 0) {
+        SET_ERR("\"sample\" members are n_layers and layer[i] (e.g. sample.layer[1].thickness)");
+        return -1;
+    }
+    if(n != 3 || path[1].n_index != 1) {
+        SET_ERR("sample.layer needs a layer number and a member, e.g. sample.layer[1].thickness or sample.layer[1].conc[\"Si\"]");
+        return -1;
+    }
+    double d;
+    if(script_value_to_number(&path[1].index[0], &d, NULL) || d != floor(d) || d < 1.0 || d > (double)n_layers) {
+        char *str = script_value_to_string(&path[1].index[0]);
+        if(n_layers) {
+            SET_ERR("no layer %s (layers are numbered 1 to %zu)", str, n_layers);
+        } else {
+            SET_ERR("no layer %s (there is no sample)", str);
+        }
+        free(str);
+        return -1;
+    }
+    size_t i_range = (size_t)d - 1;
+    const char *member = path[2].name;
+    if(strcmp(member, "thickness") == 0) {
+        if(no_index(&path[2], err)) {
+            return -1;
+        }
+        *out = script_value_number(sm->ranges[i_range].x, script_dim_areal_density);
+        return 0;
+    }
+    if(strcmp(member, "conc") == 0) {
+        if(path[2].n_index != 1 || path[2].index[0].type != SCRIPT_VALUE_STRING) {
+            SET_ERR("conc needs an element, e.g. sample.layer[%zu].conc[\"Si\"]", i_range + 1);
+            return -1;
+        }
+        const char *elem = path[2].index[0].str;
+        double conc = 0.0;
+        int found = 0;
+        for(size_t i_mat = 0; i_mat < sm->n_materials; i_mat++) {
+            const jibal_material *mat = sm->materials[i_mat];
+            for(size_t i_elem = 0; i_elem < mat->n_elements; i_elem++) {
+                if(strcmp(mat->elements[i_elem].name, elem) == 0) {
+                    conc += *sample_model_conc_bin(sm, i_range, i_mat) * mat->concs[i_elem];
+                    found = 1;
+                }
+            }
+        }
+        if(!found) {
+            SET_ERR("there is no %s in the sample", elem);
+            return -1;
+        }
+        *out = script_value_dimensionless(conc);
+        return 0;
+    }
+    SET_ERR("sample.layer[%zu] has no member \"%s\" (members are thickness and conc[\"element\"])", i_range + 1, member);
+    return -1;
+}
+
 int script_ns_is_root(const char *name) {
+    if(strcmp(name, "fitvar") == 0 || strcmp(name, "sample") == 0) {
+        return 1;
+    }
     for(const script_prop *p = script_props; p->name; p++) {
         if(p->ns && strcmp(p->ns, name) == 0) {
             return 1;
@@ -255,15 +546,19 @@ static const script_prop *ns_resolve(script_session *s, const script_path_segmen
         return NULL;
     }
     int indexed = strcmp(path[0].name, "det") == 0;
-    if(indexed && !path[0].has_index) {
+    if(path[0].n_index > 1 || path[1].n_index > 1) {
+        SET_ERR("too many indices");
+        return NULL;
+    }
+    if(indexed && !path[0].n_index) {
         SET_ERR("detector number is needed, e.g. det[1].%s", path[1].name);
         return NULL;
     }
-    if(!indexed && path[0].has_index) {
+    if(!indexed && path[0].n_index) {
         SET_ERR("\"%s\" can not be indexed", path[0].name);
         return NULL;
     }
-    if(path[1].has_index) {
+    if(path[1].n_index) {
         SET_ERR("\"%s.%s\" can not be indexed", path[0].name, path[1].name);
         return NULL;
     }
@@ -273,7 +568,7 @@ static const script_prop *ns_resolve(script_session *s, const script_path_segmen
         return NULL;
     }
     *i = 0;
-    if(indexed && det_index(s, &path[0].index, i, err)) {
+    if(indexed && det_index(s, &path[0].index[0], i, err)) {
         return NULL;
     }
     return p;
@@ -325,6 +620,15 @@ int script_prop_get(script_session *s, const script_prop *p, size_t i, script_va
 }
 
 int script_ns_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
+    if(strcmp(path[0].name, "fitvar") == 0) {
+        return fitvar_get(s, path, n, out, err);
+    }
+    if(strcmp(path[0].name, "sample") == 0) {
+        return sample_get(s, path, n, out, err);
+    }
+    if(is_fit_member(path, n)) {
+        return fit_member_get(s, path, n, out, err);
+    }
     size_t i;
     const script_prop *p = ns_resolve(s, path, n, &i, err);
     if(!p) {
@@ -345,6 +649,18 @@ static int to_int(const script_value *v, double min, double max, double *out, ch
 }
 
 int script_ns_set(script_session *s, const script_path_segment *path, size_t n, const script_value *v, char *err) {
+    if(strcmp(path[0].name, "fitvar") == 0) {
+        return fitvar_set(s, path, n, v, err);
+    }
+    if(strcmp(path[0].name, "sample") == 0 || is_fit_member(path, n)) {
+        script_value tmp;
+        if(script_ns_get(s, path, n, &tmp, err)) {
+            return -1;
+        }
+        script_value_free(&tmp);
+        SET_ERR("%s.%s is read-only", path[0].name, path[1].name);
+        return -1;
+    }
     size_t i;
     const script_prop *p = ns_resolve(s, path, n, &i, err);
     if(!p) {
@@ -450,6 +766,27 @@ int script_prop_set(script_session *s, const script_prop *p, size_t i, const scr
     return -1;
 }
 
+static int ns_get_string(script_session *s, const char *path_str, script_value *out, char *err) { /* E.g. "sample.layer[1].thickness", indices are numbers or strings */
+    script_interp *in = script_host_interp_new(s);
+    int r = script_interp_eval_word(in, path_str, out, err);
+    script_interp_free(in);
+    return r;
+}
+
+static void member_row(script_session *s, jabs_table *t, const char *path, const char *help, int readonly) {
+    script_value v;
+    char err[SCRIPT_ERR_LEN];
+    char *str = NULL;
+    if(ns_get_string(s, path, &v, err) == 0) {
+        str = script_value_to_string(&v);
+        script_value_free(&v);
+    }
+    jabs_table_cell(t, "%s", path);
+    jabs_table_cell(t, "%s", str ? str : "(not available)");
+    jabs_table_cell(t, "%s%s", help, readonly ? " (read-only)" : "");
+    free(str);
+}
+
 void script_ns_print_members(script_session *s) {
     jabs_table *t = jabs_table_new(0);
     jabs_table_column(t, "name", NULL, JABS_ALIGN_LEFT);
@@ -478,6 +815,42 @@ void script_ns_print_members(script_session *s) {
             free(str);
         }
     }
+    member_row(s, t, "fit.vars", "Variables of the last fit, see also fit.covar[a][b] and fit.corr[a][b] (e.g. a = \"thick1\" or 1)", 1);
+    member_row(s, t, "sample.n_layers", "Number of layers", 1);
+    const sample_model *sm = layered_sample(s, NULL);
+    for(size_t i = 0; sm && i < sm->n_ranges; i++) {
+        char path[64];
+        snprintf(path, sizeof(path), "sample.layer[%zu].thickness", i + 1);
+        member_row(s, t, path, "Layer thickness", 1);
+        for(size_t i_mat = 0; i_mat < sm->n_materials; i_mat++) {
+            const jibal_material *mat = sm->materials[i_mat];
+            for(size_t i_elem = 0; i_elem < mat->n_elements; i_elem++) {
+                if(*sample_model_conc_bin(sm, i, i_mat) * mat->concs[i_elem] <= 0.0) {
+                    continue;
+                }
+                snprintf(path, sizeof(path), "sample.layer[%zu].conc[\"%s\"]", i + 1, mat->elements[i_elem].name);
+                member_row(s, t, path, "Atomic concentration", 1);
+            }
+        }
+    }
+    fit_params *all = fit_params_all(s->fit);
+    for(size_t i = 0; all && i < all->n; i++) {
+        char path[128], err_path[160], help[256];
+        snprintf(path, sizeof(path), "fitvar.%s", all->vars[i].name);
+        snprintf(err_path, sizeof(err_path), "%s.err", path);
+        script_value v;
+        char err[SCRIPT_ERR_LEN];
+        if(ns_get_string(s, err_path, &v, err) == 0) {
+            char *str = script_value_to_string(&v);
+            snprintf(help, sizeof(help), "Fit variable, error %s (%s.err)", str, path);
+            free(str);
+            script_value_free(&v);
+        } else {
+            snprintf(help, sizeof(help), "Fit variable");
+        }
+        member_row(s, t, path, help, 0);
+    }
+    fit_params_free(all);
     jabs_table_print(t, MSG_INFO, NULL);
     jabs_table_free(t);
 }

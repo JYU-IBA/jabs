@@ -90,6 +90,7 @@ sample_model *sample_model_to_point_by_point(const sample_model *sm);
 size_t sample_model_element_count(const sample_model *sm);
 void sample_model_free(sample_model *sm);
 sample_model *sample_model_clone(const sample_model *sm_orig);
+sample_model *sample_model_append(const sample_model *a, const sample_model *b); /* Layers of b after layers of a (layered models only) */
 sample *sample_from_sample_model(const sample_model *sm);
 int sample_model_print(const char *filename, const sample_model *sm, int text_format, jabs_msg_level msg_level); /* text_format: jabs_table_format for files other than .csv and .tsv */
 size_t sample_model_number_of_rough_ranges(const sample_model *sm); /* May change to real sample, since minor roughness can be neglected. */

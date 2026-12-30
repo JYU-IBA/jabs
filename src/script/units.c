@@ -135,6 +135,9 @@ static const dim_info dims[] = {
     {{{ 4,  1, -2,  0,  0,  0,  0}}, "stopping cross section", "eV/tfu", UNIT_E / 1e19},
     {{{ 1,  1, -2,  0,  0,  0,  0}}, "force",               NULL,     1.0},
     {{{ 2,  0,  0,  0,  0,  0, -2}}, "differential cross section", "mb/sr", 1e-31},
+    {{{-2, -1,  2,  0,  0,  0,  0}}, "inverse energy",      "keV^-1", 1.0 / (1e3 * UNIT_E)},
+    {{{ 4,  2, -4,  0,  0,  0,  0}}, "energy squared",      "keV^2",  (1e3 * UNIT_E) * (1e3 * UNIT_E)}, /* Covariances */
+    {{{-4,  0,  0,  0,  0,  0,  0}}, "areal density squared", "tfu^2", 1e38},
     {SCRIPT_DIM_INIT_NONE, NULL, NULL, 0.0}
 };
 

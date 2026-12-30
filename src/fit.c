@@ -648,7 +648,8 @@ fit_params *fit_params_all(fit_data *fit) {
                          (Z == JIBAL_ANY_Z) ? "" : jibal_element_name(fit->jibal->elements, Z),
                          calib_param_name);
                 free(calib_param_name);
-                fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, calibration_get_param_ref(c, i), param_name, "keV", C_KEV, i_det);
+                int reso = (i == CALIBRATION_PARAM_RESOLUTION); /* Unit depends on the detector type, e.g. time for ToF */
+                fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, calibration_get_param_ref(c, i), param_name, reso ? detector_param_unit(det) : "keV", reso ? detector_param_unit_factor(det) : C_KEV, i_det);
             }
         }
         free(det_name);

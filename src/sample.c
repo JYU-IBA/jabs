@@ -785,6 +785,33 @@ sample_model *sample_model_clone(const sample_model *sm_orig) {
     return sm;
 }
 
+sample_model *sample_model_append(const sample_model *a, const sample_model *b) {
+    if(!a || !b || a->type != SAMPLE_MODEL_LAYERED || b->type != SAMPLE_MODEL_LAYERED) {
+        return NULL;
+    }
+    sample_model *sm = sample_model_alloc(a->n_materials + b->n_materials, a->n_ranges + b->n_ranges);
+    sm->type = SAMPLE_MODEL_LAYERED;
+    for(size_t i = 0; i < a->n_materials; i++) {
+        sm->materials[i] = jibal_material_copy(a->materials[i]);
+    }
+    for(size_t i = 0; i < b->n_materials; i++) {
+        sm->materials[a->n_materials + i] = jibal_material_copy(b->materials[i]);
+    }
+    for(size_t i = 0; i < a->n_ranges; i++) {
+        sample_range_copy(&sm->ranges[i], &a->ranges[i]);
+        for(size_t j = 0; j < a->n_materials; j++) {
+            *sample_model_conc_bin(sm, i, j) = *sample_model_conc_bin(a, i, j);
+        }
+    }
+    for(size_t i = 0; i < b->n_ranges; i++) {
+        sample_range_copy(&sm->ranges[a->n_ranges + i], &b->ranges[i]);
+        for(size_t j = 0; j < b->n_materials; j++) {
+            *sample_model_conc_bin(sm, a->n_ranges + i, a->n_materials + j) = *sample_model_conc_bin(b, i, j);
+        }
+    }
+    return sm;
+}
+
 enum {
     SAMPLE_ARG_NOSIMPLIFY = 100,
     SAMPLE_ARG_MATERIAL,

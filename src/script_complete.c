@@ -74,6 +74,8 @@ static void add_variables(cctx *cc) {
 }
 
 static void add_ns_roots(cctx *cc) { /* Incomplete: "sim." or "det[" */
+    add(cc, "fitvar.");
+    add(cc, "sample.");
     for(const script_prop *p = script_props; p->name; p++) {
         if(p->ns) {
             char w[64];
@@ -94,21 +96,59 @@ static void add_values(cctx *cc, int values) {
     }
 }
 
+static void add_member(cctx *cc, const char *base, size_t base_len, const char *name) {
+    char *w = malloc(base_len + strlen(name) + 2);
+    memcpy(w, base, base_len);
+    w[base_len] = '.';
+    strcpy(w + base_len + 1, name);
+    add(cc, w);
+    free(w);
+}
+
+static int is_root(const char *base, size_t root_len, const char *root) {
+    return strlen(root) == root_len && strncmp(base, root, root_len) == 0;
+}
+
 static void add_ns_members(cctx *cc, const char *base, size_t base_len) { /* base: e.g. "det[1]" */
     size_t root_len = 0;
     while(root_len < base_len && (isalnum((unsigned char)base[root_len]) || base[root_len] == '_')) {
         root_len++;
     }
-    for(const script_prop *p = script_props; p->name; p++) {
-        if(!p->ns || strlen(p->ns) != root_len || strncmp(p->ns, base, root_len) != 0) {
-            continue;
+    int nested = memchr(base + root_len, '.', base_len - root_len) != NULL; /* E.g. "sample.layer[1]" */
+    if(is_root(base, root_len, "fitvar")) {
+        if(nested) {
+            add_member(cc, base, base_len, "err");
+            return;
         }
-        char *w = malloc(base_len + strlen(p->name) + 2);
-        memcpy(w, base, base_len);
-        w[base_len] = '.';
-        strcpy(w + base_len + 1, p->name);
-        add(cc, w);
-        free(w);
+        fit_params *p = cc->s && cc->s->fit && cc->s->fit->sim ? fit_params_all(cc->s->fit) : NULL;
+        for(size_t i = 0; p && i < p->n; i++) {
+            add_member(cc, base, base_len, p->vars[i].name);
+        }
+        fit_params_free(p);
+        return;
+    }
+    if(is_root(base, root_len, "sample")) {
+        if(nested) {
+            add_member(cc, base, base_len, "thickness");
+            add_member(cc, base, base_len, "conc[");
+        } else {
+            add_member(cc, base, base_len, "n_layers");
+            add_member(cc, base, base_len, "layer[");
+        }
+        return;
+    }
+    if(nested) {
+        return;
+    }
+    if(is_root(base, root_len, "fit")) {
+        add_member(cc, base, base_len, "vars");
+        add_member(cc, base, base_len, "covar[");
+        add_member(cc, base, base_len, "corr[");
+    }
+    for(const script_prop *p = script_props; p->name; p++) {
+        if(p->ns && is_root(base, root_len, p->ns)) {
+            add_member(cc, base, base_len, p->name);
+        }
     }
 }
 

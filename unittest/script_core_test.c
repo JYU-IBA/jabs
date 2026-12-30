@@ -256,9 +256,9 @@ static int th_get(void *ctx, script_interp *in, const script_path_segment *path,
         *out = script_value_number(h->sim_energy, script_dim_energy);
         return 0;
     }
-    if(n == 2 && strcmp(path[0].name, "det") == 0 && path[0].has_index && strcmp(path[1].name, "theta") == 0) {
+    if(n == 2 && strcmp(path[0].name, "det") == 0 && path[0].n_index == 1 && strcmp(path[1].name, "theta") == 0) {
         double i;
-        if(script_value_to_number(&path[0].index, &i, err)) {
+        if(script_value_to_number(&path[0].index[0], &i, err)) {
             return -1;
         }
         if(i != 1.0) {

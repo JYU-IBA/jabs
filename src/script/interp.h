@@ -36,10 +36,12 @@ typedef enum {
 
 typedef struct script_interp script_interp;
 
+#define SCRIPT_PATH_INDEX_MAX 2
+
 typedef struct script_path_segment {
     const char *name;
-    int has_index;
-    script_value index;
+    int n_index; /* E.g. 2 in fit.covar["thick1"]["fluence"] */
+    script_value index[SCRIPT_PATH_INDEX_MAX];
 } script_path_segment;
 
 typedef struct script_host {

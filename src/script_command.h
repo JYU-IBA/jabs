@@ -97,6 +97,7 @@ script_command_status script_test_reference(script_session *s, struct script_arg
 script_command_status script_test_roi(script_session *s, struct script_args *a);
 script_command_status script_split_sample_elements(script_session *s, struct script_args *a);
 script_command_status script_add_reaction(script_session *s, struct script_args *a);
+script_command_status script_add_sample_layer(script_session *s, struct script_args *a);
 script_command_status script_add_reactions(script_session *s, struct script_args *a);
 script_command_status script_add_detector_default(script_session *s, struct script_args *a);
 script_command_status script_add_fit_range(script_session *s, struct script_args *a);
