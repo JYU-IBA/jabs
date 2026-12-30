@@ -20,6 +20,7 @@
 #include "jabs_debug.h"
 #include "generic.h"
 #include "defaults.h"
+#include "table.h"
 #include "roughness.h"
 
 double thickness_gamma_pdf(double x, double thickness, double sigma) {
@@ -79,55 +80,71 @@ thick_prob_dist *thickness_probability_table_new(size_t n) {
     return tpd;
 }
 
-thick_prob_dist *thickness_probability_table_from_file(const char *filename) { /* TODO: untested, contains bugs with extremely high probability! */
+thick_prob_dist *thickness_probability_table_from_file(const char *filename) { /* Columns thickness (tfu) and weight. CSV: first line is a header. */
     size_t n = ROUGHNESS_SUBSPECTRA_MAXIMUM, n_true = 0;
     char *line = NULL;
     size_t line_size = 0;
     size_t lineno = 0;
     int fail = FALSE;
-    FILE *in;
     if(!filename)
         return NULL;
-    in = fopen(filename, "r");
-    if(!in)
+    FILE *in = fopen(filename, "r");
+    if(!in) {
+        jabs_message(MSG_ERROR, "Could not open file \"%s\".\n", filename);
         return NULL;
+    }
+    jabs_table_format format = jabs_table_format_from_filename(filename, JABS_TABLE_FORMAT_TEXT);
+    int header = (format == JABS_TABLE_FORMAT_CSV);
     thick_prob_dist *tpd = thickness_probability_table_new(n);
-    while(getline(&line, &line_size, in) > 0) {
+    while(!fail && getline(&line, &line_size, in) > 0) {
         lineno++;
-        jabs_strip_newline(line);
         if(jabs_line_is_comment(line)) {
             continue;
         }
-        if(n_true == n) {
-            fail = TRUE;
-            DEBUGMSG("TPD file too long, max = %zu.", n);
-            break;
-        }
-        char *s = line, *end;
-        double thick = strtod(s, &end);
-        if(s == end) {
+        char **cells;
+        int n_cells = jabs_table_split(line, format, &cells);
+        if(n_cells < 0) {
+            jabs_message(MSG_ERROR, "%s:%zu: unterminated quote.\n", filename, lineno);
             fail = TRUE;
             break;
         }
-        s = end;
-        double prob = strtod(s, &end);
-        if(*end != '\0') {
+        if(n_cells == 0 || header) {
+            header = FALSE;
+            jabs_table_cells_free(cells, n_cells);
+            continue;
+        }
+        double values[2];
+        if(n_cells != 2) {
+            jabs_message(MSG_ERROR, "%s:%zu: expected two columns (thickness in tfu and weight), got %i.\n", filename, lineno, n_cells);
             fail = TRUE;
+        } else if(n_true == n) {
+            jabs_message(MSG_ERROR, "%s:%zu: too many thicknesses (maximum %zu).\n", filename, lineno, n);
+            fail = TRUE;
+        }
+        for(int i = 0; i < 2 && !fail; i++) {
+            char *end;
+            values[i] = strtod(cells[i], &end);
+            if(end == cells[i] || *end != '\0') {
+                jabs_message(MSG_ERROR, "%s:%zu: \"%s\" is not a number.\n", filename, lineno, cells[i]);
+                fail = TRUE;
+            }
+        }
+        jabs_table_cells_free(cells, n_cells);
+        if(fail) {
             break;
         }
         thick_prob *p = &(tpd->p[n_true]);
-        p->prob = prob;
-        p->x = thick * C_TFU;
-        DEBUGVERBOSEMSG("Line %zu: parsed \"%s\" into %g tfu and %g", lineno, line, p->x/C_TFU, p->prob);
+        p->x = values[0] * C_TFU;
+        p->prob = values[1];
         n_true++;
     }
     free(line);
     fclose(in);
-    if(n_true == 0) {
+    if(!fail && n_true == 0) {
+        jabs_message(MSG_ERROR, "%s: no thicknesses.\n", filename);
         fail = TRUE;
     }
     if(fail) {
-        DEBUGMSG("Failure in reading line %zu of file \"%s\".", lineno, filename);
         thickness_probability_table_free(tpd);
         return NULL;
     }

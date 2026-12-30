@@ -38,6 +38,7 @@
 #include "gsl_inline.h"
 #include "histogram.h"
 #include "fit.h"
+#include "table.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -310,11 +311,36 @@ void fit_iter_stats_update(fit_data *fit_data, const gsl_multifit_nlinear_worksp
     fit_data->stats.cputime_cumul += fit_data->stats.cputime_iter;
 }
 
-void fit_iter_stats_print(const fit_stats *stats) {
-    jabs_message(MSG_INFO, "%4zu | %10.2e | %14.7e | %12.7lf | %7zu | %7zu | %10.3lf | %13.1lf |\n",
-                 stats->iter, 1.0 / stats->rcond, stats->norm,
-                 stats->chisq_dof, stats->n_evals, stats->n_spectra,
-                 stats->cputime_cumul, 1000.0 * stats->cputime_iter / stats->n_spectra_iter);
+static jabs_table *fit_iter_stats_table(void) {
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "iter", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column_width(t, 4);
+    jabs_table_column(t, "cond(J)", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column_width(t, 9);
+    jabs_table_column(t, "|f(x)|", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column_width(t, 13);
+    jabs_table_column(t, "chisq/dof", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column_width(t, 12);
+    jabs_table_column(t, "evals", "cumul.", JABS_ALIGN_RIGHT);
+    jabs_table_column_width(t, 7);
+    jabs_table_column(t, "spectra", "cumul.", JABS_ALIGN_RIGHT);
+    jabs_table_column_width(t, 7);
+    jabs_table_column(t, "time cumul", "s", JABS_ALIGN_RIGHT);
+    jabs_table_column_width(t, 10);
+    jabs_table_column(t, "time/spectrum", "ms", JABS_ALIGN_RIGHT);
+    return t;
+}
+
+void fit_iter_stats_print(const fit_stats *stats, jabs_table *t) {
+    jabs_table_cell(t, "%zu", stats->iter);
+    jabs_table_cell(t, "%.2e", 1.0 / stats->rcond);
+    jabs_table_cell(t, "%.7e", stats->norm);
+    jabs_table_cell(t, "%.7lf", stats->chisq_dof);
+    jabs_table_cell(t, "%zu", stats->n_evals);
+    jabs_table_cell(t, "%zu", stats->n_spectra);
+    jabs_table_cell(t, "%.3lf", stats->cputime_cumul);
+    jabs_table_cell(t, "%.1lf", 1000.0 * stats->cputime_iter / stats->n_spectra_iter);
+    jabs_table_print_rows(t, MSG_INFO, NULL);
 }
 
 void fit_stats_print(const fit_stats *stats, jabs_msg_level msg_level) {
@@ -893,16 +919,26 @@ void fit_data_print(const fit_data *fit, jabs_msg_level msg_level) {
         jabs_message(MSG_ERROR, "No fit ranges.\n");
         return;
     }
-    jabs_message(msg_level, "Fit ROI # | detector name |  low ch | high ch | exp counts | sim counts\n");
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "range", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "detector", NULL, JABS_ALIGN_LEFT);
+    jabs_table_column(t, "low ch", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "high ch", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "exp counts", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "sim counts", NULL, JABS_ALIGN_RIGHT);
     for(size_t i = 0; i < fit->n_fit_ranges; i++) {
         roi *range = &fit->fit_ranges[i];
         double exp = jabs_histogram_roi(fit_data_exp(fit, range->i_det), range->low, range->high);
         double sim = jabs_histogram_roi(fit_data_histo_sum(fit, range->i_det), range->low, range->high);
-        jabs_message(msg_level, " %8zu | %13s | %7zu | %7zu | %10g | %10g\n",
-                     i + 1, detector_name(sim_det(fit->sim, range->i_det)), range->low, range->high,
-                     exp, sim);
-
+        jabs_table_cell(t, "%zu", i + 1);
+        jabs_table_cell(t, "%s", detector_name(sim_det(fit->sim, range->i_det)));
+        jabs_table_cell(t, "%zu", range->low);
+        jabs_table_cell(t, "%zu", range->high);
+        jabs_table_cell(t, "%g", exp);
+        jabs_table_cell(t, "%g", sim);
     }
+    jabs_table_print(t, msg_level, NULL);
+    jabs_table_free(t);
 
     jabs_message(msg_level, "\nFit %zu ranges with %zu channels total.\n", fit->n_fit_ranges, fit_data_ranges_calculate_number_of_channels(fit));
 }
@@ -944,11 +980,9 @@ int multifit_nlinear_print_jacobian(const gsl_multifit_nlinear_workspace *w, con
     return EXIT_SUCCESS;
 }
 
-int jabs_gsl_multifit_nlinear_driver(const size_t maxiter, const double xtol, const double chisq_tol, fit_data *fit, gsl_multifit_nlinear_workspace *w) {
+static int fit_driver_iterate(const size_t maxiter, const double xtol, const double chisq_tol, fit_data *fit, gsl_multifit_nlinear_workspace *w, jabs_table *t) {
     int status = 0;
     double chisq_dof_old;
-    jabs_message(MSG_INFO, "iter |   cond(J)  |     |f(x)|     |   chisq/dof  |   evals | spectra | time cumul | time/spectrum |\n");
-    jabs_message(MSG_INFO, "     |            |                |              |  cumul. |  cumul. |          s |            ms |\n");
     for(size_t iter = 0; iter <= maxiter; iter++) {
         fit->stats.iter_call = 0;
         fit->stats.iter = iter;
@@ -967,7 +1001,7 @@ int jabs_gsl_multifit_nlinear_driver(const size_t maxiter, const double xtol, co
             return FIT_ERROR_NO_PROGRESS;
         }
         fit_iter_stats_update(fit, w);
-        fit_iter_stats_print(&fit->stats);
+        fit_iter_stats_print(&fit->stats, t);
 #ifdef DEBUG
         if(fit->stats.phase > FIT_PHASE_FAST) {
             char *jacobian_filename;
@@ -1004,6 +1038,14 @@ int jabs_gsl_multifit_nlinear_driver(const size_t maxiter, const double xtol, co
     return FIT_ERROR_MAXITER;
 }
 
+int jabs_gsl_multifit_nlinear_driver(const size_t maxiter, const double xtol, const double chisq_tol, fit_data *fit, gsl_multifit_nlinear_workspace *w) {
+    jabs_table *t = fit_iter_stats_table();
+    jabs_table_print_header(t, MSG_INFO, NULL);
+    int status = fit_driver_iterate(maxiter, xtol, chisq_tol, fit, w, t);
+    jabs_table_free(t);
+    return status;
+}
+
 void fit_report_results(const fit_data *fit, const gsl_multifit_nlinear_workspace *w, const gsl_multifit_nlinear_fdf *fdf) {
     jabs_message(MSG_INFO, "summary from method '%s/%s'\n", gsl_multifit_nlinear_name(w), gsl_multifit_nlinear_trs_name(w));
     jabs_message(MSG_INFO, "number of iterations: %zu\n", gsl_multifit_nlinear_niter(w));
@@ -1023,18 +1065,29 @@ void fit_correlation_print(const gsl_matrix *covar, jabs_msg_level msg_level) {
     if(!covar) {
         return;
     }
-    jabs_message(msg_level, "\nCorrelation coefficients (sigma_ij/sqrt(sigma_ii*sigma_jj)) matrix:\n       | ");
+    jabs_message(msg_level, "\nCorrelation coefficients (sigma_ij/sqrt(sigma_ii*sigma_jj)) matrix:\n");
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "", NULL, JABS_ALIGN_RIGHT);
     for(size_t i = 0; i < covar->size1; i++) {
-        jabs_message(msg_level, " %4zu  ", i + 1);
-    }
-    jabs_message(msg_level, "\n");
-    for(size_t i = 0; i < covar->size1; i++) {
-        jabs_message(msg_level, "%6zu | ", i + 1);
-        for(size_t j = 0; j <= i && j < covar->size2; j++) {
-            jabs_message(msg_level, " %6.3f", gsl_matrix_get(covar, i, j) / sqrt(gsl_matrix_get(covar, i, i) * gsl_matrix_get(covar, j, j)));
+        char *h = NULL;
+        if(asprintf(&h, "%zu", i + 1) < 0) {
+            h = NULL;
         }
-        jabs_message(msg_level, "\n");
+        jabs_table_column(t, h, NULL, JABS_ALIGN_RIGHT);
+        free(h);
     }
+    for(size_t i = 0; i < covar->size1; i++) {
+        jabs_table_cell(t, "%zu", i + 1);
+        for(size_t j = 0; j < covar->size2; j++) {
+            if(j <= i) {
+                jabs_table_cell(t, "%.3f", gsl_matrix_get(covar, i, j) / sqrt(gsl_matrix_get(covar, i, i) * gsl_matrix_get(covar, j, j)));
+            } else {
+                jabs_table_cell(t, "%s", "");
+            }
+        }
+    }
+    jabs_table_print(t, msg_level, NULL);
+    jabs_table_free(t);
 }
 
 int fit_uncertainty_spectra(const fit_data *fit, const gsl_matrix *J, const gsl_matrix *covar, const gsl_vector *f, const gsl_vector *w, const char *filename) {

@@ -20,6 +20,7 @@
 #include "sample.h"
 #include "message.h"
 #include "win_compat.h"
+#include "table.h"
 #include <jibal_generic.h>
 #include "generic.h"
 
@@ -136,7 +137,7 @@ int sample_model_sanity_check(const sample_model *sm) {
             jabs_message(MSG_ERROR, "Sample model fails sanity check (negative ad-hoc correction parameter (bragg (%g), stragg (%g) or yield (%g)) at layer/range %zu).\n",
                          r->bragg, r->stragg, r->yield, i + 1);
 #ifdef DEBUG
-            sample_model_print("debug_sample.txt", sm, MSG_INFO);
+            sample_model_print("debug_sample.txt", sm, JABS_TABLE_FORMAT_TEXT, MSG_INFO);
 #endif
             return EXIT_FAILURE;
         }
@@ -301,7 +302,7 @@ sample *sample_from_sample_model(const sample_model *sm) { /* TODO: renormalize 
     }
 #ifdef DEBUG
     fprintf(stderr, "Point-by-point sample model for simulation:\n");
-    sample_model_print(NULL, sm, MSG_INFO);
+    sample_model_print(NULL, sm, JABS_TABLE_FORMAT_TEXT, MSG_INFO);
 #endif
     size_t n_isotopes = 0;
     for(size_t i_mat = 0; i_mat < sm->n_materials; i_mat++) {
@@ -378,79 +379,77 @@ sample *sample_from_sample_model(const sample_model *sm) { /* TODO: renormalize 
     return s;
 }
 
-int sample_model_print(const char *filename, const sample_model *sm, jabs_msg_level msg_level) {
+int sample_model_print(const char *filename, const sample_model *sm, int text_format, jabs_msg_level msg_level) {
     if(!sm) {
         return EXIT_FAILURE;
     }
     if(sm->type == SAMPLE_MODEL_NONE) {
         return 0;
     }
-    FILE *f = fopen_file_or_stream(filename, "w");
-    if(!f) {
-        return EXIT_FAILURE;
+    FILE *f = NULL;
+    if(filename) {
+        f = fopen_file_or_stream(filename, "w");
+        if(!f) {
+            return EXIT_FAILURE;
+        }
     }
     size_t n_rl = sample_model_number_of_rough_ranges(sm);
     size_t n_braggstragg = sample_model_number_of_ranges_with_bragg_or_stragg_corrections(sm);
     size_t n_yield = sample_model_number_of_ranges_with_yield_corrections(sm);
     size_t n_nonzero_density = sample_model_number_of_range_with_non_zero_density(sm);
-    switch(sm->type) {
-        case SAMPLE_MODEL_NONE:
-            return 0;
-        case SAMPLE_MODEL_POINT_BY_POINT:
-            jabs_message_printf(msg_level, f, "       depth");
-            break;
-        case SAMPLE_MODEL_LAYERED:
-            jabs_message_printf(msg_level, f, "       thick");
-            break;
-        case SAMPLE_MODEL_POINT_BY_POINT_CUMULATIVE:
-            jabs_message_printf(msg_level, f, "       width");
-            break;
-    }
+    jabs_table *t = jabs_table_new(JABS_TABLE_QUOTE); /* Readable by sample_model_from_file() */
+    jabs_table_set_format(t, filename ? jabs_table_format_from_filename(filename, text_format) : JABS_TABLE_FORMAT_TEXT);
+    const char *x_name = sm->type == SAMPLE_MODEL_POINT_BY_POINT ? "depth" : (sm->type == SAMPLE_MODEL_LAYERED ? "thick" : "width");
+    jabs_table_column(t, x_name, NULL, JABS_ALIGN_RIGHT);
     if(n_rl) {
-        jabs_message_printf(msg_level, f, "          rough");
-        jabs_message_printf(msg_level, f, " n_rough");
+        jabs_table_column(t, "rough", NULL, JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "n_rough", NULL, JABS_ALIGN_RIGHT);
     }
     if(n_nonzero_density) {
-        jabs_message_printf(msg_level, f, "  density");
+        jabs_table_column(t, "density", NULL, JABS_ALIGN_RIGHT);
     }
     if(n_yield) {
-        jabs_message_printf(msg_level, f, "  yield");
-        jabs_message_printf(msg_level, f, "  yield_slope");
+        jabs_table_column(t, "yield", NULL, JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "yield_slope", NULL, JABS_ALIGN_RIGHT);
     }
     if(n_braggstragg) {
-        jabs_message_printf(msg_level, f, "  bragg");
-        jabs_message_printf(msg_level, f, "  stragg");
+        jabs_table_column(t, "bragg", NULL, JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "stragg", NULL, JABS_ALIGN_RIGHT);
     }
-    for (size_t i = 0; i < sm->n_materials; i++) {
-        jabs_message_printf(msg_level, f, " %8s", sm->materials[i]->name);
+    for(size_t i = 0; i < sm->n_materials; i++) {
+        jabs_table_column(t, sm->materials[i]->name, NULL, JABS_ALIGN_RIGHT);
     }
-    jabs_message_printf(msg_level, f, "\n");
-    for (size_t i = 0; i < sm->n_ranges; i++) {
+    for(size_t i = 0; i < sm->n_ranges; i++) {
         const sample_range *r = &(sm->ranges[i]);
-        jabs_message_printf(msg_level, f, "%12.3lf", r->x / C_TFU);
+        jabs_table_cell(t, "%.3lf", r->x / C_TFU);
         if(n_rl) {
             if(r->rough.model == ROUGHNESS_FILE) {
-                jabs_message_printf(msg_level, f, " %14s", r->rough.file->filename);
+                jabs_table_cell(t, "%s", r->rough.file->filename);
             } else {
-                jabs_message_printf(msg_level, f, " %14.3lf", r->rough.x / C_TFU);
+                jabs_table_cell(t, "%.3lf", r->rough.x / C_TFU);
             }
-            jabs_message_printf(msg_level, f, " %7zu", r->rough.n);
+            jabs_table_cell(t, "%zu", r->rough.n);
         }
         if(n_nonzero_density) {
-            jabs_message_printf(msg_level, f, " %8.4lf", r->density / C_G_CM3);
+            jabs_table_cell(t, "%.4lf", r->density / C_G_CM3);
         }
         if(n_yield) {
-            jabs_message_printf(msg_level, f, " %5.4lf %12.8lf", r->yield, r->yield_slope);
+            jabs_table_cell(t, "%.4lf", r->yield);
+            jabs_table_cell(t, "%.8lf", r->yield_slope);
         }
         if(n_braggstragg) {
-            jabs_message_printf(msg_level, f, " %6.4lf %7.4lf", r->bragg, r->stragg);
+            jabs_table_cell(t, "%.4lf", r->bragg);
+            jabs_table_cell(t, "%.4lf", r->stragg);
         }
-        for (size_t j = 0; j < sm->n_materials; j++) {
-            jabs_message_printf(msg_level, f, " %8.4lf", *sample_model_conc_bin(sm, i, j) * 100.0);
+        for(size_t j = 0; j < sm->n_materials; j++) {
+            jabs_table_cell(t, "%.4lf", *sample_model_conc_bin(sm, i, j) * 100.0);
         }
-        jabs_message_printf(msg_level, f, "\n");
     }
-    fclose_file_or_stream(f);
+    jabs_table_print(t, msg_level, f);
+    jabs_table_free(t);
+    if(f) {
+        fclose_file_or_stream(f);
+    }
     return 0;
 }
 
@@ -519,182 +518,239 @@ size_t sample_number_of_rough_ranges(const sample *sample) {
     return n;
 }
 
-sample_model *sample_model_from_file(const jibal *jibal, const char *filename) {
-    FILE *in;
+typedef enum {
+    SAMPLE_COL_X = 0,
+    SAMPLE_COL_ROUGH,
+    SAMPLE_COL_N_ROUGH,
+    SAMPLE_COL_DENSITY,
+    SAMPLE_COL_YIELD,
+    SAMPLE_COL_YIELD_SLOPE,
+    SAMPLE_COL_BRAGG,
+    SAMPLE_COL_STRAGG,
+    SAMPLE_COL_MATERIAL
+} sample_col;
+
+static int parse_number(const char *cell, double *out) {
+    char *end;
+    *out = strtod(cell, &end);
+    return (end == cell || *end != '\0') ? EXIT_FAILURE : EXIT_SUCCESS;
+}
+
+static int sample_cell_number(const char *filename, size_t lineno, const char *header, const char *cell, double *out) {
+    if(parse_number(cell, out)) {
+        jabs_message(MSG_ERROR, "%s:%zu: \"%s\" is not a number (column %s).\n", filename, lineno, cell, header);
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
+
+sample_model *sample_model_from_file(const jibal *jibal, const char *filename) { /* Table, columns by headers (see sample_model_print()). Thicknesses in tfu, concentrations in %, density in g/cm3. */
     if(!filename) {
         return NULL;
     }
-    in = fopen(filename, "r");
+    FILE *in = fopen(filename, "r");
     if(!in) {
+        jabs_message(MSG_ERROR, "Could not open file \"%s\".\n", filename);
         return NULL;
     }
-    sample_model *sm = malloc(sizeof(sample_model));
-    sm->n_ranges = 0;
-    sm->n_materials = 0;
-    sm->ranges = NULL;
-    sm->materials = NULL;
-    sm->cbins = NULL;
+    sample_model *sm = calloc(1, sizeof(sample_model));
     sm->type = SAMPLE_MODEL_NONE;
-
     char *line = NULL;
     size_t line_size = 0;
     size_t lineno = 0;
-
-    size_t i_depth = 0, i_rough = 0, i_nrough = 0, i_bragg = 0, i_yield = 0, i_yield_slope = 0, i_stragg = 0, i_density = 0;
-
-    int headers = 1;
-
-    while(getline(&line, &line_size, in) > 0) {
+    char **headers = NULL;
+    int n_cols = -1; /* Header not read yet */
+    sample_col *cols = NULL;
+    int valid = TRUE;
+    jabs_table_format format = jabs_table_format_from_filename(filename, JABS_TABLE_FORMAT_TEXT); /* Text reads plain too */
+    while(valid && getline(&line, &line_size, in) > 0) {
         lineno++;
-        if(jabs_line_is_comment(line)) {
+        if(format == JABS_TABLE_FORMAT_TEXT && jabs_line_is_comment(line)) {
             continue;
         }
-        jabs_strip_newline(line);
-        char *line_split = line;
-        char *col;
-        size_t n = 0; /* Number of columns on this row */
-        size_t i_material = 0;
-        while((col = jibal_strsep_with_quotes(&line_split, " \t")) != NULL) {
-            if(*col == '\0') {/* Multiple separators are treated as one */
-                continue;
-            }
-            if(headers) { /* Headers */
-                if(strncmp(col, "bragg", 5) == 0) {
-                    i_bragg = n;
-                } else if(strcmp(col, "yield_slope") == 0) {
-                    i_yield_slope = n;
-                } else if(strncmp(col, "yield", 5) == 0) {
-                    i_yield = n;
-                } else if(strncmp(col, "stragg", 5) == 0) {
-                    i_stragg = n;
-                } else if(strcmp(col, "density") == 0) {
-                    i_density = n;
-                } else if(strncmp(col, "rough", 5) == 0) {
-                    i_rough = n;
-                } else if(strncmp(col, "n_rough", 7) == 0) {
-                    i_nrough = n;
-                } else if(strncmp(col, "thick", 5) == 0) {
-                    if(sm->type == SAMPLE_MODEL_NONE) {
-                        i_depth = n;
-                        sm->type = SAMPLE_MODEL_LAYERED;
-                    } else {
-                        jabs_message(MSG_WARNING, "Ignoring column %s (multiple depth/thick/width columns defined)\n");
-                    }
-                } else if(strncmp(col, "depth", 5) == 0) {
-                    if(sm->type == SAMPLE_MODEL_NONE) {
-                        sm->type = SAMPLE_MODEL_POINT_BY_POINT;
-                        i_depth = n;
-                    } else {
-                        jabs_message(MSG_WARNING, "Ignoring column %s (multiple depth/thick/width columns defined)\n");
-                    }
-                } else if(strncmp(col, "width", 5) == 0) {
-                    if(sm->type == SAMPLE_MODEL_NONE) {
-                        i_depth = n;
-                        sm->type = SAMPLE_MODEL_POINT_BY_POINT_CUMULATIVE;
-                    } else {
-                        jabs_message(MSG_WARNING, "Ignoring column %s (multiple depth/thick/width columns defined)\n");
-                    }
-                } else {
-                    sm->materials = realloc(sm->materials, sizeof (jibal_material *) * (sm->n_materials + 1)); /* TODO: check allocation */
-                    sm->materials[sm->n_materials] = jibal_material_create(jibal->elements, col);
-                    if(!sm->materials[sm->n_materials]) {
-                        jabs_message(MSG_WARNING, "Could not create material %s, ignoring it!\n", col);
-                    } else {
-                        sm->n_materials++;
-                    }
-                }
-                n++;
-                continue;
-            }
-            if(n == 0) {
-                sm->ranges = realloc(sm->ranges, sizeof(sample_range) * (sm->n_ranges + 1));
-                sm->cbins = realloc(sm->cbins, sizeof(double) * (sm->n_ranges + 1) * sm->n_materials);
-                assert(sm->cbins && sm->ranges);
-                sample_range *r = &sm->ranges[sm->n_ranges];
-                r->x = 0.0;
-                r->yield = 1.0;
-                r->yield_slope = 0.0;
-                r->bragg = 1.0;
-                r->stragg = 1.0;
-                r->density = 0.0;
-                r->rough.model = ROUGHNESS_NONE;
-                roughness_reset(&r->rough);
-                sm->n_ranges++;
-                DEBUGMSG("Sample from file: NEW POINT, n = %zu, n_ranges = %zu, n_materials=%zu", n, sm->n_ranges, sm->n_materials);
-                i_material = 0;
-                /* TODO: invalidate layer if not loaded properly */
-            }
-            sample_range *r = &sm->ranges[sm->n_ranges-1];
-
-            double x = strtod(col, NULL);
-            if(n == i_depth) {
-                if(sm->n_ranges == 1 && (sm->type == SAMPLE_MODEL_POINT_BY_POINT || sm->type == SAMPLE_MODEL_POINT_BY_POINT_CUMULATIVE) && x != 0.0) {
-                    jabs_message(MSG_WARNING, "Point-by-point profiles should define sample starting from surface. Depth %g tfu will be interpreted as zero.\n", x);
-                }
-                r->x = x*C_TFU; /* Will be corrected later in case of a layer model*/
-                /* TODO: for p by p profile, check depth monotonicity */
-            } else if (n == i_bragg) {
-                r->bragg = x;
-            } else if (n == i_yield) {
-                r->yield = x;
-            } else if (n == i_yield_slope) {
-                r->yield_slope = x;
-            } else if (n == i_stragg) {
-                r->stragg = x;
-            } else if (n == i_density) {
-                r->density = x*C_G_CM3;
-            } else if (n == i_rough) {
-                r->rough.x = x*C_TFU;
-            } else if (n == i_nrough) {
-                r->rough.n = floor(x);
-            }else if(i_material < sm->n_materials) {
-                *(sample_model_conc_bin(sm, sm->n_ranges-1, i_material)) = x;
-                i_material++;
-            }
-            n++;
+        char **cells;
+        int n = jabs_table_split(line, format, &cells);
+        if(n < 0) {
+            jabs_message(MSG_ERROR, "%s:%zu: unterminated quote.\n", filename, lineno);
+            valid = FALSE;
+            break;
         }
-        headers = 0;
-    }
-    free(line);
-    fclose(in);
-    jabs_message(MSG_VERBOSE, "Read %zu lines from \"%s\": got %zu ranges.\n", lineno, filename, sm->n_ranges);
-
-    for(size_t i_range = 0; i_range < sm->n_ranges; i_range++) { /* Set defaults (roughness model) for roughness. */
-        sample_range *r = &sm->ranges[i_range];
-        if(r->rough.x > ROUGH_TOLERANCE) {
-            r->rough.model = ROUGHNESS_GAMMA; /* TODO: other models */
+        if(n == 0) {
+            free(cells);
+            continue;
+        }
+        if(n_cols < 0) { /* Header */
+            n_cols = n;
+            headers = cells;
+            cols = calloc((size_t)n, sizeof(sample_col));
+            int has_rough = FALSE;
+            for(int i = 0; i < n && valid; i++) {
+                const char *h = cells[i];
+                sample_model_type type = SAMPLE_MODEL_NONE;
+                if(strcmp(h, "thick") == 0) {
+                    type = SAMPLE_MODEL_LAYERED;
+                } else if(strcmp(h, "depth") == 0) {
+                    type = SAMPLE_MODEL_POINT_BY_POINT;
+                } else if(strcmp(h, "width") == 0) {
+                    type = SAMPLE_MODEL_POINT_BY_POINT_CUMULATIVE;
+                }
+                if(type != SAMPLE_MODEL_NONE) {
+                    if(sm->type != SAMPLE_MODEL_NONE) {
+                        jabs_message(MSG_ERROR, "%s:%zu: only one of columns thick, depth and width is allowed.\n", filename, lineno);
+                        valid = FALSE;
+                    }
+                    sm->type = type;
+                    cols[i] = SAMPLE_COL_X;
+                } else if(strcmp(h, "rough") == 0) {
+                    cols[i] = SAMPLE_COL_ROUGH;
+                    has_rough = TRUE;
+                } else if(strcmp(h, "n_rough") == 0) {
+                    cols[i] = SAMPLE_COL_N_ROUGH;
+                } else if(strcmp(h, "density") == 0) {
+                    cols[i] = SAMPLE_COL_DENSITY;
+                } else if(strcmp(h, "yield") == 0) {
+                    cols[i] = SAMPLE_COL_YIELD;
+                } else if(strcmp(h, "yield_slope") == 0) {
+                    cols[i] = SAMPLE_COL_YIELD_SLOPE;
+                } else if(strcmp(h, "bragg") == 0) {
+                    cols[i] = SAMPLE_COL_BRAGG;
+                } else if(strcmp(h, "stragg") == 0) {
+                    cols[i] = SAMPLE_COL_STRAGG;
+                } else {
+                    jibal_material *m = jibal_material_create(jibal->elements, h);
+                    if(!m) {
+                        jabs_message(MSG_ERROR, "%s:%zu: column \"%s\" is not a material or one of thick, depth, width, rough, n_rough, density, yield, yield_slope, bragg, stragg.\n", filename, lineno, h);
+                        valid = FALSE;
+                        break;
+                    }
+                    sm->materials = realloc(sm->materials, sizeof(jibal_material *) * (sm->n_materials + 1));
+                    sm->materials[sm->n_materials++] = m;
+                    cols[i] = SAMPLE_COL_MATERIAL;
+                }
+                for(int j = 0; j < i && valid && cols[i] != SAMPLE_COL_MATERIAL; j++) { /* Materials can repeat, e.g. Si from SiO2 and Si substrate */
+                    if(strcmp(cells[j], h) == 0) {
+                        jabs_message(MSG_ERROR, "%s:%zu: column \"%s\" appears twice.\n", filename, lineno, h);
+                        valid = FALSE;
+                    }
+                }
+            }
+            for(int i = 0; i < n && valid && !has_rough; i++) {
+                if(cols[i] == SAMPLE_COL_N_ROUGH) {
+                    jabs_message(MSG_ERROR, "%s:%zu: column n_rough needs column rough.\n", filename, lineno);
+                    valid = FALSE;
+                }
+            }
+            if(valid && sm->type == SAMPLE_MODEL_NONE) {
+                jabs_message(MSG_ERROR, "%s:%zu: one column must be thick, depth or width.\n", filename, lineno);
+                valid = FALSE;
+            }
+            continue;
+        }
+        if(n != n_cols) {
+            jabs_message(MSG_ERROR, "%s:%zu: %i columns, header has %i.\n", filename, lineno, n, n_cols);
+            jabs_table_cells_free(cells, n);
+            valid = FALSE;
+            break;
+        }
+        sm->ranges = realloc(sm->ranges, sizeof(sample_range) * (sm->n_ranges + 1));
+        sm->cbins = realloc(sm->cbins, sizeof(double) * (sm->n_ranges + 1) * sm->n_materials);
+        assert(sm->cbins && sm->ranges);
+        sample_range *r = &sm->ranges[sm->n_ranges];
+        *r = (sample_range) {.x = 0.0, .yield = 1.0, .yield_slope = 0.0, .bragg = 1.0, .stragg = 1.0, .density = 0.0};
+        r->rough.model = ROUGHNESS_NONE;
+        r->rough.file = NULL;
+        roughness_reset(&r->rough);
+        sm->n_ranges++;
+        size_t n_rough = 0;
+        int has_n_rough = FALSE;
+        size_t i_material = 0;
+        for(int i = 0; i < n && valid; i++) {
+            double x = 0.0;
+            if(cols[i] == SAMPLE_COL_ROUGH) {
+                if(parse_number(cells[i], &x) == EXIT_SUCCESS) {
+                    r->rough.x = x * C_TFU;
+                } else if(roughness_set_from_file(&r->rough, cells[i])) { /* Not a number, file name */
+                    jabs_message(MSG_ERROR, "%s:%zu: \"%s\" is not a number or a roughness file (column rough).\n", filename, lineno, cells[i]);
+                    valid = FALSE;
+                }
+                continue;
+            }
+            if(sample_cell_number(filename, lineno, headers[i], cells[i], &x)) {
+                valid = FALSE;
+                break;
+            }
+            switch(cols[i]) {
+                case SAMPLE_COL_X:
+                    r->x = x * C_TFU;
+                    break;
+                case SAMPLE_COL_N_ROUGH:
+                    n_rough = x > 0.0 ? (size_t)x : 0;
+                    has_n_rough = TRUE;
+                    break;
+                case SAMPLE_COL_DENSITY:
+                    r->density = x * C_G_CM3;
+                    break;
+                case SAMPLE_COL_YIELD:
+                    r->yield = x;
+                    break;
+                case SAMPLE_COL_YIELD_SLOPE:
+                    r->yield_slope = x;
+                    break;
+                case SAMPLE_COL_BRAGG:
+                    r->bragg = x;
+                    break;
+                case SAMPLE_COL_STRAGG:
+                    r->stragg = x;
+                    break;
+                case SAMPLE_COL_MATERIAL:
+                    *(sample_model_conc_bin(sm, sm->n_ranges - 1, i_material)) = x;
+                    i_material++;
+                    break;
+                case SAMPLE_COL_ROUGH:
+                    break;
+            }
+        }
+        if(r->rough.model == ROUGHNESS_FILE) {
+            r->x = thickness_probability_table_areal_density(r->rough.file->tpd); /* Same as "set sample" */
+        } else if(r->rough.x > ROUGH_TOLERANCE) {
+            r->rough.model = ROUGHNESS_GAMMA;
+            if(has_n_rough && n_rough) {
+                r->rough.n = n_rough;
+            }
         } else {
             roughness_reset(&r->rough);
         }
+        jabs_table_cells_free(cells, n);
     }
-
-    int valid = TRUE; /* Unless proved otherwise */
-    if(sm->type == SAMPLE_MODEL_NONE) {
-        jabs_message(MSG_ERROR, "Sample model type undefined. Please specify one column of type \"depth\", \"thick\" or \"width\" for depth information.\n");
-        valid = FALSE;
-    }
-    if(sm->n_ranges == 0) {
-        jabs_message(MSG_ERROR, "No valid ranges (sample layers) defined.\n");
-        valid = FALSE;
-    }
-    if(sm->type == SAMPLE_MODEL_POINT_BY_POINT || sm->type == SAMPLE_MODEL_POINT_BY_POINT_CUMULATIVE) {
-        if(sm->n_ranges < 2) {
-            jabs_message(MSG_ERROR, "Need at least two ranges for point-by-point profiles, I got %zu.\n", sm->n_ranges);
+    free(line);
+    fclose(in);
+    jabs_table_cells_free(headers, n_cols);
+    free(cols);
+    if(valid) {
+        jabs_message(MSG_VERBOSE, "Read %zu lines from \"%s\": got %zu ranges.\n", lineno, filename, sm->n_ranges);
+        if(n_cols < 0) {
+            jabs_message(MSG_ERROR, "%s: no header.\n", filename);
+            valid = FALSE;
+        } else if(sm->n_ranges == 0) {
+            jabs_message(MSG_ERROR, "%s: no layers or depth points.\n", filename);
+            valid = FALSE;
+        } else if((sm->type == SAMPLE_MODEL_POINT_BY_POINT || sm->type == SAMPLE_MODEL_POINT_BY_POINT_CUMULATIVE) && sm->n_ranges < 2) {
+            jabs_message(MSG_ERROR, "%s: point-by-point profiles need at least two depth points, got %zu.\n", filename, sm->n_ranges);
             valid = FALSE;
         }
     }
-
-    if(sample_model_renormalize(sm)) {
-        jabs_message(MSG_ERROR, "Could not renormalize concentrations.\n");
+    if(valid && sm->type == SAMPLE_MODEL_POINT_BY_POINT && sm->ranges[0].x != 0.0) {
+        jabs_message(MSG_WARNING, "Point-by-point profiles should define sample starting from surface. Depth %g tfu will be interpreted as zero.\n", sm->ranges[0].x / C_TFU);
+    }
+    if(valid && sample_model_renormalize(sm)) {
+        jabs_message(MSG_ERROR, "%s: could not renormalize concentrations.\n", filename);
         valid = FALSE;
     }
-
     if(valid) {
         return sm;
-    } else {
-        sample_model_free(sm);
-        return NULL;
     }
+    sample_model_free(sm);
+    return NULL;
 }
 
 void sample_model_free(sample_model *sm) {
@@ -978,76 +1034,85 @@ double sample_areal_density_isotope_range(const sample *sample, size_t i_isotope
     return 0.5 * ( *(sample_conc_bin(sample, i_range, i_isotope)) + *(sample_conc_bin(sample, i_range-1, i_isotope))) * thickness;
 }
 
-void sample_areal_densities_print(const sample *sample, int print_isotopes, jabs_msg_level msg_level) {
-    if(!sample)
-        return;
-    jabs_message(msg_level, "SUM (tfu)        ");
-    double sum = 0.0;
-    for (size_t i = 0; i < sample->n_isotopes; i++) {
-        for (size_t j = 1; j < sample->n_ranges; j++) {
-            sum += sample_areal_density_isotope_range(sample, i, j);
-        }
-        if (print_isotopes || i == sample->n_isotopes-1 || sample->isotopes[i]->Z != sample->isotopes[i+1]->Z) {
-            jabs_message(msg_level, " %9.3lf", sum/C_TFU);
-            sum = 0.0;
-        }
-    }
-    jabs_message(msg_level, "\n");
-}
-
-
 int sample_print_thicknesses(const char *filename, const sample *sample, jabs_msg_level msg_level) {
     if(!sample)
         return EXIT_FAILURE;
-    FILE *f = fopen_file_or_stream(filename, "w");
-    if(!f)
-        return EXIT_FAILURE;
-    if(sample->no_conc_gradients) {
-        jabs_message_printf(msg_level, f, "Layer       tfu     ug/cm2       nm\n");
-        for(size_t i = 1; i < sample->n_ranges; i += 2) {
-            jabs_message_printf(msg_level, f, "%5zu %9.3lf  %9.3lf %8.1lf\n", (i + 1) / 2,
-                                (sample->ranges[i].x - sample->ranges[i-1].x) / C_TFU,
-                                sample_mass_density_range(sample, i) / (C_UG / C_CM2),
-                                sample_thickness_in_nm_range(sample, i) / C_NM);
-        }
+    if(!sample->no_conc_gradients) {
+        return EXIT_SUCCESS;
     }
-    fclose_file_or_stream(f);
+    FILE *f = NULL;
+    if(filename) {
+        f = fopen_file_or_stream(filename, "w");
+        if(!f)
+            return EXIT_FAILURE;
+    }
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "layer", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "thickness", "tfu", JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "mass", "ug/cm2", JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "thickness", "nm", JABS_ALIGN_RIGHT);
+    for(size_t i = 1; i < sample->n_ranges; i += 2) {
+        jabs_table_cell(t, "%zu", (i + 1) / 2);
+        jabs_table_cell(t, "%.3lf", (sample->ranges[i].x - sample->ranges[i - 1].x) / C_TFU);
+        jabs_table_cell(t, "%.3lf", sample_mass_density_range(sample, i) / (C_UG / C_CM2));
+        jabs_table_cell(t, "%.1lf", sample_thickness_in_nm_range(sample, i) / C_NM);
+    }
+    jabs_table_print(t, msg_level, f);
+    jabs_table_free(t);
+    if(f) {
+        fclose_file_or_stream(f);
+    }
     return EXIT_SUCCESS;
+}
+
+static int sample_print_isotope_ends_column(const sample *sample, size_t i, int print_isotopes) { /* Last isotope or next isotope belongs to another element */
+    return print_isotopes || i == sample->n_isotopes - 1 || sample->isotopes[i]->Z != sample->isotopes[i + 1]->Z;
 }
 
 int sample_print(const sample *sample, int print_isotopes, jabs_msg_level msg_level) {
     if(!sample)
         return EXIT_FAILURE;
-    jabs_message(msg_level, "    DEPTH   ROUGH");
-    int Z = 0;
-    for (size_t i = 0; i < sample->n_isotopes; i++) {
-        if(print_isotopes) {
-            jabs_message(msg_level, " %9s", sample->isotopes[i]->name);
-        } else if(Z != sample->isotopes[i]->Z){
-            const char *s = sample->isotopes[i]->name;
-            while(*s >= '0' && *s <= '9') {s++;} /* Skip numbers, e.g. 28Si -> Si */
-            jabs_message(msg_level, " %9s", s);
-            Z = sample->isotopes[i]->Z; /* New element */
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "depth", "tfu", JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "rough", "tfu", JABS_ALIGN_RIGHT);
+    for(size_t i = 0; i < sample->n_isotopes; i++) {
+        if(!sample_print_isotope_ends_column(sample, i, print_isotopes)) {
+            continue;
         }
+        const char *name = sample->isotopes[i]->name;
+        if(!print_isotopes) {
+            while(*name >= '0' && *name <= '9') {name++;} /* Skip numbers, e.g. 28Si -> Si */
+        }
+        jabs_table_column(t, name, "%", JABS_ALIGN_RIGHT);
     }
-    jabs_message(msg_level, "\n");
-    jabs_message(msg_level, "      tfu     tfu\n");
-    for (size_t i = 0; i < sample->n_ranges; i++) {
-        jabs_message(msg_level, "%9.3lf", sample->ranges[i].x / C_TFU);
-        jabs_message(msg_level, " %7.3lf", sample->ranges[i].rough.x / C_TFU);
+    for(size_t i = 0; i < sample->n_ranges; i++) {
+        jabs_table_cell(t, "%.3lf", sample->ranges[i].x / C_TFU);
+        jabs_table_cell(t, "%.3lf", sample->ranges[i].rough.x / C_TFU);
         double sum = 0.0;
-        for (size_t j = 0; j < sample->n_isotopes; j++) {
+        for(size_t j = 0; j < sample->n_isotopes; j++) {
             sum += sample->cbins[i * sample->n_isotopes + j];
-            if (print_isotopes || j == sample->n_isotopes-1 || sample->isotopes[j]->Z != sample->isotopes[j+1]->Z) { /* Last isotope or next isotope belongs to another element, print. */
-                jabs_message(msg_level, " %9.4lf", sum * 100.0);
+            if(sample_print_isotope_ends_column(sample, j, print_isotopes)) {
+                jabs_table_cell(t, "%.4lf", sum * 100.0);
                 sum = 0.0;
             }
         }
-        jabs_message(msg_level, "\n");
     }
-    if(!print_isotopes) {
-        sample_areal_densities_print(sample, FALSE, msg_level);
+    if(!print_isotopes) { /* Areal densities, tfu */
+        jabs_table_cell(t, "sum (tfu)");
+        jabs_table_cell(t, "%s", "");
+        double sum = 0.0;
+        for(size_t i = 0; i < sample->n_isotopes; i++) {
+            for(size_t j = 1; j < sample->n_ranges; j++) {
+                sum += sample_areal_density_isotope_range(sample, i, j);
+            }
+            if(sample_print_isotope_ends_column(sample, i, print_isotopes)) {
+                jabs_table_cell(t, "%.3lf", sum / C_TFU);
+                sum = 0.0;
+            }
+        }
     }
+    jabs_table_print(t, msg_level, NULL);
+    jabs_table_free(t);
     return EXIT_SUCCESS;
 }
 

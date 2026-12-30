@@ -38,6 +38,7 @@
 #include "script_host.h"
 #include "script_props.h"
 #include "script_args.h"
+#include "table.h"
 #include "plugin.h"
 #include "idf2jbs.h"
 #include "simulation2idf.h"
@@ -152,7 +153,7 @@ int script_prepare_sim_or_fit(script_session *s) {
     }
     sim_sort_reactions(fit->sim);
     jabs_message(MSG_INFO, "Sample model:\n");
-    sample_model_print(NULL, fit->sm, MSG_INFO);
+    sample_model_print(NULL, fit->sm, JABS_TABLE_FORMAT_TEXT, MSG_INFO);
     jabs_message(MSG_VERBOSE, "Simplified sample model for simulation:\n");
     sample_print(fit->sim->sample, TRUE, MSG_VERBOSE);
 
@@ -305,7 +306,7 @@ script_command_status script_fit(script_session *s, script_args *a) {
     jabs_message(MSG_VERBOSE, "\nFinal layer thicknesses:\n");
     sample_print_thicknesses(NULL, fit->sim->sample, MSG_VERBOSE);
     jabs_message(MSG_VERBOSE, "\nFinal sample model:\n");
-    sample_model_print(NULL, fit->sm, MSG_VERBOSE);
+    sample_model_print(NULL, fit->sm, JABS_TABLE_FORMAT_TEXT, MSG_VERBOSE);
     jabs_message(MSG_INFO, "\n");
     fit_stats_print(&fit->stats, MSG_INFO);
     script_finish_sim_or_fit(s);
@@ -339,7 +340,7 @@ script_command_status script_save_sample(script_session *s, script_args *a) {
         jabs_message(MSG_ERROR, "No sample set.\n");
         return SCRIPT_COMMAND_FAILURE;
     }
-    if(sample_model_print(file, s->fit->sm, MSG_INFO)) {
+    if(sample_model_print(file, s->fit->sm, s->table_style, MSG_INFO)) {
         jabs_message(MSG_ERROR, "Could not write sample to file \"%s\".\n", file);
         return SCRIPT_COMMAND_FAILURE;
     }
@@ -1209,10 +1210,17 @@ script_command_status script_load_roughness(script_session *s, script_args *a) {
     if(range->rough.file && range->rough.file->tpd) {
         jabs_message(MSG_INFO, "Layer %zu: roughness from file \"%s\", containing %zu data points, loaded.\n", n, range->rough.file->filename, range->rough.file->tpd->n);
         const thick_prob_dist *tpd = range->rough.file->tpd;
-        jabs_message(MSG_INFO, "  i | thickness (tfu) | weight(%%)\n");
+        jabs_table *t = jabs_table_new(0);
+        jabs_table_column(t, "i", NULL, JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "thickness", "tfu", JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "weight", "%", JABS_ALIGN_RIGHT);
         for(size_t i = 0; i < tpd->n; i++) {
-            jabs_message(MSG_INFO, "%3zu | %15.3lf | %9.3lf\n", i + 1, tpd->p[i].x / C_TFU, tpd->p[i].prob * 100.0);
+            jabs_table_cell(t, "%zu", i + 1);
+            jabs_table_cell(t, "%.3lf", tpd->p[i].x / C_TFU);
+            jabs_table_cell(t, "%.3lf", tpd->p[i].prob * 100.0);
         }
+        jabs_table_print(t, MSG_INFO, NULL);
+        jabs_table_free(t);
         jabs_message(MSG_INFO, "Average areal density: %g tfu\n", range->x / C_TFU);
     }
     return SCRIPT_COMMAND_SUCCESS;
@@ -1304,7 +1312,7 @@ script_command_status script_show_sample(script_session *s, script_args *a) {
         return SCRIPT_COMMAND_FAILURE;
     }
     jabs_message(MSG_INFO, "Sample model (use \"save sample\" to save):\n");
-    if(sample_model_print(NULL, fit->sm, MSG_INFO)) {
+    if(sample_model_print(NULL, fit->sm, JABS_TABLE_FORMAT_TEXT, MSG_INFO)) {
         return SCRIPT_COMMAND_FAILURE;
     }
     if(fit->sm->type == SAMPLE_MODEL_LAYERED) {
@@ -1422,8 +1430,16 @@ script_command_status script_show_detector(script_session *s, script_args *a) {
             jabs_message(MSG_ERROR, "No detectors set or other error.\n");
         }
     } else {
-        jabs_message(MSG_INFO, "  # |         name | col | theta |   phi |   solid |     type | resolution | calibration\n");
-        jabs_message(MSG_INFO, "    |              |     |   deg |   deg |     msr |          |            |            \n");
+        jabs_table *t = jabs_table_new(0);
+        jabs_table_column(t, "#", NULL, JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "name", NULL, JABS_ALIGN_LEFT);
+        jabs_table_column(t, "col", NULL, JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "theta", "deg", JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "phi", "deg", JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "solid", "msr", JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "type", NULL, JABS_ALIGN_LEFT);
+        jabs_table_column(t, "resolution", NULL, JABS_ALIGN_RIGHT);
+        jabs_table_column(t, "calibration", NULL, JABS_ALIGN_LEFT);
         for(size_t i = 0; i < fit->sim->n_det; i++) {
             detector *det = sim_det(fit->sim, i);
             if(!det) {
@@ -1431,11 +1447,20 @@ script_command_status script_show_detector(script_session *s, script_args *a) {
             }
             char *calib_str = calibration_to_string(det->calibration);
             char *reso_str = detector_resolution_to_string(det, JIBAL_ANY_Z);
-            jabs_message(MSG_INFO, "%3zu | %12s | %3zu | %5.1lf | %5.1lf | %7.3lf | %8s | %10s | %s\n",
-                         i + 1, det->name, det->column, det->theta / C_DEG, det->phi / C_DEG, det->solid / C_MSR, detector_type_name(det), reso_str, calib_str);
+            jabs_table_cell(t, "%zu", i + 1);
+            jabs_table_cell(t, "%s", det->name ? det->name : "");
+            jabs_table_cell(t, "%zu", det->column);
+            jabs_table_cell(t, "%.1lf", det->theta / C_DEG);
+            jabs_table_cell(t, "%.1lf", det->phi / C_DEG);
+            jabs_table_cell(t, "%.3lf", det->solid / C_MSR);
+            jabs_table_cell(t, "%s", detector_type_name(det));
+            jabs_table_cell(t, "%s", reso_str ? reso_str : "");
+            jabs_table_cell(t, "%s", calib_str ? calib_str : "");
             free(calib_str);
             free(reso_str);
         }
+        jabs_table_print(t, MSG_INFO, NULL);
+        jabs_table_free(t);
         jabs_message(MSG_INFO, "Use 'show detector <number>' to get more information on a particular detector or 'reset detectors' to remove all of them.\n");
     }
     return SCRIPT_COMMAND_SUCCESS;
@@ -1970,8 +1995,13 @@ script_command_status script_kinematics(script_session *s, script_args *a) {
         jabs_message(MSG_ERROR, "Reaction could not be initialized.\n");
         return SCRIPT_COMMAND_FAILURE;
     }
-    jabs_message(MSG_INFO, "Detector name | theta |  product |   energy | channel | cross section\n");
-    jabs_message(MSG_INFO, "              |   deg |          |      keV |         |         mb/sr\n");
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "detector", NULL, JABS_ALIGN_LEFT);
+    jabs_table_column(t, "theta", "deg", JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "product", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "energy", "keV", JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "channel", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "cross section", "mb/sr", JABS_ALIGN_RIGHT);
     for(size_t i_det = 0; i_det < sim->n_det; i_det++) {
         const detector *det = sim->det[i_det];
         if(reaction_is_possible(r, sim->params, det->theta)) {
@@ -1986,6 +2016,7 @@ script_command_status script_kinematics(script_session *s, script_args *a) {
                     reaction_free(r);
                 }
                 sim_reaction_free(sim_r);
+                jabs_table_free(t);
                 return SCRIPT_COMMAND_FAILURE;
             }
             sim_reaction_recalculate_screening_table(sim_r); /* Not needed with screening tables (e.g. Universal), which are used at any angle and energy */
@@ -1997,19 +2028,22 @@ script_command_status script_kinematics(script_session *s, script_args *a) {
             }
             size_t ch = calibration_inverse(detector_get_calibration(det, product->Z), E, CHANNELS_ABSOLUTE_MAX);
             double sigma = sim_r->cross_section ? sim_r->cross_section(sim_r, sim->beam_E) : 0.0;
-            jabs_message(MSG_INFO, "%13s | %5g | %8s | %8g | %7zu | %13g\n",
-                         detector_name(det),
-                         det->theta / C_DEG,
-                         product->name,
-                         E / C_KEV,
-                         ch,
-                         sigma / C_MB_SR);
+            jabs_table_cell(t, "%s", detector_name(det));
+            jabs_table_cell(t, "%g", det->theta / C_DEG);
+            jabs_table_cell(t, "%s", product->name);
+            jabs_table_cell(t, "%g", E / C_KEV);
+            jabs_table_cell(t, "%zu", ch);
+            jabs_table_cell(t, "%g", sigma / C_MB_SR);
             sim_reaction_free(sim_r);
         } else {
-            jabs_message(MSG_INFO, "%13s | %5g | reaction is not possible at this angle\n", detector_name(det), det->theta / C_DEG);
+            jabs_table_cell(t, "%s", detector_name(det));
+            jabs_table_cell(t, "%g", det->theta / C_DEG);
+            jabs_table_cell_span(t, "reaction is not possible at this angle");
         }
     }
 
+    jabs_table_print(t, MSG_INFO, NULL);
+    jabs_table_free(t);
     if(reaction_allocated) {
         reaction_free(r);
     }

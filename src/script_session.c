@@ -20,6 +20,7 @@
 #include "script_command.h"
 #include "script_file.h"
 #include "script_session.h"
+#include "table.h"
 #include "script_host.h"
 
 script_session *script_session_init(jibal *jibal, simulation *sim) {
@@ -46,6 +47,7 @@ script_session *script_session_init(jibal *jibal, simulation *sim) {
     s->commands = script_commands_create(s);
     s->interp = script_host_interp_new(s);
     s->strict = TRUE;
+    s->table_style = JABS_TABLE_FORMAT_TEXT;
     s->echo_depth_min = 2; /* Echo only loaded scripts */
     return s;
 }

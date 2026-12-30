@@ -120,6 +120,7 @@ set(PROJECT_SOURCES
         ../src/ms.c
         ../src/pileup.c
         ../src/tail.c
+        ../src/table.c
         "$<$<BOOL:${JABS_PLUGINS}>:../src/plugin.c>"
        main.cpp
        mainwindow.cpp mainwindow.h mainwindow.ui

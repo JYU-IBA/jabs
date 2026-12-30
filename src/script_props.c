@@ -25,6 +25,7 @@
 #include "calibration.h"
 #include "reaction.h"
 #include "script_props.h"
+#include "table.h"
 
 #define SET_ERR(...) snprintf(err, SCRIPT_ERR_LEN, __VA_ARGS__)
 
@@ -72,6 +73,12 @@ static int get_resolution(script_session *s, size_t i, script_value *out, char *
 static int get_rslope(script_session *s, size_t i, script_value *out, char *err) {
     return get_calib_param(s, i, CALIBRATION_PARAM_RESOLUTION_SLOPE, out, err);
 }
+
+static const jibal_option table_style_option[] = {
+        {"pipes", JABS_TABLE_FORMAT_TEXT},
+        {"spaces", JABS_TABLE_FORMAT_PLAIN},
+        {NULL, 0}
+};
 
 #define SIM(t, n, u, ut, f, o, h) {"sim", n, n, t, u, ut, SCRIPT_PROP_BASE_SIM, offsetof(simulation, f), o, 0, NULL, h}
 #define PAR(t, n, u, ut, f, o, h) {"sim", n, n, t, u, ut, SCRIPT_PROP_BASE_PARAMS, offsetof(sim_calc_params, f), o, 0, NULL, h}
@@ -151,6 +158,7 @@ const script_prop script_props[] = {
     SIM(JIBAL_CONFIG_VAR_OPTION, "cs_rbs", NULL, 0, cs_rbs, jabs_cs_types, "Default model for RBS cross section"),
     SIM(JIBAL_CONFIG_VAR_OPTION, "cs_erd", NULL, 0, cs_erd, jabs_cs_types, "Default model for ERD cross section"),
     SIM(JIBAL_CONFIG_VAR_OPTION, "cs_ds", NULL, 0, cs_ds, jabs_cs_types, "Model for scatterings of dual scattering that are not reactions (auto: same as cs_rbs, none: no dual scattering)"),
+    {NULL, "table_style", "table_style", JIBAL_CONFIG_VAR_OPTION, NULL, 0, SCRIPT_PROP_BASE_SESSION, offsetof(script_session, table_style), table_style_option, 0, NULL, "Tables in files other than .csv and .tsv (e.g. save sample): pipes (columns separated by |) or spaces"},
     {NULL, "strict", "strict", JIBAL_CONFIG_VAR_BOOL, NULL, 0, SCRIPT_PROP_BASE_SESSION, offsetof(script_session, strict), NULL, 0, NULL, "Namespace members (e.g. sim.energy) are read-only"},
     GET("sim", SCRIPT_PROP_BASE_SIM, "ion", get_ion, "Incident ion (isotope)"),
     GET("sim", SCRIPT_PROP_BASE_SIM, "n_det", get_n_det, "Number of detectors"),
@@ -295,8 +303,14 @@ int script_prop_get(script_session *s, const script_prop *p, size_t i, script_va
             *out = script_value_dimensionless((double)*(size_t *)var);
             return 0;
         case JIBAL_CONFIG_VAR_OPTION: {
-            const char *str = jibal_option_get_string(p->options, *(int *)var);
-            *out = script_value_string(str ? str : "");
+            const char *str = "";
+            for(const jibal_option *o = p->options; o && o->s; o++) { /* By value, jibal_option_get_string() assumes value == index */
+                if(o->val == *(int *)var) {
+                    str = o->s;
+                    break;
+                }
+            }
+            *out = script_value_string(str);
             return 0;
         }
         case JIBAL_CONFIG_VAR_STRING:
@@ -437,17 +451,20 @@ int script_prop_set(script_session *s, const script_prop *p, size_t i, const scr
 }
 
 void script_ns_print_members(script_session *s) {
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "name", NULL, JABS_ALIGN_LEFT);
+    jabs_table_column(t, "value", NULL, JABS_ALIGN_LEFT);
+    jabs_table_column(t, "description", NULL, JABS_ALIGN_LEFT);
     for(const script_prop *p = script_props; p->name; p++) {
         if(!p->ns) {
             continue;
         }
         size_t n = (p->base == SCRIPT_PROP_BASE_DET) ? s->fit->sim->n_det : 1;
         for(size_t i = 0; i < n; i++) {
-            char name[128];
             if(p->base == SCRIPT_PROP_BASE_DET) {
-                snprintf(name, sizeof(name), "%s[%zu].%s", p->ns, i + 1, p->name);
+                jabs_table_cell(t, "%s[%zu].%s", p->ns, i + 1, p->name);
             } else {
-                snprintf(name, sizeof(name), "%s.%s", p->ns, p->name);
+                jabs_table_cell(t, "%s.%s", p->ns, p->name);
             }
             script_value v;
             char err[SCRIPT_ERR_LEN];
@@ -456,8 +473,11 @@ void script_ns_print_members(script_session *s) {
                 str = script_value_to_string(&v);
                 script_value_free(&v);
             }
-            jabs_message(MSG_INFO, "%-40s %-20s %s%s\n", name, str ? str : "(not available)", p->help ? p->help : "", (p->readonly || p->get) ? " (read-only)" : "");
+            jabs_table_cell(t, "%s", str ? str : "(not available)");
+            jabs_table_cell(t, "%s%s", p->help ? p->help : "", (p->readonly || p->get) ? " (read-only)" : "");
             free(str);
         }
     }
+    jabs_table_print(t, MSG_INFO, NULL);
+    jabs_table_free(t);
 }

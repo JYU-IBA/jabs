@@ -17,6 +17,7 @@
 #include <gsl/gsl_minmax.h>
 #include "jabs_debug.h"
 #include "generic.h"
+#include "table.h"
 #include "spectrum.h"
 #include "message.h"
 #include "histogram.h"
@@ -107,29 +108,24 @@ jabs_histogram *result_spectra_uncertainty_histo_positive(const result_spectra *
     return result_spectrum_histo(spectra, RESULT_SPECTRA_UNCERTAINTY_POSITIVE);
 }
 
-jabs_histogram *spectrum_read(const char *filename, size_t skip, size_t channels_max, size_t column, size_t compress) {
-    char *line=NULL;
-    size_t line_size=0;
+jabs_histogram *spectrum_read(const char *filename, size_t skip, size_t channels_max, size_t column, size_t compress) { /* Column 0 is channel (or line number - 1 if column is 0). CSV: first line is a header. */
+    char *line = NULL;
+    size_t line_size = 0;
     FILE *in = fopen_file_or_stream(filename, "r");
     int error = FALSE;
     if(!in)
         return NULL;
-    char *delim;
-    if(strncmp(jabs_file_extension_const(filename), ".csv", 4) == 0) { /* File ending is .csv, assume CSV */
-        if(skip == 0)
-            skip = 1; /* TODO: this assumes CSV files always have headers. In worst case we skip the first line unintentionally (is it a big deal?) */
-        delim = ",";
-    } else {
-        delim = " \t";
+    jabs_table_format format = jabs_table_format_from_filename(filename, JABS_TABLE_FORMAT_TEXT);
+    if(format == JABS_TABLE_FORMAT_CSV && skip == 0) {
+        skip = 1; /* Header */
     }
+    const char *name = filename ? filename : "(standard input)";
     jabs_histogram *h = jabs_histogram_alloc(channels_max);
     jabs_histogram_reset(h);
     h->n = 0; /* We will calculate the real number of channels based on input. */
     size_t lineno = 0;
-    size_t n_columns = 0; /* Number of columns (largest in file) */
-    char **columns = NULL; /* Will be (re)allocated later */
     DEBUGMSG("Reading experimental spectrum from file %s. Detector column is %zu and it can have up to %zu channels.", filename, column, channels_max);
-    while(getline(&line, &line_size, in) > 0) {
+    while(!error && getline(&line, &line_size, in) > 0) {
         lineno++;
         if(skip) {
             skip--;
@@ -138,64 +134,51 @@ jabs_histogram *spectrum_read(const char *filename, size_t skip, size_t channels
         if(jabs_line_is_comment(line)) {
             continue;
         }
-        jabs_strip_newline(line);
-        if(*line == '\0') {  /* Skip empty lines */
-            continue;
+        char **cells;
+        int n = jabs_table_split(line, format, &cells);
+        if(n < 0) {
+            jabs_message(MSG_ERROR, "%s:%zu: unterminated quote.\n", name, lineno);
+            error = TRUE;
+            break;
         }
-        char *line_split = line;
-        char *col_str;
-        size_t n = 0; /* Number of columns on this row */
-        while ((col_str = strsep(&line_split, delim)) != NULL) {
-            if(*col_str == '\0') {/* Multiple separators are treated as one */
-                continue;
-            }
-            if(n == n_columns) {
-                n_columns++;
-                DEBUGMSG("(Re)allocating columns. New number %zu.", n_columns);
-                columns = realloc(columns, n_columns*sizeof(char *));
-                if(!columns) {
-                    error = TRUE;
-                    break;
-                }
-            }
-            columns[n] = col_str;
-            n++;
+        if(n == 0) { /* Empty line */
+            free(cells);
+            continue;
         }
         size_t ch;
         char *end;
-        if(column >= n) {
-            jabs_message(MSG_ERROR, "Not enough columns in experimental spectra on line %zu. Expected %zu, got %zu.\n", lineno, column, n);
+        if(column >= (size_t)n) {
+            jabs_message(MSG_ERROR, "%s:%zu: not enough columns in spectrum, expected %zu, got %i.\n", name, lineno, column + 1, n);
             error = TRUE;
-            break;
-        }
-        if(column == 0) {
-            ch = lineno-1;
+        } else if(column == 0) {
+            ch = lineno - 1;
         } else {
-            ch = strtoul(columns[0], &end, 10);
-            if(*end != '\0') {
-                jabs_message(MSG_ERROR, "Error converting %s to channel number (must be unsigned integer). Issue on line %zu of file %s.\n", columns[0], lineno, filename);
+            ch = strtoul(cells[0], &end, 10);
+            if(*end != '\0' || end == cells[0]) {
+                jabs_message(MSG_ERROR, "%s:%zu: \"%s\" is not a channel number (unsigned integer).\n", name, lineno, cells[0]);
                 error = TRUE;
-                break;
             }
         }
-        if(ch >= channels_max) {
-            jabs_message(MSG_ERROR, "Channel %zu is too large (max %zu channels). Issue on line %zu of file %s.\n", ch, channels_max, lineno, filename);
+        if(!error && ch >= channels_max) {
+            jabs_message(MSG_ERROR, "%s:%zu: channel %zu is too large (max %zu channels).\n", name, lineno, ch, channels_max);
             error = TRUE;
-            break;
         }
-        ch /= compress;
-        double y = strtod(columns[column], &end);
-        if(*end != '\0') {
-            jabs_message(MSG_ERROR, "Error converting col %zu \"%s\" to histogram value (floating point). Issue on line %zu of file %s.\n", column, columns[column], lineno, filename);
-            error = TRUE;
-            break;
+        if(!error) {
+            ch /= compress;
+            double y = strtod(cells[column], &end);
+            if(*end != '\0' || end == cells[column]) {
+                jabs_message(MSG_ERROR, "%s:%zu: \"%s\" in column %zu is not a number.\n", name, lineno, cells[column], column);
+                error = TRUE;
+            } else {
+                h->bin[ch] += y;
+                if(ch > h->n)
+                    h->n = ch;
+            }
         }
-        h->bin[ch] += y;
-        if(ch > h->n)
-            h->n = ch;
+        jabs_table_cells_free(cells, n);
     }
     if(h->n == 0 || error) {
-        jabs_message(MSG_ERROR, "Experimental spectrum could not be read from file \"%s\". Read %zu lines before stopping.\n", filename, lineno);
+        jabs_message(MSG_ERROR, "Spectrum could not be read from file \"%s\". Read %zu lines before stopping.\n", name, lineno);
         jabs_histogram_free(h);
         h = NULL;
     } else {
@@ -203,7 +186,6 @@ jabs_histogram *spectrum_read(const char *filename, size_t skip, size_t channels
         DEBUGMSG("Read %zu lines from \"%s\", probably %zu channels. Allocation of %zu channels.", lineno, filename, h->n, channels_max);
     }
     free(line);
-    free(columns);
     fclose_file_or_stream(in);
     return h;
 }

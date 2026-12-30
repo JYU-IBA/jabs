@@ -17,6 +17,7 @@
 #include <gsl/gsl_vector.h>
 #include <gsl/gsl_matrix.h>
 #include <gsl/gsl_multifit.h>
+#include "table.h"
 #include <gsl/gsl_multifit_nlinear.h>
 
 #include <jibal.h>
@@ -164,7 +165,7 @@ int fit_function(const gsl_vector *x, void *params, gsl_vector *f);
 int fit_determine_active_detectors(fit_data *fit);
 int fit_sanity_check(const fit_data *fit);
 void fit_iter_stats_update(fit_data *params, const gsl_multifit_nlinear_workspace *w);
-void fit_iter_stats_print(const fit_stats *stats);
+void fit_iter_stats_print(const fit_stats *stats, jabs_table *t); /* Adds and prints a row */
 void fit_stats_print(const fit_stats *stats, jabs_msg_level msg_level);
 int fit_data_fit_range_add(fit_data *fit_data, const roi *range); /* Makes a deep copy */
 void fit_data_fit_ranges_free(fit_data *fit_data);

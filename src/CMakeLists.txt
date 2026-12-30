@@ -48,7 +48,7 @@ add_library(jabsobjects OBJECT
         calibration.c prob_dist.c idf2jbs.c idfelementparsers.c
         idfparse.c nuclear_stopping.c stop.c des.c
         simulation_workspace.c sim_reaction.c sim_calc_params.c
-        histogram.c gsl_inline.c scatint.c screening.c simulation2idf.c nlh.c ms.c pileup.c tail.c
+        histogram.c gsl_inline.c scatint.c screening.c simulation2idf.c nlh.c ms.c pileup.c tail.c table.c
         "$<$<BOOL:${JABS_PLUGINS}>:plugin.c>"
         "$<$<BOOL:${WIN32}>:win_compat.c>"
         )
@@ -76,7 +76,7 @@ add_executable(amsel amsel.c ms.c)
 target_link_libraries(amsel PRIVATE jibal PRIVATE GSL::gsl)
 
 add_executable(stop_accuracy EXCLUDE_FROM_ALL
-        stop_accuracy.c stop.c ion.c sample.c nuclear_stopping.c ms.c message.c roughness.c generic.c rotate.c sim_calc_params.c prob_dist.c script_argdef.c
+        stop_accuracy.c stop.c ion.c sample.c nuclear_stopping.c ms.c message.c roughness.c generic.c rotate.c sim_calc_params.c prob_dist.c script_argdef.c table.c
         "$<$<BOOL:${WIN32}>:win_compat.c>"
         )
 target_link_libraries(stop_accuracy PRIVATE jibal PRIVATE GSL::gsl PRIVATE jabsscript PRIVATE "$<$<BOOL:${UNIX}>:m>")

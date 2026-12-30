@@ -7,6 +7,7 @@
 #include "message.h"
 #include "generic.h"
 #include "fit_params.h"
+#include "table.h"
 #include "jibal_generic.h"
 
 
@@ -123,29 +124,32 @@ void fit_params_print_final(const fit_params *params) { /* Prints final values o
         jabs_message(MSG_INFO, "No fitted variables of total %zu.\n", params->n);
         return;
     }
-    size_t maxlen_name = 8;
+    jabs_table *t = jabs_table_new(0);
+    jabs_table_column(t, "i", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "variable", NULL, JABS_ALIGN_LEFT);
+    jabs_table_column(t, "unit", NULL, JABS_ALIGN_LEFT);
+    jabs_table_column(t, "value", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "error", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "rel %", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "orig. value", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "multipl.", NULL, JABS_ALIGN_RIGHT);
+    jabs_table_column(t, "sigmas", NULL, JABS_ALIGN_RIGHT);
     for(size_t i = 0; i < params->n; i++) {
         const fit_variable *var = &params->vars[i];
         if(!var->active)
             continue;
-        maxlen_name = JABS_MAX(maxlen_name, strlen(var->name));
+        jabs_table_cell(t, "%zu", var->i_v + 1);
+        jabs_table_cell(t, "%s", var->name);
+        jabs_table_cell(t, "%s", var->unit);
+        jabs_table_cell(t, "%.6g", var->value_final / var->unit_factor);
+        jabs_table_cell(t, "%.3g", var->err / var->unit_factor);
+        jabs_table_cell(t, "%.1lf", 100.0 * var->err_rel);
+        jabs_table_cell(t, "%.6g", var->value_orig / var->unit_factor);
+        jabs_table_cell(t, "%.4lf", var->value_final / var->value_orig);
+        jabs_table_cell(t, "%.1lf", var->sigmas);
     }
-
-    jabs_message(MSG_INFO, "  i | %*s |  unit |        value |     error |  rel %% |  orig. value | multipl. | sigmas |\n", maxlen_name, "variable");
-    for(size_t i = 0; i < params->n; i++) {
-        const fit_variable *var = &params->vars[i];
-        if(!var->active)
-            continue;
-        //jabs_message(MSG_INFO, stderr, "%24s(%3s) = %12g +- %12g (%.1lf%%)\n", var->name, var->unit, var->value_final/var->unit_factor, var->err/var->unit_factor, var->err/var->value_final*100.0);
-        jabs_message(MSG_INFO, "%3zu | %*s | %5s | %12.6g | %9.3g | %6.1lf | %12.6g | %8.4lf | %6.1lf |\n", var->i_v + 1, maxlen_name, var->name, var->unit,
-                     var->value_final / var->unit_factor,
-                     var->err / var->unit_factor,
-                     100.0 * var->err_rel,
-                     var->value_orig / var->unit_factor,
-                     var->value_final / var->value_orig,
-                     var->sigmas
-        );
-    }
+    jabs_table_print(t, MSG_INFO, NULL);
+    jabs_table_free(t);
 }
 
 size_t fit_params_enable(fit_params *params, const char *s, int enable) {
