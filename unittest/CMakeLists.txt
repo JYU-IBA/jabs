@@ -15,7 +15,7 @@ add_test(NAME script_core COMMAND script_core_test WORKING_DIRECTORY "${CMAKE_CU
 
 add_executable(command_examples_test command_examples_test.c)
 target_link_libraries(command_examples_test PRIVATE jabsobjects)
-add_test(NAME command_examples COMMAND command_examples_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME command_examples COMMAND command_examples_test WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/example") # Files loaded by examples (detector.jbs)
 add_executable(completion_test completion_test.c)
 target_link_libraries(completion_test PRIVATE jabsobjects)
 add_test(NAME completion COMMAND completion_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

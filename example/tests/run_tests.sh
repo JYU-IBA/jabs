@@ -24,6 +24,7 @@ for jabsfile in *.jbs; do
         echo "Skipping plugin test."; # JaBS can be compiled without plugin support 
         continue
     fi      
+    "$JABS" --check "$jabsfile" 2>>"$jabslogfile" ||  error_exit "$jabsfile (check)"
     "$JABS" "$jabsfile" 2>>"$jabslogfile" ||  error_exit "$jabsfile"
 done
 

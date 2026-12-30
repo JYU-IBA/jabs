@@ -88,6 +88,21 @@ int main(int argc, char * const *argv) {
     read_options(cmd_opt, &argc, &argv);
     jabs_message_verbosity = cmd_opt->verbose;
     DEBUGMSG("Verbosity %i", jabs_message_verbosity);
+    if(cmd_opt->check) {
+        int n_errors = 0;
+        if(argc == 0) {
+            jabs_message(MSG_ERROR, "No script files to check.\n");
+            n_errors = 1;
+        }
+        for(int i = 0; i < argc; i++) {
+            n_errors += script_check_file(session, argv[i]);
+        }
+        script_session_free(session);
+        cmdline_options_free(cmd_opt);
+        screening_tables_free();
+        jibal_free(jibal);
+        return n_errors ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
     if(argc == 0) {
         cmd_opt->interactive = TRUE;
     }

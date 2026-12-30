@@ -29,91 +29,12 @@
 #include <time.h>
 #endif
 #include <stdint.h>
-#include <jibal_generic.h>
 #include "jabs_debug.h"
 #include "win_compat.h"
 #include "generic.h"
 #include "script/interp.h"
 #include "defaults.h"
 #include "message.h"
-
-char **string_to_argv(const char *str, int *argc, char **s_out) { /* Returns allocated array of allocated strings, needs to be free'd (see argv_free()) */
-    char *s = strdup(str);
-    char *s_split = s;
-    jabs_strip_newline(s);
-    size_t len = strlen(s);
-    size_t n = 0;
-    char *col;
-    while((col = jibal_strsep_with_quotes(&s_split, " \t")) != NULL) {
-        if(*col == '\0') {
-            continue;
-        }
-        n++;
-    }
-    char **out = malloc(sizeof(char *) * (n + 1));
-    out[0] = s;
-    size_t i = 0;
-    for(size_t pos = 0; pos < len && i < n; pos++) {
-        if(s[pos] == '\0') {
-            continue;
-        }
-        out[i] = s + pos;
-        size_t l = strlen(out[i]);
-        pos += l;
-        i++;
-    }
-    if(n == 0) {
-        free(s); /* Passing the string that needs to be freed later as the first element and NULL terminating are not compatible if n == 0, unless we free the string already here. */
-        s = NULL;
-    }
-    out[n] = NULL;
-    if(argc) {
-        *argc = n;
-    }
-    *s_out = s;
-    return out;
-}
-
-void argv_free(char **argv, char *s_out) {
-    free(s_out);
-    free(argv);
-}
-
-int argc_from_argv(const char * const *argv) {
-    if(!argv)
-        return 0;
-    const char * const *a = argv;
-    int argc = 0;
-    while(*a != NULL) {
-        DEBUGMSG("got \"%s\" from string_to_argv", *a);
-        a++;
-        argc++;
-    }
-    return argc;
-}
-
-
-char *argv_to_string(int argc, char * const *argv) {
-    if(argc < 1)
-        return NULL;
-    char *s = NULL;
-    size_t len = 0;
-    for(int i = 0; i < argc; i++) {
-        len += strlen(argv[i]);
-        len++;
-    }
-    s = malloc(sizeof(char) * len);
-    *s = '\0';
-    char *sp = s;
-    for(int i = 0; i < argc; i++) {
-        strcat(sp, argv[i]);
-        sp += strlen(argv[i]);
-        *sp = ' ';
-        sp++;
-    }
-    *sp = '\0';
-    return s;
-}
 
 FILE *fopen_file_or_stream(const char *filename, const char *mode) {
     FILE *f = NULL;

@@ -1,5 +1,6 @@
 # Downloaded from https://github.com/google/ohmu/blob/master/cmake/modules/FindReadline.cmake on Oct 17 2023
 # Code copied from sethhall@github
+# Modified for JaBS: GNU readline (Homebrew) is preferred on macOS
 #
 # - Try to find readline include dirs and libraries 
 #
@@ -19,6 +20,15 @@
 #  READLINE_FOUND            System has readline, include and lib dirs found
 #  Readline_INCLUDE_DIR      The readline include directories. 
 #  Readline_LIBRARY          The readline library.
+
+if(APPLE)
+    # readline of macOS is libedit, GNU readline (Homebrew) is preferred
+    find_path(Readline_ROOT_DIR
+        NAMES include/readline/readline.h
+        PATHS /opt/homebrew/opt/readline /usr/local/opt/readline
+        NO_DEFAULT_PATH
+    )
+endif()
 
 find_path(Readline_ROOT_DIR
     NAMES include/readline/readline.h

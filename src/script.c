@@ -118,3 +118,31 @@ int script_process(script_session *s) {
     fflush(stderr);
     return status;
 }
+
+int script_check_file(script_session *s, const char *filename) {
+    script_file *sfile = script_file_open(filename);
+    if(!sfile) {
+        jabs_message(MSG_ERROR, "Can not open file \"%s\".\n", filename);
+        return 1;
+    }
+    size_t len;
+    char *text = script_file_read_all(sfile, &len);
+    script_file_close(sfile);
+    if(!text) {
+        jabs_message(MSG_ERROR, "Could not read file \"%s\".\n", filename);
+        return 1;
+    }
+    script_analysis *an = script_analyze(s, text, len, filename, 1);
+    free(text);
+    if(!an) {
+        return 1;
+    }
+    for(const script_diag *d = an->diags; d; d = d->next) {
+        char *str = script_diag_format(d);
+        jabs_message(d->severity == SCRIPT_DIAG_ERROR ? MSG_ERROR : (d->severity == SCRIPT_DIAG_WARNING ? MSG_WARNING : MSG_INFO), "%s\n", str);
+        free(str);
+    }
+    int n = (int)script_diag_count(an->diags, SCRIPT_DIAG_ERROR);
+    script_analysis_free(an);
+    return n;
+}

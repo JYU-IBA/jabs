@@ -20,6 +20,7 @@
 extern "C" {
 #endif
 int script_process(script_session *s);
+int script_check_file(script_session *s, const char *filename); /* Checks without running, prints diagnostics. Returns the number of errors (1 if the file can not be read). */
 #ifdef __cplusplus
 }
 #endif

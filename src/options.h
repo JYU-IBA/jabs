@@ -21,6 +21,7 @@ extern "C" {
 typedef struct {
     int verbose;
     int interactive;
+    int check;
 } cmdline_options;
 
 

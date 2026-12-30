@@ -56,7 +56,20 @@ Launch JaBS in interactive mode simply by running `jabs` or `jabs --interactive`
 
 The interactive mode should be self-explanatory and an internal help is provided. Please see [the example script](example/example.jbs) to get started. Note that scripts are executed in the directory where the file is located, when opened in the GUI, but in the current working directory by the command-line program. This affects loading and saving filenames.
 
-The scripting language is not a programming language, there is no flow control, new variables can not be introduced etc. However multiple simulations/fits are possible in a single file and other scripts may be loaded, which in turn may load other scripts.
+The scripting language has variables, quantities with units (`E = 2 MeV`), strings, expressions, flow control (`if`, `while`, `do for`) and read access to the simulation, fit and detectors (e.g. `sim.energy`, `fit.chisq`, `det[1].theta`). Old scripts work as before. For example:
+
+```
+set ion 4He
+set energy 2MeV
+set sample Au 1000tfu Si 20000tfu
+do for [th = 150:170:10] {
+    set det theta th*1deg
+    simulate
+    save spectra (sprintf("theta_%g.csv", th))
+}
+```
+
+See `help syntax`. Other scripts may be loaded, which in turn may load other scripts. Scripts are checked for errors before they are run, `jabs --check script.jbs` checks a script without running it. Interactive mode and the GUI have tab completion.
 
 ## Features
 ### Implemented
@@ -91,14 +104,13 @@ The scripting language is not a programming language, there is no flow control, 
  - Empirical low energy tail (exponential and flat) added to simulated spectra, e.g. for slit scattering (`set det tail_fraction 0.01 tail_length 20keV tail_flat 3e-6`). Tail counts are added, not moved from the peaks. See [docs/tail.md](docs/tail.md).
 
 ### Not implemented, but planned or being worked on
- - Support for more input and output data formats (CSV, ...)
+ - Support for more input and output data formats
  - Simulation of dead time
  - Simulation of time-of-flight spectra
 
 ### Distant future, if ever
  - Advanced fitting algorithms
  - Fitting of spectra from different measurements (different beam, fluence etc for each simulation)
- - Turing completeness of the scripting language
 
 ### Known issues
  - Saving a detector to a file is not supported. Calibrations can be saved as a script.

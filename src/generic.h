@@ -28,9 +28,6 @@ extern "C" {
 #define JABS_MAX(a,b) ((a) > (b) ? (a) : (b))
 #define JABS_MIN(a,b) ((a) < (b) ? (a) : (b))
 
-char **string_to_argv(const char *str, int *argc, char **s_out); /* Turns string str into an argument vector (output array allocated or NULL), number of arguments stored in argc. All argument strings point to one string, allocated and location stored to s_out */
-void argv_free(char **argv, char *s_out);
-char *argv_to_string(int argc, char * const *argv);
 
 FILE *fopen_file_or_stream(const char *filename, const char *mode); /* opens file and returns file pointer, returns NULL if fails, stderr if filename is NULL, stdout if filename is "-" */
 void fclose_file_or_stream(FILE *f); /* fclose() if f is not stdout or stderr */

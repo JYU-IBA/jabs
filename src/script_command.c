@@ -1789,6 +1789,43 @@ script_command_status script_help(script_session *s, script_args *a) {
             {"simulate", "Simulate (or \"sim\") command will run a simulation.\nYou need to set sample with \"set sample\" and override defaults (run \"show sim\" ) first and, optionally, define reactions.\nSee also \"help reactions\", \"help sample\""},
             {"reactions", "Run \"help add reaction\" to see help on \"add reaction\".\nYou can see added reactions with \"show reactions\".\nRBS and ERDA reactions are added automatically if no reactions are added before running a simulation/fit."},
             {"sample", "Run \"help set sample\" to see help on set sample. You can also \"load sample\"."},
+            {"syntax",
+             "Statements are separated by newlines or \";\". A line ending with \"\\\" continues on the next line.\n"
+             "Comments start with \"#\" (outside strings).\n"
+             "\n"
+             "Commands:\n"
+             "  set energy 2MeV                  Command, arguments separated by spaces. Commands can be abbreviated (set det).\n"
+             "  set energy (E*1.1)               Arguments can be expressions in parentheses, or variables (set energy E).\n"
+             "  load exp \"data file.dat\"         File names are strings.\n"
+             "\n"
+             "Variables and values:\n"
+             "  E = 2 MeV                        Numbers with units are quantities. Units can be combined (keV/ns, at/cm2).\n"
+             "  t = \"30 tfu\"                     Strings are converted to quantities when needed (t*2 is 60 tfu).\n"
+             "  print E/1keV, value(E, \"keV\")    Both give 2000. Dimensions are checked (1 m/m is 1, 1 keV + 1 m is an error).\n"
+             "  print \"E = \", E                  Prints values separated by spaces, quantities in a suitable unit.\n"
+             "  undefine E                       Removes a variable.\n"
+             "Strings are in double quotes (\"a\\\"b\") or single quotes ('it''s').\n"
+             "\n"
+             "Operators: + - * / % ** (power), == != < <= > >=, && || !, ?: (condition ? a : b),\n"
+             "\".\" (joins strings), eq ne (compare strings), s[i:j] (substring, first character is 1).\n"
+             "Constants: true, false, pi.\n"
+             "Functions: sqrt exp log log10 sin cos tan asin acos atan atan2 abs floor ceil int min max,\n"
+             "strlen substr strstrt words word trim sprintf gprintf, exists(\"name\"), value(q [, \"unit\"]),\n"
+             "dim(q) (dimension as a string), number(s), isnumber(s).\n"
+             "\n"
+             "Flow control:\n"
+             "  if (x > 1) { ... } else { ... }\n"
+             "  while (n < 5) { ...; n = n + 1 }\n"
+             "  do for [th = 150:170:5] { set det theta th*1deg; simulate }\n"
+             "  do for [f in \"a.dat b.dat\"] { load exp f; fit fluence }\n"
+             "  break, continue                  In loops.\n"
+             "  eval \"set energy 2MeV\"           Runs a string as a script.\n"
+             "  exit, exit error \"message\"       Stops the script, with an error if \"error\" is given.\n"
+             "\n"
+             "Simulation, fit and detectors can be accessed as values, e.g. sim.energy, fit.chisq, det[1].theta or\n"
+             "det[\"name\"].theta (see \"show members\"). They are read-only unless \"set strict false\" is given.\n"
+             "\n"
+             "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},
             {NULL, NULL}
     };
     const char *topic = a->n ? script_argval_string(&a->v[0]) : "help";

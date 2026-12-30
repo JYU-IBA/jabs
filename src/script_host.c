@@ -137,9 +137,10 @@ typedef struct check_ctx {
     char ***visited;
     size_t *n_visited;
     int depth;
+    int warn_missing; /* Missing loaded scripts (not when running, they can be created by the script) */
 } check_ctx;
 
-static void check_file(check_ctx *cc, const script_stmt *load_stmt, const char *filename);
+static void check_file(check_ctx *cc, const script_stmt *load_stmt, script_loc loc, const char *filename);
 
 static const char *loaded_script(const script_command *c, const script_args *a, int *dynamic) { /* File of "load script" */
     *dynamic = 0;
@@ -164,7 +165,7 @@ static void check_visit_cb(const script_command *c, const script_args *a, void *
     int dynamic;
     const char *file = loaded_script(c, a, &dynamic);
     if(file && !dynamic) {
-        check_file(cv->cc, cv->stmt, file);
+        check_file(cv->cc, cv->stmt, a->v[0].src->loc, file);
     }
 }
 
@@ -271,7 +272,7 @@ static script_names *names_collect(script_session *s, script_interp *in, const s
     return names;
 }
 
-static void check_file(check_ctx *cc, const script_stmt *load_stmt, const char *filename) {
+static void check_file(check_ctx *cc, const script_stmt *load_stmt, script_loc loc, const char *filename) {
     if(cc->depth + 1 >= script_interp_max_depth(cc->in)) {
         return;
     }
@@ -284,7 +285,10 @@ static void check_file(check_ctx *cc, const script_stmt *load_stmt, const char *
     (*cc->visited)[(*cc->n_visited)++] = strdup(filename);
     size_t len;
     char *text = script_read_file(filename, &len);
-    if(!text) { /* Checked at runtime instead */
+    if(!text) {
+        if(cc->warn_missing) {
+            script_diag_add(cc->diags, SCRIPT_DIAG_WARNING, cc->prog->filename, loc, "script \"%s\" not found, not checked", filename);
+        }
         return;
     }
     script_diag *diags = NULL;
@@ -604,7 +608,7 @@ script_analysis *script_analyze(script_session *s, const char *text, size_t len,
     }
     script_diag *check_diags = NULL;
     check_ctx cc = {.s = s, .hl = &h, .check = check, .names = names, .in = in, .diags = &check_diags, .prog = prog,
-                    .visited = &visited, .n_visited = &n_visited, .depth = in ? script_interp_depth(in) : 0};
+                    .visited = &visited, .n_visited = &n_visited, .depth = in ? script_interp_depth(in) : 0, .warn_missing = 1};
     check_program(&cc);
     if(check) {
         script_diag_append(&diags, check_diags);

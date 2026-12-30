@@ -56,6 +56,7 @@ void read_options(cmdline_options *cmd_opt, int *argc, char *const **argv) {
             {"version",     no_argument,       NULL, 'V'},
             {"interactive", no_argument,       NULL, 'i'},
             {"verbose",     optional_argument, NULL, 'v'},
+            {"check",       no_argument,       NULL, 'c'},
             {NULL, 0,                          NULL, 0}
     };
     static const char *help_texts[] = {
@@ -63,11 +64,12 @@ void read_options(cmdline_options *cmd_opt, int *argc, char *const **argv) {
             "Print version number (-V).",
             "Interactive mode (-i). If script file(s) are given, they will be run first.",
             "Increase verbosity (no argument) or set it (-v).",
+            "Check script file(s) for errors without running them (-c).",
             NULL
     }; /* It is important to have the elements of this array correspond to the elements of the long_options[] array to avoid confusion. */
     while (1) {
         int option_index = 0;
-        int c = getopt_long(*argc, *argv, "ihvV", long_options, &option_index);
+        int c = getopt_long(*argc, *argv, "ihvVc", long_options, &option_index);
         if (c == -1)
             break;
         switch (c) {
@@ -105,6 +107,9 @@ void read_options(cmdline_options *cmd_opt, int *argc, char *const **argv) {
                 break;
             case 'i':
                 cmd_opt->interactive = TRUE;
+                break;
+            case 'c':
+                cmd_opt->check = TRUE;
                 break;
             default:
                 usage();
