@@ -24,6 +24,7 @@
 #include "script/parser.h"
 #include "script_props.h"
 #include "script_args.h"
+#include "script/lexer.h"
 
 static int host_ns_is_root(void *ctx, const char *name) {
     (void) ctx;
@@ -119,8 +120,16 @@ static void host_diagnostic(void *ctx, const script_diag *d) {
     free(str);
 }
 
+typedef struct hl_list {
+    const char *text;
+    script_hl_span *spans;
+    size_t n, size;
+} hl_list;
+
 typedef struct check_ctx {
     script_session *s;
+    hl_list *hl; /* Highlighting, top level only */
+    int check; /* Diagnostics */
     script_names *names;
     script_interp *in;
     script_diag **diags;
@@ -159,14 +168,25 @@ static void check_visit_cb(const script_command *c, const script_args *a, void *
     }
 }
 
+static void hl_stmt(const check_ctx *cc, const script_stmt *st, const script_arg_role *roles);
+
 static void check_stmt(const script_stmt *stmt, void *data) {
     check_ctx *cc = data;
-    script_names_check_stmt(cc->in, cc->names, stmt, cc->prog->filename, cc->diags);
-    if(stmt->kind != SCRIPT_STMT_COMMAND || stmt->n_args == 0) {
-        return;
+    if(cc->check) {
+        script_names_check_stmt(cc->in, cc->names, stmt, cc->prog->filename, cc->diags);
     }
-    check_visit cv = {cc, stmt};
-    script_check_command(cc->s, cc->names, stmt, cc->prog->filename, cc->diags, NULL, check_visit_cb, &cv);
+    script_arg_role *roles = NULL;
+    if(cc->s && stmt->kind == SCRIPT_STMT_COMMAND && stmt->n_args) {
+        if(cc->hl) {
+            roles = calloc(stmt->n_args, sizeof(script_arg_role));
+        }
+        check_visit cv = {cc, stmt};
+        script_check_command(cc->s, cc->in, cc->names, stmt, cc->prog->filename, cc->diags, roles, cc->check ? check_visit_cb : NULL, &cv);
+    }
+    if(cc->hl) {
+        hl_stmt(cc, stmt, roles);
+    }
+    free(roles);
 }
 
 static void check_program(check_ctx *cc) {
@@ -175,6 +195,7 @@ static void check_program(check_ctx *cc) {
 
 typedef struct names_ctx {
     script_session *s;
+    script_interp *in;
     script_names *names;
     char ***visited;
     size_t *n_visited;
@@ -198,7 +219,7 @@ static void names_visit_cb(const script_command *c, const script_args *a, void *
 static void names_collect_cb(const script_stmt *stmt, void *data) { /* Variables of loaded scripts are known too */
     names_ctx *nc = data;
     if(stmt->kind == SCRIPT_STMT_COMMAND) {
-        script_check_command(nc->s, NULL, stmt, NULL, NULL, NULL, names_visit_cb, nc);
+        script_check_command(nc->s, nc->in, NULL, stmt, NULL, NULL, NULL, names_visit_cb, nc);
     }
 }
 
@@ -241,7 +262,7 @@ static script_names *names_collect(script_session *s, script_interp *in, const s
         visited = malloc(sizeof(char *));
         visited[n_visited++] = strdup(prog->filename);
     }
-    names_ctx nc = {.s = s, .names = names, .visited = &visited, .n_visited = &n_visited, .depth = script_interp_depth(in), .max_depth = script_interp_max_depth(in)};
+    names_ctx nc = {.s = s, .in = in, .names = names, .visited = &visited, .n_visited = &n_visited, .depth = script_interp_depth(in), .max_depth = script_interp_max_depth(in)};
     script_stmt_walk(prog->body, names_collect_cb, &nc);
     for(size_t i = 0; i < n_visited; i++) {
         free(visited[i]);
@@ -273,6 +294,7 @@ static void check_file(check_ctx *cc, const script_stmt *load_stmt, const char *
         return;
     }
     check_ctx nested = *cc;
+    nested.hl = NULL;
     nested.diags = &diags;
     nested.prog = prog;
     nested.depth = cc->depth + 1;
@@ -292,7 +314,7 @@ static void host_check(void *ctx, script_interp *in, const script_program *prog,
     char **visited = NULL;
     size_t n_visited = 0;
     script_names *names = names_collect(ctx, in, prog);
-    check_ctx cc = {.s = ctx, .names = names, .in = in, .diags = diags, .prog = prog, .visited = &visited, .n_visited = &n_visited, .depth = script_interp_depth(in)};
+    check_ctx cc = {.s = ctx, .check = 1, .names = names, .in = in, .diags = diags, .prog = prog, .visited = &visited, .n_visited = &n_visited, .depth = script_interp_depth(in)};
     if(prog->filename) {
         visited = malloc(sizeof(char *));
         visited[n_visited++] = strdup(prog->filename);
@@ -335,4 +357,278 @@ script_command_status script_exec_status_to_command_status(script_exec_status st
             break;
     }
     return SCRIPT_COMMAND_FAILURE;
+}
+
+static void hl_add(hl_list *h, size_t pos, size_t len, script_hl_class cls) {
+    if(len == 0) {
+        return;
+    }
+    if(h->n == h->size) {
+        h->size = h->size ? 2 * h->size : 256;
+        h->spans = realloc(h->spans, sizeof(script_hl_span) * h->size);
+    }
+    h->spans[h->n++] = (script_hl_span) {.pos = pos, .len = len, .cls = cls};
+}
+
+static void hl_lexical(hl_list *h, const char *text, size_t len) { /* Comments, strings and keywords */
+    script_lexer lx;
+    script_lexer_init(&lx, text, len);
+    int stmt_start = 1;
+    while(1) {
+        script_token t;
+        size_t pos_before = lx.pos;
+        script_lexer_next(&lx, SCRIPT_LEX_ARG, &t);
+        script_token_type type = t.type;
+        const char *w = text + t.loc.pos;
+        switch(type) {
+            case SCRIPT_TOK_COMMENT:
+                hl_add(h, t.loc.pos, t.loc.len, SCRIPT_HL_COMMENT);
+                break;
+            case SCRIPT_TOK_STRING:
+                hl_add(h, t.loc.pos, t.loc.len, SCRIPT_HL_STRING);
+                stmt_start = 0;
+                break;
+            case SCRIPT_TOK_NEWLINE:
+            case SCRIPT_TOK_SEMICOLON:
+            case SCRIPT_TOK_LBRACE:
+            case SCRIPT_TOK_RBRACE:
+                stmt_start = 1;
+                break;
+            case SCRIPT_TOK_WORD:
+            case SCRIPT_TOK_IDENT:
+                if(stmt_start && t.loc.len == 3 && strncmp(w, "REM", 3) == 0) {
+                    script_lexer_skip_to_eol(&lx);
+                    hl_add(h, t.loc.pos, lx.pos - t.loc.pos, SCRIPT_HL_COMMENT);
+                    break;
+                }
+                stmt_start = script_is_keyword(w, t.loc.len);
+                if(stmt_start) {
+                    hl_add(h, t.loc.pos, t.loc.len, SCRIPT_HL_KEYWORD);
+                }
+                break;
+            default:
+                stmt_start = 0;
+                break;
+        }
+        script_token_free(&t);
+        if(type == SCRIPT_TOK_EOF || lx.pos <= pos_before) {
+            break;
+        }
+    }
+}
+
+static void hl_expr(hl_list *h, const script_expr *e, const check_ctx *known);
+
+static void hl_ns_base(hl_list *h, const script_expr *e, const check_ctx *known) { /* Indices of a namespace path, e.g. det[i].theta */
+    if(!e) {
+        return;
+    }
+    if(e->kind == SCRIPT_EXPR_MEMBER) {
+        hl_ns_base(h, e->a, known);
+    } else if(e->kind == SCRIPT_EXPR_INDEX) {
+        hl_ns_base(h, e->a, known);
+        hl_expr(h, e->b, known);
+        hl_expr(h, e->c, known);
+    }
+}
+
+static int is_constant(const char *name) {
+    return strcmp(name, "true") == 0 || strcmp(name, "false") == 0 || strcmp(name, "pi") == 0;
+}
+
+static void hl_number(hl_list *h, script_loc loc) {
+    hl_add(h, loc.pos, loc.len, SCRIPT_HL_NUMBER);
+    script_lexer lx;
+    script_lexer_init_at(&lx, h->text, loc.pos + loc.len, loc.pos, loc.line, loc.col);
+    script_token t;
+    script_lexer_next(&lx, SCRIPT_LEX_EXPR, &t);
+    if(t.type == SCRIPT_TOK_NUMBER && t.unit_len) {
+        hl_add(h, t.unit_pos, t.unit_len, SCRIPT_HL_UNIT);
+    }
+    script_token_free(&t);
+}
+
+static void hl_expr(hl_list *h, const script_expr *e, const check_ctx *known) { /* known: only names known to be variables are highlighted (words of commands) */
+    if(!e) {
+        return;
+    }
+    switch(e->kind) {
+        case SCRIPT_EXPR_LITERAL:
+            if(e->val.type == SCRIPT_VALUE_STRING) {
+                hl_add(h, e->loc.pos, e->loc.len, SCRIPT_HL_STRING);
+            } else {
+                hl_number(h, e->loc);
+            }
+            return;
+        case SCRIPT_EXPR_VAR:
+            if(is_constant(e->name)) {
+                hl_add(h, e->loc.pos, e->loc.len, SCRIPT_HL_NUMBER);
+            } else if(!known || (known->in && known->names && script_names_known(known->in, known->names, e->name))) {
+                hl_add(h, e->loc.pos, e->loc.len, SCRIPT_HL_VARIABLE);
+            }
+            return;
+        case SCRIPT_EXPR_MEMBER:
+            hl_add(h, e->loc.pos, e->loc.len, SCRIPT_HL_NAMESPACE);
+            hl_ns_base(h, e->a, known);
+            return;
+        case SCRIPT_EXPR_CALL:
+            hl_add(h, e->loc.pos, e->name ? strlen(e->name) : 0, SCRIPT_HL_FUNCTION);
+            break;
+        default:
+            break;
+    }
+    hl_expr(h, e->a, known);
+    hl_expr(h, e->b, known);
+    hl_expr(h, e->c, known);
+    for(size_t i = 0; i < e->n_args; i++) {
+        hl_expr(h, e->args[i], known);
+    }
+}
+
+static void hl_word_part(hl_list *h, const check_ctx *cc, script_loc loc, size_t start, size_t end) { /* Words are values or expressions (e.g. E*1.1) */
+    script_diag *diags = NULL;
+    int col = loc.col + (int)(start - loc.pos);
+    script_expr *e = start < end ? script_parse_expression(h->text, start, end, loc.line, col, NULL, &diags) : NULL;
+    if(e && !diags) {
+        hl_expr(h, e, cc);
+    }
+    script_expr_free(e);
+    script_diag_free(diags);
+}
+
+static void hl_word(hl_list *h, const check_ctx *cc, const script_arg *a) {
+    const char *w = h->text + a->loc.pos;
+    size_t len = a->loc.len;
+    if(len >= 2 && w[0] == '[' && w[len - 1] == ']') { /* Range */
+        const char *colon = memchr(w, ':', len);
+        if(colon) {
+            size_t c = a->loc.pos + (size_t)(colon - w);
+            hl_word_part(h, cc, a->loc, a->loc.pos + 1, c);
+            hl_word_part(h, cc, a->loc, c + 1, a->loc.pos + len - 1);
+        }
+        return;
+    }
+    hl_word_part(h, cc, a->loc, a->loc.pos, a->loc.pos + len);
+}
+
+static script_hl_class hl_role_class(script_arg_role role) {
+    switch(role) {
+        case SCRIPT_ROLE_COMMAND:
+            return SCRIPT_HL_COMMAND;
+        case SCRIPT_ROLE_OPTION:
+            return SCRIPT_HL_SUBCOMMAND;
+        case SCRIPT_ROLE_PROPERTY:
+            return SCRIPT_HL_PROPERTY;
+        case SCRIPT_ROLE_KEYWORD:
+            return SCRIPT_HL_KEY;
+        default:
+            break;
+    }
+    return SCRIPT_HL_NONE;
+}
+
+static void hl_stmt(const check_ctx *cc, const script_stmt *st, const script_arg_role *roles) {
+    hl_list *h = cc->hl;
+    switch(st->kind) {
+        case SCRIPT_STMT_COMMAND:
+            for(size_t i = 0; i < st->n_args; i++) {
+                const script_arg *a = &st->args[i];
+                script_hl_class cls = hl_role_class(roles ? roles[i] : SCRIPT_ROLE_NONE);
+                if(cls == SCRIPT_HL_NONE) {
+                    hl_add(h, a->loc.pos, a->loc.len, SCRIPT_HL_NONE); /* Overrides lexical keywords, e.g. "set det name if" */
+                    if(a->kind == SCRIPT_ARG_STRING) {
+                        hl_add(h, a->loc.pos, a->loc.len, SCRIPT_HL_STRING);
+                    } else if(a->kind == SCRIPT_ARG_EXPR) {
+                        hl_expr(h, a->expr, NULL);
+                    } else if(!roles || i > 0) {
+                        hl_word(h, cc, a);
+                    }
+                    continue;
+                }
+                hl_add(h, a->loc.pos, a->loc.len, cls);
+            }
+            break;
+        case SCRIPT_STMT_ASSIGN:
+            hl_expr(h, st->target, NULL);
+            hl_expr(h, st->value, NULL);
+            break;
+        case SCRIPT_STMT_IF:
+        case SCRIPT_STMT_WHILE:
+            hl_expr(h, st->cond, NULL);
+            break;
+        case SCRIPT_STMT_FOR_RANGE:
+            hl_expr(h, st->start, NULL);
+            hl_expr(h, st->end, NULL);
+            hl_expr(h, st->step, NULL);
+            break;
+        case SCRIPT_STMT_FOR_IN:
+            hl_expr(h, st->list, NULL);
+            break;
+        case SCRIPT_STMT_PRINT:
+            for(size_t i = 0; i < st->n_exprs; i++) {
+                hl_expr(h, st->exprs[i], NULL);
+            }
+            break;
+        case SCRIPT_STMT_EVAL:
+        case SCRIPT_STMT_EXIT:
+            hl_expr(h, st->value, NULL);
+            break;
+        default:
+            break;
+    }
+}
+
+script_analysis *script_analyze(script_session *s, const char *text, size_t len, const char *filename, int check) {
+    script_analysis *an = calloc(1, sizeof(script_analysis));
+    if(!an) {
+        return NULL;
+    }
+    hl_list h = {.text = text};
+    hl_lexical(&h, text, len);
+    script_diag *diags = NULL;
+    script_program *prog = script_parse(text, len, filename, &diags);
+    check = check && s && !script_diag_count(diags, SCRIPT_DIAG_ERROR); /* Like running, checks need a valid program */
+    script_interp *in = s ? script_host_interp_new(s) : NULL; /* Like a fresh run: no variables from earlier runs */
+    script_names *names;
+    if(check) {
+        names = names_collect(s, in, prog);
+    } else {
+        names = script_names_new();
+        script_names_add_program(names, prog);
+    }
+    char **visited = NULL;
+    size_t n_visited = 0;
+    if(filename) {
+        visited = malloc(sizeof(char *));
+        visited[n_visited++] = strdup(filename);
+    }
+    script_diag *check_diags = NULL;
+    check_ctx cc = {.s = s, .hl = &h, .check = check, .names = names, .in = in, .diags = &check_diags, .prog = prog,
+                    .visited = &visited, .n_visited = &n_visited, .depth = in ? script_interp_depth(in) : 0};
+    check_program(&cc);
+    if(check) {
+        script_diag_append(&diags, check_diags);
+    } else {
+        script_diag_free(check_diags);
+    }
+    for(size_t i = 0; i < n_visited; i++) {
+        free(visited[i]);
+    }
+    free(visited);
+    script_names_free(names);
+    script_program_free(prog);
+    script_interp_free(in);
+    an->spans = h.spans;
+    an->n_spans = h.n;
+    an->diags = diags;
+    return an;
+}
+
+void script_analysis_free(script_analysis *an) {
+    if(!an) {
+        return;
+    }
+    free(an->spans);
+    script_diag_free(an->diags);
+    free(an);
 }

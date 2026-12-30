@@ -25,9 +25,9 @@ extern "C" {
 
 /* Commands. Runs a command statement. Errors are reported (interpreter). */
 script_command_status script_command_run(script_session *s, const script_stmt *stmt);
-/* Checks a command statement. Roles (one per argument) can be NULL. visit is called for every command that would be run
- * (can be NULL). Returns the number of errors. */
-int script_check_command(const script_session *s, const script_names *names, const script_stmt *stmt, const char *filename, script_diag **diags,
+/* Checks a command statement. Words are evaluated with interpreter in (variables). Roles (one per argument) can be NULL.
+ * visit is called for every command that would be run (can be NULL). Returns the number of errors. */
+int script_check_command(const script_session *s, script_interp *in, const script_names *names, const script_stmt *stmt, const char *filename, script_diag **diags,
                          script_arg_role *roles, void (*visit)(const struct script_command *c, const script_args *a, void *data), void *data);
 
 void script_args_print_help(const struct script_command *c, const char *path); /* Usage and keys */

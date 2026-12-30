@@ -132,7 +132,7 @@ static script_command_status walk_run(walk *w) {
             }
             break;
         }
-        set_role(w, i, parent ? SCRIPT_ROLE_OPTION : SCRIPT_ROLE_COMMAND);
+        set_role(w, i, c->prop ? SCRIPT_ROLE_PROPERTY : (parent ? SCRIPT_ROLE_OPTION : SCRIPT_ROLE_COMMAND));
         i++;
         snprintf(path, sizeof(path), "%s", path_parent);
         path_append(path, sizeof(path), c->name);
@@ -199,7 +199,7 @@ script_command_status script_command_run(script_session *s, const script_stmt *s
     return status;
 }
 
-int script_check_command(const script_session *s, const script_names *names, const script_stmt *stmt, const char *filename, script_diag **diags,
+int script_check_command(const script_session *s, script_interp *in, const script_names *names, const script_stmt *stmt, const char *filename, script_diag **diags,
                          script_arg_role *roles, void (*visit)(const script_command *c, const script_args *a, void *data), void *data) {
     if(roles) {
         for(size_t i = 0; i < stmt->n_args; i++) {
@@ -208,7 +208,7 @@ int script_check_command(const script_session *s, const script_names *names, con
     }
     script_diag *local = NULL;
     walk w = {.s = (script_session *)s, .st = stmt, .roles = roles, .visit = visit, .data = data,
-              .ctx = {.jibal = s->jibal, .in = s->interp, .sim = s->fit->sim, .check = 1, .names = names, .filename = filename, .diags = diags ? diags : &local}};
+              .ctx = {.jibal = s->jibal, .in = in, .sim = s->fit->sim, .check = 1, .names = names, .filename = filename, .diags = diags ? diags : &local}};
     script_command_status status = walk_run(&w);
     script_diag_free(local);
     return status == SCRIPT_COMMAND_FAILURE ? 1 : 0;

@@ -103,6 +103,7 @@ typedef enum script_arg_role {
     SCRIPT_ROLE_NONE = 0,
     SCRIPT_ROLE_COMMAND,
     SCRIPT_ROLE_OPTION, /* Subcommand, e.g. "detector" in "set detector theta 165deg" */
+    SCRIPT_ROLE_PROPERTY, /* Subcommand of a property, e.g. "energy" in "set energy 2MeV" */
     SCRIPT_ROLE_KEYWORD, /* Key or keyword, e.g. "theta" above or "rough" in a sample description */
     SCRIPT_ROLE_VALUE,
     SCRIPT_ROLE_ERROR

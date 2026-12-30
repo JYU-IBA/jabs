@@ -10,6 +10,7 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QThread>
+#include <QTimer>
 #include <QSharedPointer>
 #include <atomic>
 #include <vector>
@@ -93,6 +94,7 @@ private slots:
     void onProgressChanged(double fraction, QString msg, bool done);
 
     void applyColors(); /* Applies the active color profile (settings) to widgets, plot and icons */
+    void analyzeScript(); /* Highlighting and diagnostics of the script in the editor */
 
     void scheduleApplyColors();
 
@@ -177,6 +179,9 @@ private:
     struct jibal *jibal;
     script_session *session;
     Highlighter *highlighter;
+    QTimer *analysisTimer;
+    QString analyzedText; /* Text of the latest analysis */
+    bool analysisForced; /* Analyze even if text is unchanged, e.g. session changed */
     QString filename;
     QString filebasename;
     QString originalPath;

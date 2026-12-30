@@ -37,6 +37,12 @@ MainWindow::MainWindow(QWidget *parent)
     QIcon icon(":/icons/jabs.svg");
     QApplication::setWindowIcon(icon);
     highlighter = new Highlighter(ui->editor->document());
+    analysisForced = true;
+    analysisTimer = new QTimer(this);
+    analysisTimer->setSingleShot(true);
+    analysisTimer->setInterval(300);
+    connect(analysisTimer, &QTimer::timeout, this, &MainWindow::analyzeScript);
+    connect(ui->editor->document(), &QTextDocument::contentsChange, analysisTimer, qOverload<>(&QTimer::start)); /* Also format changes, unchanged text is not analyzed again */
     ui->widget->setVisible(false);
     ui->detectorFrame->setVisible(false); /* Will be made visible if necessary */
     setWindowIcon(icon);
@@ -297,6 +303,8 @@ void MainWindow::startWorker(const QStringList &lines, RunMode mode)
     snapshot.clear();
     snapshotPlotted = false;
     jabs_abort_set(FALSE);
+    highlighter->setSessionBusy(true);
+    analysisTimer->stop();
     enableRun(false);
     showRunPanel(true);
     runTimer.start();
@@ -490,6 +498,8 @@ int MainWindow::initSession()
     }
     session->fit_iter_callback = &fit_iter_callback;
     highlighter->setSession(session);
+    analysisForced = true;
+    analysisTimer->start();
     return 0;
 }
 
@@ -566,15 +576,35 @@ void MainWindow::applyColors()
         editorPalette.setColor(QPalette::ButtonText, lineNumbers);
     }
     ui->editor->setPalette(editorPalette);
-    QTextCharFormat format;
-    format.setForeground(colorProfile.color("editorComment"));
-    highlighter->setCommentFormat(format);
-    format.setForeground(colorProfile.color("editorCommand"));
-    format.setFontWeight(QFont::Bold);
-    highlighter->setCommandFormat(format);
-    format.setForeground(colorProfile.color("editorVariable"));
-    format.setFontWeight(QFont::StyleItalic);
-    highlighter->setVariableFormat(format);
+    struct {
+        script_hl_class cls;
+        const char *key;
+        bool bold;
+        bool italic;
+    } styles[] = {
+        {SCRIPT_HL_COMMENT, "editorComment", false, true},
+        {SCRIPT_HL_KEYWORD, "editorKeyword", true, false},
+        {SCRIPT_HL_COMMAND, "editorCommand", true, false},
+        {SCRIPT_HL_SUBCOMMAND, "editorSubcommand", true, false},
+        {SCRIPT_HL_PROPERTY, "editorProperty", false, true},
+        {SCRIPT_HL_KEY, "editorKey", false, false},
+        {SCRIPT_HL_VARIABLE, "editorVariable", false, false},
+        {SCRIPT_HL_NAMESPACE, "editorNamespace", false, false},
+        {SCRIPT_HL_FUNCTION, "editorFunction", false, false},
+        {SCRIPT_HL_NUMBER, "editorNumber", false, false},
+        {SCRIPT_HL_UNIT, "editorUnit", false, false},
+        {SCRIPT_HL_STRING, "editorString", false, false},
+    };
+    for(const auto &style : styles) {
+        QTextCharFormat format;
+        format.setForeground(colorProfile.color(style.key, ui->editor->palette().color(QPalette::Text)));
+        if(style.bold) {
+            format.setFontWeight(QFont::Bold);
+        }
+        format.setFontItalic(style.italic);
+        highlighter->setClassFormat(style.cls, format);
+    }
+    ui->editor->setDiagnosticColors(colorProfile.color("editorError", Qt::red), colorProfile.color("editorWarning", QColor(0xbf, 0x88, 0x03)));
     highlighter->rehighlight();
 
     QPalette messagePalette;
@@ -760,6 +790,9 @@ void MainWindow::on_action_Run_triggered()
 void MainWindow::onRunFinished(bool error, qsizetype lineno)
 {
     running = false;
+    highlighter->setSessionBusy(false);
+    analysisForced = true; /* Detectors etc. may have changed */
+    analysisTimer->start();
     showRunPanel(false);
     snapshot.clear();
     bool aborted = jabs_abort_requested() || fitAbort;
@@ -956,6 +989,7 @@ void MainWindow::updateWindowTitle()
 void MainWindow::setFilename(const QString &filename)
 {
     MainWindow::filename = filename;
+    analysisForced = true; /* Diagnostics are for this file */
     QFile file(filename);
     QFileInfo fi(file);
     MainWindow::filebasename = fi.baseName();
@@ -1206,3 +1240,20 @@ void MainWindow::on_actionPrevious_detector_triggered()
     ui->comboBox->setCurrentIndex(ui->comboBox->currentIndex() - 1);
 }
 
+
+void MainWindow::analyzeScript()
+{
+    if(running) { /* Session is in use, analyzed when the run finishes */
+        return;
+    }
+    const QString text = ui->editor->toPlainText();
+    if(!analysisForced && text == analyzedText) {
+        return;
+    }
+    analysisForced = false;
+    analyzedText = text;
+    if(!filedirpath.isEmpty()) {
+        QDir::setCurrent(filedirpath); /* Loaded scripts are relative to the script */
+    }
+    ui->editor->setDiagnostics(highlighter->analyze(filename, session != nullptr));
+}

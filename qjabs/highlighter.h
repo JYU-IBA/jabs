@@ -55,49 +55,53 @@
 **
 ****************************************************************************/
 
+
 #ifndef HIGHLIGHTER_H
 #define HIGHLIGHTER_H
 
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
-#include <QRegularExpression>
+#include <QVector>
+#include "codeeditor.h"
 extern "C" {
 #include "script_generic.h"
+#include "script_host.h"
 }
-
 
 QT_BEGIN_NAMESPACE
 class QTextDocument;
 QT_END_NAMESPACE
 
-//! [0]
+/* Highlighting comes from analysis of the whole script (script_analyze()), lines edited since are analyzed alone until the next analysis. */
 class Highlighter : public QSyntaxHighlighter
 {
     Q_OBJECT
 
 public:
     Highlighter(QTextDocument *parent = nullptr);
-    void setSession(const script_session *session);
-    void highlightArgv(int argc, char **argv);
-    void setCommandFormat(QTextCharFormat format);
-    void setVariableFormat(QTextCharFormat format);
-    void setCommentFormat(QTextCharFormat format);
+    void setSession(script_session *session);
+    void setSessionBusy(bool busy); /* Session can not be used, e.g. a script is running */
+    void setClassFormat(script_hl_class cls, const QTextCharFormat &format);
+    QVector<EditorDiagnostic> analyze(const QString &filename, bool check); /* Whole document, diagnostics of this file only */
 
 protected:
     void highlightBlock(const QString &text) override;
 
 private:
-    struct HighlightingRule
-    {
-        QRegularExpression pattern;
-        QTextCharFormat format;
+    struct Span {
+        int start;
+        int length;
+        script_hl_class cls;
     };
-    QList<HighlightingRule> highlightingRules;
-    QTextCharFormat commentFormat;
-    QTextCharFormat commandFormat;
-    QTextCharFormat variableFormat;
-    const script_session *session;
+    struct Line {
+        QString text;
+        QVector<Span> spans;
+    };
+    QVector<Span> analyzeLine(const QString &text) const;
+    QVector<Line> lines;
+    QTextCharFormat formats[SCRIPT_HL_N];
+    script_session *session;
+    bool busy;
 };
-//! [0]
 
 #endif // HIGHLIGHTER_H

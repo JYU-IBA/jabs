@@ -958,7 +958,7 @@ script_command *script_commands_create(script_session *s) {
     c = add(&head, "remove", "Remove something.", NULL, NULL);
     add(&c->subcommands, "reaction", "Remove reaction.", script_remove_reaction, args_remove_reaction);
 
-    c = add(&head, "reset", "Reset something (or everything).", script_reset, NULL);
+    c = add(&head, "reset", "Reset something (or everything, including user defined variables).", script_reset, NULL);
     add(&c->subcommands, "detectors", "Reset detectors.", script_reset_detectors, NULL);
     add(&c->subcommands, "experimental", "Reset experimental spectra.", script_reset_experimental, NULL);
     add(&c->subcommands, "reference", "Reset reference spectrum.", script_reset_reference, NULL);
@@ -1238,6 +1238,9 @@ script_command_status script_reset(script_session *s, script_args *a) { /* a can
         return SCRIPT_COMMAND_FAILURE;
     }
     jibal_gsto_assign_clear_all(s->jibal->gsto);
+    if(s->interp) {
+        script_interp_vars_clear(s->interp);
+    }
     return SCRIPT_COMMAND_SUCCESS;
 }
 

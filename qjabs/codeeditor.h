@@ -60,6 +60,7 @@
 #define CODEEDITOR_H
 
 #include <QPlainTextEdit>
+#include <QVector>
 
 QT_BEGIN_NAMESPACE
 class QPaintEvent;
@@ -69,6 +70,15 @@ class QWidget;
 QT_END_NAMESPACE
 
 class LineNumberArea;
+
+struct EditorDiagnostic {
+    enum Severity {Error, Warning, Note};
+    int line; /* 0-based */
+    int start;
+    int length;
+    Severity severity;
+    QString message;
+};
 
 //![codeeditordefinition]
 
@@ -81,16 +91,26 @@ public:
 
     void lineNumberAreaPaintEvent(QPaintEvent *event);
     int lineNumberAreaWidth();
+    QString lineNumberAreaToolTip(const QPoint &pos) const;
+    void setDiagnostics(const QVector<EditorDiagnostic> &diagnostics); /* Underlined, marked next to line numbers and shown as tooltips */
+    void setDiagnosticColors(const QColor &error, const QColor &warning);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    bool viewportEvent(QEvent *event) override;
 
 private slots:
     void updateLineNumberAreaWidth(int newBlockCount);
     void updateLineNumberArea(const QRect &rect, int dy);
 
 private:
+    QString lineDiagnostics(int line) const;
+    int markerWidth() const;
+    void updateDiagnosticSelections();
     QWidget *lineNumberArea;
+    QVector<EditorDiagnostic> diagnostics;
+    QColor errorColor;
+    QColor warningColor;
 };
 
 //![codeeditordefinition]
@@ -112,6 +132,7 @@ protected:
     {
         codeEditor->lineNumberAreaPaintEvent(event);
     }
+    bool event(QEvent *event) override;
 
 private:
     CodeEditor *codeEditor;

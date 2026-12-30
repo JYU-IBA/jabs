@@ -61,9 +61,11 @@
 #include <QPainter>
 #include <QTextBlock>
 #include <QPalette>
+#include <QHelpEvent>
+#include <QToolTip>
 
 
-CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent)
+CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent), errorColor(Qt::red), warningColor(QColor(0xbf, 0x88, 0x03))
 {
     lineNumberArea = new LineNumberArea(this);
 
@@ -82,7 +84,7 @@ int CodeEditor::lineNumberAreaWidth()
         ++digits;
     }
 
-    int space = 3 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    int space = 3 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits + markerWidth();
     return space;
 }
 
@@ -128,6 +130,21 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
             painter.setPen(perkele.color());
             painter.drawText(0, top, lineNumberArea->width() - 1, fontMetrics().height(),
                              Qt::AlignRight, number);
+            int severity = EditorDiagnostic::Note;
+            for(const EditorDiagnostic &d : diagnostics) {
+                if(d.line == blockNumber && d.severity < severity) {
+                    severity = d.severity;
+                }
+            }
+            if(severity != EditorDiagnostic::Note) {
+                const int r = markerWidth() / 2 - 1;
+                painter.save();
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(severity == EditorDiagnostic::Error ? errorColor : warningColor);
+                painter.drawEllipse(QPoint(r + 2, top + fontMetrics().height() / 2), r, r);
+                painter.restore();
+            }
         }
 
         block = block.next();
@@ -137,3 +154,118 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
     }
 }
 
+
+int CodeEditor::markerWidth() const
+{
+    return fontMetrics().height() / 2 + 4;
+}
+
+void CodeEditor::setDiagnostics(const QVector<EditorDiagnostic> &diagnostics)
+{
+    CodeEditor::diagnostics = diagnostics;
+    updateDiagnosticSelections();
+    lineNumberArea->update();
+}
+
+void CodeEditor::setDiagnosticColors(const QColor &error, const QColor &warning)
+{
+    errorColor = error;
+    warningColor = warning;
+    updateDiagnosticSelections();
+    lineNumberArea->update();
+}
+
+void CodeEditor::updateDiagnosticSelections()
+{
+    QList<QTextEdit::ExtraSelection> selections;
+    for(const EditorDiagnostic &d : diagnostics) {
+        if(d.severity == EditorDiagnostic::Note) {
+            continue;
+        }
+        QTextBlock block = document()->findBlockByNumber(d.line);
+        if(!block.isValid() || block.length() <= 1) {
+            continue;
+        }
+        int start = qMin(d.start, block.length() - 2);
+        int length = qMax(1, qMin(d.length, block.length() - 1 - start)); /* Missing arguments are marked on the last character */
+        QTextEdit::ExtraSelection sel;
+        sel.cursor = QTextCursor(document());
+        sel.cursor.setPosition(block.position() + start);
+        sel.cursor.setPosition(block.position() + start + length, QTextCursor::KeepAnchor);
+        sel.format.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+        sel.format.setUnderlineColor(d.severity == EditorDiagnostic::Error ? errorColor : warningColor);
+        selections.append(sel);
+    }
+    setExtraSelections(selections);
+}
+
+QString CodeEditor::lineDiagnostics(int line) const
+{
+    QStringList messages;
+    for(const EditorDiagnostic &d : diagnostics) {
+        if(d.line != line) {
+            continue;
+        }
+        static const char *prefix[] = {"Error", "Warning", "Note"};
+        messages.append(QString("<b>%1:</b> %2").arg(prefix[d.severity], d.message.toHtmlEscaped()));
+    }
+    return messages.join("<br>");
+}
+
+QString CodeEditor::lineNumberAreaToolTip(const QPoint &pos) const
+{
+    QTextBlock block = firstVisibleBlock();
+    int top = qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+    while(block.isValid()) {
+        int bottom = top + qRound(blockBoundingRect(block).height());
+        if(pos.y() >= top && pos.y() < bottom) {
+            return lineDiagnostics(block.blockNumber());
+        }
+        if(top > pos.y()) {
+            break;
+        }
+        block = block.next();
+        top = bottom;
+    }
+    return QString();
+}
+
+bool CodeEditor::viewportEvent(QEvent *event)
+{
+    if(event->type() == QEvent::ToolTip) {
+        QHelpEvent *help = static_cast<QHelpEvent *>(event);
+        QTextCursor cursor = cursorForPosition(help->pos());
+        const int line = cursor.blockNumber();
+        const int col = cursor.positionInBlock();
+        bool hit = false;
+        for(const EditorDiagnostic &d : diagnostics) {
+            if(d.line == line && d.severity != EditorDiagnostic::Note && col >= d.start - 1 && col <= d.start + qMax(d.length, 1)) {
+                hit = true;
+                break;
+            }
+        }
+        if(hit) {
+            QToolTip::showText(help->globalPos(), lineDiagnostics(line), viewport());
+        } else {
+            QToolTip::hideText();
+            event->ignore();
+        }
+        return true;
+    }
+    return QPlainTextEdit::viewportEvent(event);
+}
+
+bool LineNumberArea::event(QEvent *event)
+{
+    if(event->type() == QEvent::ToolTip) {
+        QHelpEvent *help = static_cast<QHelpEvent *>(event);
+        QString text = codeEditor->lineNumberAreaToolTip(help->pos());
+        if(text.isEmpty()) {
+            QToolTip::hideText();
+        } else {
+            QToolTip::showText(help->globalPos(), text, this);
+        }
+        return true;
+    }
+    return QWidget::event(event);
+}

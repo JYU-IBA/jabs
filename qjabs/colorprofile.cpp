@@ -37,8 +37,19 @@ const QVector<ColorRole> &ColorProfile::roles()
             {"editorBackground", "Background", "Editor", QColor("#ffffff"), QColor("#1e1f22"), true},
             {"editorText", "Text", "Editor", QColor("#000000"), QColor("#d8d8d8"), true},
             {"editorComment", "Comment", "Editor", QColor("#6a7a8a"), QColor("#8c9bab"), false},
+            {"editorKeyword", "Keyword (if, while, for...)", "Editor", QColor("#8e3fb0"), QColor("#c792ea"), false},
             {"editorCommand", "Command", "Editor", QColor("#2a62c9"), QColor("#6495ed"), false},
-            {"editorVariable", "Variable", "Editor", QColor("#b03a48"), QColor("#f08080"), false},
+            {"editorSubcommand", "Subcommand", "Editor", QColor("#2a62c9"), QColor("#6495ed"), false},
+            {"editorProperty", "Property (set energy...)", "Editor", QColor("#b03a48"), QColor("#f08080"), false},
+            {"editorKey", "Option (theta, rough...)", "Editor", QColor("#0b7a75"), QColor("#56b6c2"), false},
+            {"editorVariable", "Variable", "Editor", QColor("#9a5b00"), QColor("#e5a04b"), false},
+            {"editorNamespace", "Namespace (sim.energy...)", "Editor", QColor("#b03a48"), QColor("#f08080"), false},
+            {"editorFunction", "Function", "Editor", QColor("#795e26"), QColor("#dcdcaa"), false},
+            {"editorNumber", "Number", "Editor", QColor("#098658"), QColor("#b5cea8"), false},
+            {"editorUnit", "Unit", "Editor", QColor("#267f99"), QColor("#4ec9b0"), false},
+            {"editorString", "String", "Editor", QColor("#a31515"), QColor("#ce9178"), false},
+            {"editorError", "Error", "Editor", QColor("#e51400"), QColor("#f14c4c"), false},
+            {"editorWarning", "Warning", "Editor", QColor("#bf8803"), QColor("#cca700"), false},
             {"messageBackground", "Background", "Messages", QColor("#ffffff"), QColor("#1e1f22"), true},
             {"messageText", "Text", "Messages", QColor("#000000"), QColor("#d8d8d8"), true},
             {"messageError", "Error", "Messages", QColor("#cc0000"), QColor("#ff6b6b"), false},
@@ -174,6 +185,18 @@ ColorProfile ColorProfile::load(QSettings &settings, const QString &name)
     }
     settings.endGroup();
     settings.endGroup();
+    const QColor bg = p.colors.value("editorBackground");
+    if(bg.isValid() && bg.lightness() < 128) { /* Roles added after the profile was saved get dark defaults */
+        settings.beginGroup("colorProfiles");
+        settings.beginGroup(name);
+        for(const ColorRole &role : roles()) {
+            if(!settings.contains(role.key)) {
+                p.colors[role.key] = role.dark;
+            }
+        }
+        settings.endGroup();
+        settings.endGroup();
+    }
     return p;
 }
 

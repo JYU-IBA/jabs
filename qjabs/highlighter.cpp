@@ -56,109 +56,147 @@
 **
 ****************************************************************************/
 
-#include <QPalette>
+#include <algorithm>
 #include "highlighter.h"
-extern "C" {
-#include "generic.h"
-#include "script_command.h"
+
+static QVector<int> byteToChar(const QString &line) /* Character index of each byte of UTF-8 (and of the end) */
+{
+    QVector<int> map;
+    map.reserve(line.size() + 1);
+    for(int i = 0; i < line.size();) {
+        char32_t cp = line[i].unicode();
+        int n_chars = 1;
+        if(line[i].isHighSurrogate() && i + 1 < line.size() && line[i + 1].isLowSurrogate()) {
+            cp = QChar::surrogateToUcs4(line[i], line[i + 1]);
+            n_chars = 2;
+        }
+        int n_bytes = cp < 0x80 ? 1 : (cp < 0x800 ? 2 : (cp < 0x10000 ? 3 : 4));
+        for(int k = 0; k < n_bytes; k++) {
+            map.append(i);
+        }
+        i += n_chars;
+    }
+    map.append(line.size());
+    return map;
 }
 
 Highlighter::Highlighter(QTextDocument *parent)
-    : QSyntaxHighlighter(parent)
+    : QSyntaxHighlighter(parent), session(nullptr), busy(false)
 {
-    session = nullptr;
 }
 
-void Highlighter::setSession(const script_session *session)
+void Highlighter::setSession(script_session *session)
 {
     Highlighter::session = session;
 }
 
-void Highlighter::highlightBlock(const QString &text)
+void Highlighter::setSessionBusy(bool busy)
 {
-    qsizetype len = text.length();
-    if(len == 0) {
-        setCurrentBlockState(0);
-        return;
-    }
-    int argc = 0;
-    char *s_out;
-    char **argv = string_to_argv(qPrintable(text), &argc, &s_out);
-    if(!argv) {
-        return;
+    Highlighter::busy = busy;
+}
 
+void Highlighter::setClassFormat(script_hl_class cls, const QTextCharFormat &format)
+{
+    if(cls >= 0 && cls < SCRIPT_HL_N) {
+        formats[cls] = format;
     }
-    if(argc == 0) { /* Begins with a comment, the whole line is a comment. */
-        setFormat(0, len, commentFormat);
-    } else {
-        highlightArgv(argc, argv); /* Highlights individual arguments */
-        size_t last_pos = argv[argc - 1] - argv[0] + strlen(argv[argc - 1]); /* Last character, after parsing to argument vector, is this far in one the line */
-        if(last_pos < text.length()) {
-            if(text.at(last_pos) == '"') { /* Argument vector parser changes last quote to '\0', but we don't want to mark it as a comment */
-                last_pos++;
-            }
-            if(last_pos != len) {/* Where the argument vector parser stopped, comments begin */
-                setFormat(last_pos, len - last_pos, commentFormat);
+}
+
+QVector<EditorDiagnostic> Highlighter::analyze(const QString &filename, bool check)
+{
+    QVector<EditorDiagnostic> diagnostics;
+    const QString text = document()->toPlainText();
+    const QByteArray utf8 = text.toUtf8();
+    const QByteArray fn = filename.toUtf8();
+    script_analysis *an = script_analyze(busy ? nullptr : session, utf8.constData(), (size_t)utf8.size(), filename.isEmpty() ? nullptr : fn.constData(), check && !busy);
+    const QStringList textLines = text.split(QChar('\n'));
+    lines.clear();
+    lines.resize(textLines.size());
+    QVector<qsizetype> lineStart; /* Bytes */
+    QVector<QVector<int>> maps;
+    qsizetype pos = 0;
+    for(int i = 0; i < textLines.size(); i++) {
+        lines[i].text = textLines[i];
+        maps.append(byteToChar(textLines[i]));
+        lineStart.append(pos);
+        pos += maps.last().size(); /* Bytes of line and newline */
+    }
+    auto locate = [&](size_t p, int *line, int *col) {
+        int l = (int)(std::upper_bound(lineStart.begin(), lineStart.end(), (qsizetype)p) - lineStart.begin()) - 1;
+        l = qBound(0, l, (int)lines.size() - 1);
+        qsizetype b = qBound((qsizetype)0, (qsizetype)p - lineStart[l], (qsizetype)maps[l].size() - 1);
+        *line = l;
+        *col = maps[l][b];
+    };
+    for(size_t i = 0; an && i < an->n_spans; i++) {
+        const script_hl_span &s = an->spans[i];
+        int l1, c1, l2, c2;
+        locate(s.pos, &l1, &c1);
+        locate(s.pos + s.len, &l2, &c2);
+        for(int l = l1; l <= l2; l++) { /* Spans can continue on the next line */
+            int start = (l == l1) ? c1 : 0;
+            int end = (l == l2) ? c2 : lines[l].text.size();
+            if(end > start) {
+                lines[l].spans.append({start, end - start, s.cls});
             }
         }
     }
-    argv_free(argv, s_out);
-    setCurrentBlockState(0);
-    return;
-}
-
-void Highlighter::highlightArgv(int argc, char **argv) {
-    if(!argc) {
-        return;
-    }
-    if(!session) {
-        return;
-    }
-    const script_command *cmds = session->commands;
-    const script_command *c_parent = NULL;
-    const char *argv_start = argv[0];
-    while(argc && cmds) {
-        const script_command *c = script_command_find(cmds, argv[0]);
-        //qDebug() << "Parsing" << argv[0] << "first of cmds is" << cmds->name << cmds;
-        if(!c) {
-            argc--;
-            argv++;
+    for(const script_diag *d = an ? an->diags : nullptr; d; d = d->next) {
+        if(QString::fromUtf8(d->filename ? d->filename : "") != filename) { /* Loaded scripts */
             continue;
         }
-        while(c) { /* Subcommand found */
-            size_t arg_len = strlen(argv[0]);
-            if(c->prop) {
-                setFormat(argv[0] - argv_start, arg_len, variableFormat);
-            } else if(c->f) {
-                setFormat(argv[0] - argv_start, arg_len, commandFormat);
-            }
-            if(c->subcommands) {
-                setFormat(argv[0] - argv_start, arg_len, commandFormat);
-                argc--;
-                argv++;
-                cmds = c->subcommands;
-                c_parent = c;
-                break;
-            } else {
-                argc--;
-                argv++;
-                c = NULL;
-            }
+        int l1, c1, l2, c2;
+        locate(d->loc.pos, &l1, &c1);
+        locate(d->loc.pos + d->loc.len, &l2, &c2);
+        EditorDiagnostic diag;
+        diag.line = l1;
+        diag.start = c1;
+        diag.length = (l2 == l1) ? c2 - c1 : lines[l1].text.size() - c1;
+        diag.severity = d->severity == SCRIPT_DIAG_ERROR ? EditorDiagnostic::Error : (d->severity == SCRIPT_DIAG_WARNING ? EditorDiagnostic::Warning : EditorDiagnostic::Note);
+        diag.message = QString::fromUtf8(d->msg);
+        diagnostics.append(diag);
+    }
+    script_analysis_free(an);
+    rehighlight();
+    return diagnostics;
+}
+
+QVector<Highlighter::Span> Highlighter::analyzeLine(const QString &text) const
+{
+    QVector<Span> spans;
+    const QByteArray utf8 = text.toUtf8();
+    script_analysis *an = script_analyze(busy ? nullptr : session, utf8.constData(), (size_t)utf8.size(), nullptr, 0);
+    if(!an) {
+        return spans;
+    }
+    const QVector<int> map = byteToChar(text);
+    for(size_t i = 0; i < an->n_spans; i++) {
+        const script_hl_span &s = an->spans[i];
+        int start = map[qMin((qsizetype)s.pos, map.size() - 1)];
+        int end = map[qMin((qsizetype)(s.pos + s.len), map.size() - 1)];
+        if(end > start) {
+            spans.append({start, end - start, s.cls});
         }
     }
+    script_analysis_free(an);
+    return spans;
 }
 
-void Highlighter::setCommandFormat(QTextCharFormat format)
+void Highlighter::highlightBlock(const QString &text)
 {
-    commandFormat = format;
-}
-
-void Highlighter::setVariableFormat(QTextCharFormat format)
-{
-    variableFormat = format;
-}
-
-void Highlighter::setCommentFormat(QTextCharFormat format)
-{
-    commentFormat = format;
+    if(text.isEmpty()) {
+        return;
+    }
+    const int n = currentBlock().blockNumber();
+    QVector<Span> local;
+    const QVector<Span> *spans;
+    if(n >= 0 && n < lines.size() && lines[n].text == text) {
+        spans = &lines[n].spans;
+    } else { /* Edited since analysis */
+        local = analyzeLine(text);
+        spans = &local;
+    }
+    for(const Span &s : *spans) {
+        setFormat(s.start, s.length, formats[s.cls]);
+    }
 }
