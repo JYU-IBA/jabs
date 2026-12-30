@@ -1888,6 +1888,7 @@ static const struct help_topic topics[] = {
              "\"-\" is the lower energy solution), kin_nra(\"2H\", \"16O\", \"1H\", theta, E [, Q]) (product energy, Q from masses\n"
              "unless given), e.g. print 2MeV*kin_rbs(\"4He\", \"197Au\", 165deg). Cross sections: sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV\n"
              "[, \"model\"]), sigma_erd(...).\n"
+             "Spectra: counts(low, high [, \"exp\"|\"sim\"|\"ref\"] [, detector]) (channels or energies, like roi), channel(E), energy(ch).\n"
              "User functions:\n"
              "  sq(x) = x*x                      Evaluated at each call, may use variables and namespaces (\"show user\").\n"
              "  OSi() = sample.layer[2].conc[\"O\"]/sample.layer[2].conc[\"Si\"]\n"

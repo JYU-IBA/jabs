@@ -90,3 +90,11 @@ set det tail_flat 0.03/MeV
 if(abs(fitvar.det1_tail_flat*1keV/3e-5 - 1) > 1e-12) {
     exit error "tail_flat is " . fitvar.det1_tail_flat
 }
+
+# Counts in a range (like roi), by channels or energies, calibration of a detector by number or name
+if(counts(1060, 1092) != 27822 || counts(energy(1060), energy(1093) - 1eV) != counts(1060, 1092) || counts(1060, 1092, "exp", "A") != counts(1060, 1092) || channel(energy(1060)) != 1060 || channel(energy(1060) - 1eV, "A") != 1059) {
+    exit error "counts, energy or channel is wrong"
+}
+if(abs(counts(1060, 1092, "sim")/counts(1060, 1092) - 1) > 0.2) {
+    exit error "simulated counts are far from experimental: " . counts(1060, 1092, "sim")
+}

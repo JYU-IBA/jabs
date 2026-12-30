@@ -21,6 +21,9 @@
 #include "reaction.h"
 #include "screening.h"
 #include "simulation.h"
+#include "fit.h"
+#include "detector.h"
+#include "script_props.h"
 #include "script_functions.h"
 
 #define SET_ERR(...) snprintf(err, SCRIPT_ERR_LEN, __VA_ARGS__)
@@ -295,6 +298,139 @@ static int fn_sigma_erd(script_interp *in, const script_value *a, size_t n, scri
     return fn_sigma(in, a, n, out, err, REACTION_ERD);
 }
 
+/* counts(), channel(), energy(): spectra and calibration of a detector */
+
+static int arg_detector(script_interp *in, const script_value *a, size_t n, size_t i_arg, const detector **det, size_t *i_det, char *err) { /* Optional, default first detector */
+    script_session *s = script_interp_host_ctx(in);
+    if(!s || !s->fit || !s->fit->sim || s->fit->sim->n_det == 0) {
+        SET_ERR("no detectors");
+        return -1;
+    }
+    *i_det = 0;
+    if(n > i_arg && script_ns_det_index(s, &a[i_arg], i_det, err)) {
+        return -1;
+    }
+    *det = sim_det(s->fit->sim, *i_det);
+    return 0;
+}
+
+static size_t detector_n_channels(const detector *det) { /* Channels after compression */
+    size_t compress = det->compress ? det->compress : 1;
+    return (det->channels + compress - 1) / compress;
+}
+
+static int channel_of_energy(const detector *det, double E, size_t n_channels, size_t *ch, char *err) { /* Channel containing E, calibration must be monotonous */
+    if(n_channels == 0 || E < detector_calibrated(det, JIBAL_ANY_Z, 0) || E >= detector_calibrated(det, JIBAL_ANY_Z, n_channels)) {
+        SET_ERR("%g keV is outside of the calibration (channels 0 to %zu, %g keV to %g keV)", E / C_KEV, n_channels ? n_channels - 1 : 0,
+                detector_calibrated(det, JIBAL_ANY_Z, 0) / C_KEV, n_channels ? detector_calibrated(det, JIBAL_ANY_Z, n_channels) / C_KEV : 0.0);
+        return -1;
+    }
+    size_t lo = 0, hi = n_channels; /* E(lo) <= E < E(hi) */
+    while(hi - lo > 1) {
+        size_t mid = lo + (hi - lo) / 2;
+        if(detector_calibrated(det, JIBAL_ANY_Z, mid) <= E) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    *ch = lo;
+    return 0;
+}
+
+static int arg_channel(const detector *det, const script_value *v, size_t n_channels, size_t *ch, int *is_energy, char *err) { /* Channel number or energy (if is_energy is not NULL) */
+    script_quantity q;
+    if(script_value_to_quantity(v, &q, err)) {
+        return -1;
+    }
+    if(is_energy && script_dim_equal(q.dim, script_dim_energy)) {
+        *is_energy = 1;
+        return channel_of_energy(det, q.value, n_channels, ch, err);
+    }
+    if(is_energy) {
+        *is_energy = 0;
+    }
+    if(!script_dim_is_none(q.dim) || q.value < 0.0 || q.value != floor(q.value)) {
+        SET_ERR("expected a channel number (an integer from 0)%s", is_energy ? " or an energy" : "");
+        return -1;
+    }
+    *ch = (size_t)q.value;
+    return 0;
+}
+
+static int fn_counts(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* counts(low, high [, "exp"|"sim"|"ref"] [, detector]) */
+    const detector *det;
+    size_t i_det;
+    if(arg_detector(in, a, n, 3, &det, &i_det, err)) {
+        return -1;
+    }
+    script_session *s = script_interp_host_ctx(in);
+    char *which = n > 2 ? script_value_to_string(&a[2]) : strdup("exp");
+    const jabs_histogram *h = NULL;
+    int ok = 1;
+    if(strcmp(which, "exp") == 0) {
+        h = fit_data_exp(s->fit, i_det);
+    } else if(strcmp(which, "sim") == 0) {
+        h = fit_data_histo_sum(s->fit, i_det);
+    } else if(strcmp(which, "ref") == 0) {
+        h = s->fit->ref;
+    } else {
+        ok = 0;
+    }
+    if(!ok || !h) {
+        if(ok) {
+            SET_ERR("no %s spectrum%s", strcmp(which, "exp") == 0 ? "experimental" : (strcmp(which, "sim") == 0 ? "simulated" : "reference"),
+                    strcmp(which, "ref") == 0 ? "" : " for this detector");
+        } else {
+            SET_ERR("spectrum is \"exp\", \"sim\" or \"ref\", not \"%s\"", which);
+        }
+        free(which);
+        return -1;
+    }
+    free(which);
+    size_t low, high;
+    int e_low, e_high;
+    if(arg_channel(det, &a[0], h->n, &low, &e_low, err) || arg_channel(det, &a[1], h->n, &high, &e_high, err)) {
+        return -1;
+    }
+    if(e_low != e_high) {
+        SET_ERR("give both limits as channels or both as energies");
+        return -1;
+    }
+    if(low > high) {
+        SET_ERR("low limit (channel %zu) is above high limit (channel %zu)", low, high);
+        return -1;
+    }
+    if(high >= h->n) {
+        SET_ERR("channel %zu is beyond the spectrum (channels 0 to %zu)", high, h->n ? h->n - 1 : 0);
+        return -1;
+    }
+    *out = script_value_dimensionless(jabs_histogram_roi(h, low, high));
+    return 0;
+}
+
+static int fn_channel(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* channel(E [, detector]) */
+    const detector *det;
+    size_t i_det, ch;
+    double E;
+    if(arg_detector(in, a, n, 1, &det, &i_det, err) || arg_dim(&a[0], script_dim_energy, "an energy", &E, err) ||
+       channel_of_energy(det, E, detector_n_channels(det), &ch, err)) {
+        return -1;
+    }
+    *out = script_value_dimensionless((double)ch);
+    return 0;
+}
+
+static int fn_energy(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* energy(channel [, detector]) */
+    const detector *det;
+    size_t i_det, ch;
+    if(arg_detector(in, a, n, 1, &det, &i_det, err) || arg_channel(det, &a[0], detector_n_channels(det), &ch, NULL, err)) {
+        return -1;
+    }
+    *out = script_value_number(detector_calibrated(det, JIBAL_ANY_Z, ch), script_dim_energy);
+    return 0;
+}
+
 void script_functions_register(script_interp *in) {
     script_interp_register_function(in, "mass", 1, 1, fn_mass, "mass(\"isotope\")",
                                     "Mass of an isotope (\"28Si\") or average mass of an element (\"Si\")");
@@ -307,6 +443,12 @@ void script_functions_register(script_interp *in) {
                                     "Differential cross section (lab) of elastic scattering of isotope m1 from isotope m2 at angle theta, beam energy E. Model is one of the cross section models (Rutherford, Andersen, LEcuyer, Universal, ThomasFermi, NLH), by default that of \"set cs_rbs\". E.g. sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV)");
     script_interp_register_function(in, "sigma_erd", 4, 5, fn_sigma_erd, "sigma_erd(m1, m2, theta, E [, \"model\"])",
                                     "Differential cross section (lab) of isotope m2 recoiled by isotope m1 to angle theta (below 90 deg), beam energy E. Model as in sigma_rbs, by default that of \"set cs_erd\"");
+    script_interp_register_function(in, "counts", 2, 4, fn_counts, "counts(low, high [, \"spectrum\"] [, detector])",
+                                    "Number of counts in channels low to high (both included), like the roi command. Limits are channel numbers or energies (e.g. counts(1800keV, 1900keV), converted with the calibration of the detector). Spectrum is \"exp\" (default), \"sim\" or \"ref\", detector a number or a name (default 1). Simulated counts do not change in err()");
+    script_interp_register_function(in, "channel", 1, 2, fn_channel, "channel(E [, detector])",
+                                    "Channel containing energy E (calibration of the detector, default 1)");
+    script_interp_register_function(in, "energy", 1, 2, fn_energy, "energy(channel [, detector])",
+                                    "Energy of the low edge of a channel (calibration of the detector, default 1)");
     script_interp_register_function(in, "kin_nra", 5, 6, fn_kin_nra, "kin_nra(incident, target, product, theta, E [, Q])",
                                     "Energy of the product of a nuclear reaction at angle theta, beam energy E. Isotopes, e.g. kin_nra(\"2H\", \"16O\", \"1H\", 150deg, 900keV). The residual follows from conservation of Z and A, Q from masses unless given (e.g. for excited states)");
 }

@@ -712,7 +712,7 @@ static const script_prop *prop_find(const char *ns, const char *name) {
     return NULL;
 }
 
-static int det_index(script_session *s, const script_value *v, size_t *i, char *err) {
+int script_ns_det_index(script_session *s, const script_value *v, size_t *i, char *err) {
     simulation *sim = s->fit->sim;
     if(v->type == SCRIPT_VALUE_STRING) {
         for(size_t j = 0; j < sim->n_det; j++) {
@@ -762,7 +762,7 @@ static const script_prop *ns_resolve(script_session *s, const script_path_segmen
         return NULL;
     }
     *i = 0;
-    if(indexed && det_index(s, &path[0].index[0], i, err)) {
+    if(indexed && script_ns_det_index(s, &path[0].index[0], i, err)) {
         return NULL;
     }
     return p;
