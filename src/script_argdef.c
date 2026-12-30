@@ -1291,6 +1291,8 @@ static int printed_already(printed *p, const script_keydef *keys) {
     return 0;
 }
 
+#define KEY_COLUMN_WIDTH 36
+
 static void print_keys(const script_argdef *defs, int depth, printed *p) {
     for(const script_argdef *d = defs; d && d->type != SCRIPT_ARGT_END && depth < 4; d++) {
         if(d->type == SCRIPT_ARGT_ALT) {
@@ -1307,9 +1309,14 @@ static void print_keys(const script_argdef *defs, int depth, printed *p) {
                 continue;
             }
             char *v = script_args_usage(k->args);
-            char left[128];
-            snprintf(left, sizeof(left), "%s%s%s", k->key, v[0] ? " " : "", v);
-            jabs_message(MSG_INFO, "%*s  %-36s %s\n", depth * 2, "", left, k->help ? k->help : "");
+            const char *help = k->help ? k->help : "";
+            int width = KEY_COLUMN_WIDTH - depth * 2; /* Same help column at every depth */
+            int len = (int)(strlen(k->key) + (v[0] ? 1 + strlen(v) : 0));
+            if(len <= width || !help[0]) {
+                jabs_message(MSG_INFO, "%*s  %s%s%-*s %s\n", depth * 2, "", k->key, v[0] ? " " : "", width - (int)strlen(k->key) - (v[0] ? 1 : 0), v, help);
+            } else { /* Help on the next line */
+                jabs_message(MSG_INFO, "%*s  %s %s\n  %*s %s\n", depth * 2, "", k->key, v, KEY_COLUMN_WIDTH, "", help);
+            }
             free(v);
         }
         for(const script_keydef *k = d->keys; k->key || k->args; k++) {

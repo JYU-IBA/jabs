@@ -214,6 +214,40 @@ int script_check_command(const script_session *s, script_interp *in, const scrip
     return status == SCRIPT_COMMAND_FAILURE ? 1 : 0;
 }
 
+void script_args_print_examples(const script_command *c) {
+    if(!c->examples) {
+        return;
+    }
+    int width = 0;
+    for(const char *line = c->examples; *line;) {
+        const char *end = strchr(line, '\n');
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        const char *hash = memchr(line, '#', len);
+        size_t code_len = hash ? (size_t)(hash - line) : len;
+        while(code_len && line[code_len - 1] == ' ') {
+            code_len--;
+        }
+        width = JABS_MAX(width, (int)code_len);
+        line += len + (end ? 1 : 0);
+    }
+    jabs_message(MSG_INFO, "Examples:\n");
+    for(const char *line = c->examples; *line;) {
+        const char *end = strchr(line, '\n');
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        const char *hash = memchr(line, '#', len);
+        size_t code_len = hash ? (size_t)(hash - line) : len;
+        while(code_len && line[code_len - 1] == ' ') {
+            code_len--;
+        }
+        if(hash) {
+            jabs_message(MSG_INFO, "  %-*.*s  %.*s\n", width, (int)code_len, line, (int)(len - (size_t)(hash - line)), hash);
+        } else {
+            jabs_message(MSG_INFO, "  %.*s\n", (int)code_len, line);
+        }
+        line += len + (end ? 1 : 0);
+    }
+}
+
 void script_args_print_help(const script_command *c, const char *path) {
     char *usage = script_args_usage(c->args);
     jabs_message(MSG_INFO, "Usage: %s%s%s\n", path, usage[0] ? " " : "", usage);
@@ -222,6 +256,7 @@ void script_args_print_help(const script_command *c, const char *path) {
         jabs_message(MSG_INFO, "%s\n", c->help_text);
     }
     script_args_print_keys(c->args);
+    script_args_print_examples(c);
     if(c->subcommands) {
         jabs_message(MSG_INFO, "Subcommands:\n");
         script_commands_print(c->subcommands);

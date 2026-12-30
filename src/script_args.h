@@ -30,7 +30,8 @@ script_command_status script_command_run(script_session *s, const script_stmt *s
 int script_check_command(const script_session *s, script_interp *in, const script_names *names, const script_stmt *stmt, const char *filename, script_diag **diags,
                          script_arg_role *roles, void (*visit)(const struct script_command *c, const script_args *a, void *data), void *data);
 
-void script_args_print_help(const struct script_command *c, const char *path); /* Usage and keys */
+void script_args_print_help(const struct script_command *c, const char *path); /* Usage, keys and examples */
+void script_args_print_examples(const struct script_command *c);
 
 #ifdef __cplusplus
 }

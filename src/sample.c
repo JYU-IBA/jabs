@@ -767,7 +767,7 @@ static const script_keydef sample_keys[] = {
         {.key = "yield_slope", .args = sample_yield_slope_args, .after_entry = 1, .help = "Yield correction slope (per tfu)"},
         {.key = "bragg", .args = sample_bragg_args, .after_entry = 1, .help = "Stopping correction factor"},
         {.key = "stragg", .args = sample_stragg_args, .after_entry = 1, .help = "Straggling correction factor"},
-        {.key = "density", .args = sample_density_args, .after_entry = 1, .help = "Density of the layer (for thickness in length units)"},
+        {.key = "density", .args = sample_density_args, .after_entry = 1, .help = "Density of the layer, used to show the thickness in nm"},
         {0}
 };
 

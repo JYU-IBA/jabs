@@ -12,3 +12,7 @@ set(CMAKE_C_STANDARD 99)
 add_executable(script_core_test script_core_test.c)
 target_link_libraries(script_core_test PRIVATE jabsscript "$<$<BOOL:${UNIX}>:m>")
 add_test(NAME script_core COMMAND script_core_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+
+add_executable(command_examples_test command_examples_test.c)
+target_link_libraries(command_examples_test PRIVATE jabsobjects)
+add_test(NAME command_examples COMMAND command_examples_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

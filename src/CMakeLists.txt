@@ -40,8 +40,7 @@ add_library(jabsscript STATIC
 target_include_directories(jabsscript PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(jabsscript PRIVATE "$<$<BOOL:${UNIX}>:m>")
 
-add_executable(jabs
-        main.c
+add_library(jabsobjects OBJECT
         sample.c brick.c ion.c simulation.c reaction.c options.c
         spectrum.c fit.c fit_params.c rotate.c detector.c jabs.c
         roughness.c  script.c  generic.c message.c aperture.c
@@ -53,6 +52,25 @@ add_executable(jabs
         "$<$<BOOL:${JABS_PLUGINS}>:plugin.c>"
         "$<$<BOOL:${WIN32}>:win_compat.c>"
         )
+target_include_directories(jabsobjects PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" ${GETOPT_INCLUDE_DIR})
+target_link_libraries(jabsobjects
+    PUBLIC jibal
+    PUBLIC GSL::gsl
+    PUBLIC LibXml2::LibXml2
+    PUBLIC "$<$<BOOL:${UNIX}>:m>"
+    PUBLIC ${GETOPT_LIBRARY} gitwatcher
+    PUBLIC jabsscript
+    )
+if(OpenMP_C_FOUND)
+    target_link_libraries(jabsobjects PUBLIC OpenMP::OpenMP_C)
+endif()
+if(READLINE_FOUND)
+    target_link_libraries(jabsobjects PUBLIC readline)
+    add_compile_definitions(_READLINE)
+endif()
+
+add_executable(jabs main.c)
+target_link_libraries(jabs PRIVATE jabsobjects)
 
 add_executable(amsel amsel.c ms.c)
 target_link_libraries(amsel PRIVATE jibal PRIVATE GSL::gsl)
@@ -62,28 +80,6 @@ add_executable(stop_accuracy EXCLUDE_FROM_ALL
         "$<$<BOOL:${WIN32}>:win_compat.c>"
         )
 target_link_libraries(stop_accuracy PRIVATE jibal PRIVATE GSL::gsl PRIVATE jabsscript PRIVATE "$<$<BOOL:${UNIX}>:m>")
-
-target_include_directories(jabs PRIVATE ${GETOPT_INCLUDE_DIR})
-
-
-target_link_libraries(jabs
-    PRIVATE jibal
-    PRIVATE GSL::gsl
-    PRIVATE LibXml2::LibXml2
-    PRIVATE "$<$<BOOL:${UNIX}>:m>"
-    ${GETOPT_LIBRARY} gitwatcher
-    PRIVATE jabsscript
-    )
-
-
-if(OpenMP_C_FOUND)
-    target_link_libraries(jabs PUBLIC OpenMP::OpenMP_C)
-endif()
-
-if(READLINE_FOUND)
-    target_link_libraries(jabs PUBLIC readline)
-    add_compile_definitions(_READLINE)
-endif()
 
 install(TARGETS jabs RUNTIME DESTINATION bin)
 

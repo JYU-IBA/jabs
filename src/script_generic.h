@@ -74,6 +74,7 @@ typedef struct script_command {
     const struct script_argdef *args; /* Arguments of f, terminated by SCRIPT_ARGT_END. NULL: no arguments. */
     struct script_argdef *args_owned; /* Generated, e.g. for properties */
     const struct script_prop *prop; /* Generated commands of properties */
+    const char *examples; /* Static, one example per line, explanation after '#'. Checked by command_examples_test. */
     struct script_command *subcommands;
     struct script_command *next;
 } script_command;

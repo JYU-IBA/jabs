@@ -880,48 +880,73 @@ script_command *script_commands_create(script_session *s) {
 #endif
 
     script_command *c_set = add(&head, "set", "Set something.", NULL, NULL);
-    add(&c_set->subcommands, "aperture", "Set aperture.", script_set_aperture, aperture_spec);
+    add(&c_set->subcommands, "aperture", "Set beam aperture.", script_set_aperture, aperture_spec)->examples =
+        "set aperture circle diameter 2mm             # Beam aperture\n"
+        "set aperture rectangle width 1mm height 3mm\n"
+        "set aperture none";
     add(&c_set->subcommands, "charge", "Set charge (fluence).", script_set_charge, args_charge);
     add(&c_set->subcommands, "verbosity", "Set verbosity.", script_set_verbosity, args_verbosity);
     c = add(&c_set->subcommands, "channeling", "Set channeling yield correction (i.e. last layer yield).", NULL, NULL);
     add(&c->subcommands, "yield", "Set channeling yield (constant).", script_set_channeling_yield, args_number);
     add(&c->subcommands, "slope", "Set channeling yield (depth) slope, unit 1/tfu.", script_set_channeling_slope, args_number);
-    add(&c_set->subcommands, "detector", "Set detector properties.", script_set_detector, args_set_detector);
+    add(&c_set->subcommands, "detector", "Set detector properties.", script_set_detector, args_set_detector)->examples =
+        "set detector theta 165deg phi 0deg solid 5msr     # Geometry, several properties at once\n"
+        "set detector resolution 15keV                     # Energy resolution (FWHM)\n"
+        "set detector calibration slope 2keV offset 10keV  # Linear calibration, energy per channel and offset\n"
+        "set detector calibration H slope 1.9keV           # Separate calibration for hydrogen\n"
+        "set detector foil C 1000tfu                       # Foil in front of the detector\n"
+        "set detector 2 theta 150deg                       # Detector number 2, see \"add detector\"";
     add(&c_set->subcommands, "ion", "Set incident ion (isotope).", script_set_ion, args_isotope);
     c = add(&c_set->subcommands, "fit", "Set fit related things.", NULL, NULL);
     add(&c->subcommands, "double", "Two-phase fitting.", script_set_fit_double, NULL);
     add(&c->subcommands, "normal", "Normal fitting (same as slow).", script_set_fit_slow, NULL);
     add(&c->subcommands, "slow", "One phase fitting (slow phase only).", script_set_fit_slow, NULL);
     add(&c->subcommands, "fast", "One phase fitting (fast phase only).", script_set_fit_fast, NULL);
-    add(&c_set->subcommands, "sample", "Set sample.", script_set_sample, sample_spec);
+    add(&c_set->subcommands, "sample", "Set sample.", script_set_sample, sample_spec)->examples =
+        "set sample Au 30tfu Si 20000tfu                           # 30 tfu (1e15 at/cm2) of Au on Si\n"
+        "set sample Au 30tfu rough 20tfu SiO2 6500tfu Si 20000tfu  # Rough Au layer (gamma distribution, standard deviation 20 tfu)\n"
+        "set sample Au 300tfu density 19.3g/cm3 Si 20000tfu        # Density is used to show the thickness in nm\n"
+        "set sample nosimplify SiO2 6500tfu Si 20000tfu            # Materials are not split to elements\n"
+        "t = 30tfu; set sample Au t Si 20000tfu                   # Thickness of Au from a variable";
     c = add(&c_set->subcommands, "simulation", "Set simulation related things.", NULL, NULL);
     add(&c->subcommands, "defaults", "Set default calculation parameters.", script_set_simulation_defaults, NULL);
     add(&c->subcommands, "brisk", "Set slightly faster calculation parameters.", script_set_simulation_brisk, NULL);
     add(&c->subcommands, "fast", "Set fast calculation parameters.", script_set_simulation_fast, NULL);
     add(&c->subcommands, "accurate", "Set the most accurate calculation parameters.", script_set_simulation_accurate, NULL);
     add(&c->subcommands, "improved", "Set more accurate calculation parameters.", script_set_simulation_improved, NULL);
-    add(&c_set->subcommands, "stopping", "Set (assign) stopping or straggling.", script_set_stopping, args_stopping);
+    add(&c_set->subcommands, "stopping", "Set (assign) stopping or straggling.", script_set_stopping, args_stopping)->examples =
+        "set stopping srim2013 He Si O  # Stopping file srim2013 for He in Si and O, see \"show stopping\"";
     script_command_list_add_command(&c_set->subcommands, prop_commands(PROP_COMMANDS_SET));
 
     c = add(&head, "load", "Load something.", NULL, NULL);
-    add(&c->subcommands, "experimental", "Load an experimental spectrum.", script_load_experimental, args_detector_file);
+    add(&c->subcommands, "experimental", "Load an experimental spectrum.", script_load_experimental, args_detector_file)->examples =
+        "load exp \"spectrum.dat\"     # Spectrum of detector 1\n"
+        "load exp 2 \"spectrum2.dat\"  # Spectrum of detector 2";
     add(&c->subcommands, "reference", "Load a reference spectrum.", script_load_reference, args_file);
-    add(&c->subcommands, "script", "Load (run) a script.", script_load_script, args_file);
-    add(&c->subcommands, "sample", "Load a sample.", script_load_sample, args_file);
+    add(&c->subcommands, "script", "Load (run) a script.", script_load_script, args_file)->examples =
+        "load script \"detector.jbs\"  # Run commands of another script";
+    add(&c->subcommands, "sample", "Load a sample.", script_load_sample, args_file)->examples =
+        "load sample \"sample.txt\"  # Sample as a table, see \"save sample\"";
     c2 = add(&c->subcommands, "reaction", "Load a reaction from R33 file.", script_load_reaction, args_load_reaction);
+    c2->examples =
+        "load reaction \"reaction.r33\"           # Reaction from an R33 file\n"
+        "load reaction \"reaction.r33\" max 3MeV  # Used up to 3 MeV";
 #ifdef JABS_PLUGINS
     add(&c2->subcommands, "plugin", "Load a reaction from a plugin.", script_load_reaction_plugin, args_load_reaction_plugin);
 #else
     (void) c2;
 #endif
-    add(&c->subcommands, "roughness", "Load layer thickness table (roughness) from a file.", script_load_roughness, args_load_roughness);
+    add(&c->subcommands, "roughness", "Load layer thickness table (roughness) from a file.", script_load_roughness, args_load_roughness)->examples =
+        "load roughness 1 \"roughness.txt\"  # Thickness distribution of layer 1, columns thickness (tfu) and weight";
 
     c = add(&head, "show", "Show information on things.", NULL, NULL);
     add(&c->subcommands, "aperture", "Show aperture.", script_show_aperture, NULL);
     add(&c->subcommands, "calc_params", "Show calculation parameters.", script_show_calc_params, NULL);
     add(&c->subcommands, "detector", "Show detector.", script_show_detector, args_detector_optional);
     c2 = add(&c->subcommands, "fit", "Show fit results.", script_show_fit, NULL);
-    add(&c2->subcommands, "variables", "Show possible fit variables.", script_show_fit_variables, args_show_fit_variables);
+    add(&c2->subcommands, "variables", "Show possible fit variables.", script_show_fit_variables, args_show_fit_variables)->examples =
+        "show fit variables          # All variables that can be fitted\n"
+        "show fit variables *calib*  # Matching a pattern";
     add(&c2->subcommands, "ranges", "Show fit ranges.", script_show_fit_ranges, NULL);
     add(&c2->subcommands, "correlation", "Show fit parameter correlations.", script_show_fit_correlation, NULL);
     add(&c->subcommands, "reaction", "Show reaction.", script_show_reaction, args_reaction_number);
@@ -941,24 +966,41 @@ script_command *script_commands_create(script_session *s) {
     add(&c->subcommands, "calibrations", "Save detector calibrations.", script_save_calibrations, args_file);
     add(&c->subcommands, "sample", "Save sample.", script_save_sample, args_file);
     add(&c->subcommands, "simulation", "Save simulation.", script_save_simulation, args_file);
-    add(&c->subcommands, "spectra", "Save spectra.", script_save_spectra, args_detector_file);
+    add(&c->subcommands, "spectra", "Save spectra.", script_save_spectra, args_detector_file)->examples =
+        "save spectra \"spectra.csv\"    # Spectra of detector 1\n"
+        "save spectra 2 \"spectra2.csv\"  # Spectra of detector 2";
 
     c = add(&head, "test", "Test something.", NULL, NULL);
-    add(&c->subcommands, "reference", "Test simulated spectrum against reference spectrum.", script_test_reference, args_test_reference);
-    add(&c->subcommands, "roi", "Test if simulated (or experimental) ROI sum is within relative tolerance.", script_test_roi, args_test_roi);
+    add(&c->subcommands, "reference", "Test simulated spectrum against reference spectrum.", script_test_reference, args_test_reference)->examples =
+        "test reference [200:1000] 5e-3  # Simulated spectrum in channels 200-1000 matches the reference spectrum";
+    add(&c->subcommands, "roi", "Test if simulated (or experimental) ROI sum is within relative tolerance.", script_test_roi, args_test_roi)->examples =
+        "test roi [100:450] 1.92e8 1e-2  # Sum of simulated counts in channels 100-450 is 1.92e8 within 1 %";
 
     c = add(&head, "add", "Add something.", NULL, NULL);
     c2 = add(&c->subcommands, "detector", "Add a detector.", NULL, NULL);
     add(&c2->subcommands, "default", "Add a default detector.", script_add_detector_default, NULL);
     c2 = add(&c->subcommands, "fit", "Add something related to fit.", NULL, NULL);
-    add(&c2->subcommands, "range", "Add a fit range", script_add_fit_range, args_ranges);
-    add(&c->subcommands, "reaction", "Add a reaction.", script_add_reaction, reaction_spec);
-    add(&c->subcommands, "reactions", "Add reactions (of some type).", script_add_reactions, reaction_type_optional_spec);
+    add(&c2->subcommands, "range", "Add a fit range", script_add_fit_range, args_ranges)->examples =
+        "add fit range [200:449] [450:700]  # Channels 200-449 and 450-700\n"
+        "add fit range 2 [100:300]          # Channels of detector 2";
+    add(&c->subcommands, "reaction", "Add a reaction.", script_add_reaction, reaction_spec)->examples =
+        "add reaction RBS 197Au                        # Scattering from 197Au\n"
+        "add reaction RBS 16O cs Andersen max 1.769MeV  # Andersen cross section, incident ion energy up to 1.769 MeV\n"
+        "add reaction ERD 1H                            # Recoils of 1H\n"
+        "add reaction FILE \"reaction.r33\"               # Reaction from an R33 file";
+    add(&c->subcommands, "reactions", "Add reactions (of some type).", script_add_reactions, reaction_type_optional_spec)->examples =
+        "add reactions RBS  # RBS reactions for all isotopes in the sample\n"
+        "add reactions ERD  # ERD reactions";
 
     c = add(&head, "remove", "Remove something.", NULL, NULL);
-    add(&c->subcommands, "reaction", "Remove reaction.", script_remove_reaction, args_remove_reaction);
+    add(&c->subcommands, "reaction", "Remove reaction.", script_remove_reaction, args_remove_reaction)->examples =
+        "remove reaction 2        # Reaction number 2, see \"show reactions\"\n"
+        "remove reaction RBS 16O";
 
     c = add(&head, "reset", "Reset something (or everything, including user defined variables).", script_reset, NULL);
+    c->examples =
+        "reset            # Everything, including user defined variables\n"
+        "reset reactions  # Only reactions";
     add(&c->subcommands, "detectors", "Reset detectors.", script_reset_detectors, NULL);
     add(&c->subcommands, "experimental", "Reset experimental spectra.", script_reset_experimental, NULL);
     add(&c->subcommands, "reference", "Reset reference spectrum.", script_reset_reference, NULL);
@@ -968,14 +1010,18 @@ script_command *script_commands_create(script_session *s) {
     add(&c->subcommands, "sample", "Reset sample.", script_reset_sample, NULL);
     add(&c->subcommands, "stopping", "Reset stopping assignments.", script_reset_stopping, NULL);
 
-    add(&head, "fit", "Do a fit.", script_fit, args_fit);
+    add(&head, "fit", "Do a fit.", script_fit, args_fit)->examples =
+        "fit fluence                 # Fit one variable\n"
+        "fit *calib*,fluence,thick1  # Wildcards * and ?, see \"show fit variables\"";
 
     c = add(&head, "enable", "Set boolean variable to true.", NULL, NULL);
     script_command_list_add_command(&c->subcommands, prop_commands(PROP_COMMANDS_ENABLE));
     c = add(&head, "disable", "Set boolean variable to false.", NULL, NULL);
     script_command_list_add_command(&c->subcommands, prop_commands(PROP_COMMANDS_DISABLE));
 
-    add(&head, "roi", "Show information from a region of interest.", script_roi, args_ranges);
+    add(&head, "roi", "Show information from a region of interest.", script_roi, args_ranges)->examples =
+        "roi [1100:1300]    # Channels 1100-1300 (also 1100 and 1300)\n"
+        "roi 2 [100:300]    # Detector 2";
     add(&head, "simulate", "Run a simulation.", script_simulate, NULL);
 
     c = add(&head, "split", "Split something.", NULL, NULL);
@@ -986,7 +1032,13 @@ script_command *script_commands_create(script_session *s) {
     add(&head, "pwd", "Display current working directory.", script_cwd, NULL);
     add(&head, "cd", "Change current working directory.", script_cd, args_file);
     add(&head, "idf2jbs", "Convert IDF file to a JaBS script.", script_idf2jbs, args_file);
-    add(&head, "kinematics", "Calculate kinematics.", script_kinematics, args_kinematics);
+    add(&head, "kinematics", "Product energy, channel and cross section of a reaction at each detector, at the beam energy.", script_kinematics, args_kinematics)->examples =
+        "kinematics RBS 197Au               # Ion scattered from 197Au\n"
+        "kinematics RBS 28Si cs Rutherford  # With Rutherford cross section\n"
+        "kinematics ERD 1H                  # 1H recoiled by the ion, forward angles only\n"
+        "kinematics RBS- 12C                # Lower energy solution, possible when the ion is heavier than the target\n"
+        "kinematics FILE \"reaction.r33\"     # Reaction from an R33 file\n"
+        "kinematics 1                       # Reaction number 1, see \"show reactions\"";
     (void) args_text;
     return script_commands_sort_all(head);
 }
@@ -1954,7 +2006,7 @@ script_command_status script_kinematics(script_session *s, script_args *a) {
                          sigma / C_MB_SR);
             sim_reaction_free(sim_r);
         } else {
-
+            jabs_message(MSG_INFO, "%13s | %5g | reaction is not possible at this angle\n", detector_name(det), det->theta / C_DEG);
         }
     }
 
