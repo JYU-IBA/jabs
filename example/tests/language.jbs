@@ -60,3 +60,8 @@ if(det[1].theta != 165deg) {
     exit error "det[1].theta is " . det[1].theta
 }
 test roi [900:1300] 538976.52 1e-6
+
+# Physical constants
+if(value(2MV*const.e, "MeV") != 2 || abs(value(const.e**2/(4*const.pi*const.eps0)/1fm, "MeV")/1.439964548 - 1) > 1e-9 || abs(const.r_e/2.8179403262e-15m - 1) > 1e-9 || abs(value(const.m_p*const.c**2, "MeV")/938.27208816 - 1) > 1e-10 || const.pi != pi) {
+    exit error "physical constants are wrong"
+}

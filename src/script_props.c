@@ -306,6 +306,63 @@ static int fitvar_err(script_session *s, const fit_variable *current, script_val
     return 0;
 }
 
+/* const.c etc., dimensions: m kg s A K mol rad */
+
+typedef struct script_const {
+    const char *name;
+    double value;
+    script_dim dim;
+    const char *help;
+} script_const;
+
+static const script_const script_consts[] = {
+    {"pi",    C_PI,                {{ 0,  0,  0,  0,  0,  0,  0}}, "Pi"},
+    {"c",     C_C,                 {{ 1,  0, -1,  0,  0,  0,  0}}, "Speed of light"},
+    {"e",     C_E,                 {{ 0,  0,  1,  1,  0,  0,  0}}, "Elementary charge"},
+    {"h",     C_H,                 {{ 2,  1, -1,  0,  0,  0,  0}}, "Planck constant"},
+    {"hbar",  C_HBAR,              {{ 2,  1, -1,  0,  0,  0,  0}}, "Reduced Planck constant"},
+    {"k_B",   1.380649e-23,        {{ 2,  1, -2,  0, -1,  0,  0}}, "Boltzmann constant"},
+    {"N_A",   6.02214076e23,       {{ 0,  0,  0,  0,  0, -1,  0}}, "Avogadro constant"},
+    {"u",     C_U,                 {{ 0,  1,  0,  0,  0,  0,  0}}, "Atomic mass unit"},
+    {"m_e",   C_ME,                {{ 0,  1,  0,  0,  0,  0,  0}}, "Electron mass"},
+    {"m_p",   1.67262192369e-27,   {{ 0,  1,  0,  0,  0,  0,  0}}, "Proton mass (CODATA 2018)"},
+    {"m_n",   1.67492749804e-27,   {{ 0,  1,  0,  0,  0,  0,  0}}, "Neutron mass (CODATA 2018)"},
+    {"eps0",  C_EPSILON0,          {{-3, -1,  4,  2,  0,  0,  0}}, "Vacuum permittivity"},
+    {"alpha", C_ALPHA,             {{ 0,  0,  0,  0,  0,  0,  0}}, "Fine-structure constant"},
+    {"r_e",   C_COULOMB * C_E * C_E / (C_ME * C_C2), {{ 1,  0,  0,  0,  0,  0,  0}}, "Classical electron radius"},
+    {NULL, 0.0, {{0}}, NULL}
+};
+
+static int const_get(const script_path_segment *path, size_t n, script_value *out, char *err) {
+    if(no_index(&path[0], err)) {
+        return -1;
+    }
+    if(n == 2 && path[1].n_index == 0) {
+        for(const script_const *c = script_consts; c->name; c++) {
+            if(strcmp(c->name, path[1].name) == 0) {
+                *out = script_value_number(c->value, c->dim);
+                return 0;
+            }
+        }
+    }
+    char names[256] = "";
+    for(const script_const *c = script_consts; c->name; c++) {
+        snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s", c == script_consts ? "" : " ", c->name);
+    }
+    SET_ERR("\"const\" members are %s", names);
+    return -1;
+}
+
+size_t script_const_names(const char * const **names) {
+    static const char *list[sizeof(script_consts) / sizeof(script_consts[0])];
+    size_t n = 0;
+    for(const script_const *c = script_consts; c->name; c++) {
+        list[n++] = c->name;
+    }
+    *names = list;
+    return n;
+}
+
 static int fitvar_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
     fit_params *all;
     fit_variable *var;
@@ -635,7 +692,7 @@ int script_ns_uncertainty(script_session *s, script_interp *in, const script_exp
 }
 
 int script_ns_is_root(const char *name) {
-    if(strcmp(name, "fitvar") == 0 || strcmp(name, "sample") == 0) {
+    if(strcmp(name, "fitvar") == 0 || strcmp(name, "sample") == 0 || strcmp(name, "const") == 0) {
         return 1;
     }
     for(const script_prop *p = script_props; p->name; p++) {
@@ -757,6 +814,9 @@ int script_prop_get(script_session *s, const script_prop *p, size_t i, script_va
 }
 
 int script_ns_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
+    if(strcmp(path[0].name, "const") == 0) {
+        return const_get(path, n, out, err);
+    }
     if(strcmp(path[0].name, "fitvar") == 0) {
         return fitvar_get(s, path, n, out, err);
     }
@@ -789,7 +849,7 @@ int script_ns_set(script_session *s, const script_path_segment *path, size_t n, 
     if(strcmp(path[0].name, "fitvar") == 0) {
         return fitvar_set(s, path, n, v, err);
     }
-    if(strcmp(path[0].name, "sample") == 0 || is_fit_member(path, n)) {
+    if(strcmp(path[0].name, "sample") == 0 || strcmp(path[0].name, "const") == 0 || is_fit_member(path, n)) {
         script_value tmp;
         if(script_ns_get(s, path, n, &tmp, err)) {
             return -1;
@@ -951,6 +1011,11 @@ void script_ns_print_members(script_session *s) {
             jabs_table_cell(t, "%s%s", p->help ? p->help : "", (p->readonly || p->get) ? " (read-only)" : "");
             free(str);
         }
+    }
+    for(const script_const *c = script_consts; c->name; c++) {
+        char path[32];
+        snprintf(path, sizeof(path), "const.%s", c->name);
+        member_row(s, t, path, c->help, 1);
     }
     member_row(s, t, "fit.vars", "Variables of the last fit, see also fit.covar[a][b] and fit.corr[a][b] (e.g. a = \"thick1\" or 1)", 1);
     const sample_model *sm = s->fit->sm;

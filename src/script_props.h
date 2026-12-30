@@ -55,6 +55,7 @@ extern const script_prop script_props[]; /* Terminated by name == NULL */
 int script_prop_get(script_session *s, const script_prop *p, size_t i, script_value *out, char *err);
 int script_prop_set(script_session *s, const script_prop *p, size_t i, const script_value *v, int sanity_check, char *err); /* Checks dimensions, not strict mode */
 int script_ns_is_root(const char *name);
+size_t script_const_names(const char * const **names); /* const.<name> */
 int script_ns_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err);
 int script_ns_set(script_session *s, const script_path_segment *path, size_t n, const script_value *v, char *err);
 void script_ns_print_members(script_session *s);

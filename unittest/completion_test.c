@@ -89,7 +89,8 @@ static const test_case cases[] = {
     {"x = sample.", "sample.n_layers sample.layer[ sample.areal[", NULL, 0, 3},
     {"x = sample.layer[1].", "sample.layer[1].thickness sample.layer[1].conc[ sample.layer[1].areal[", NULL, 0, 3},
     {"x = fit.c", "fit.chisq fit.covar[ fit.corr[", NULL, 0, -1},
-    {"x = ", "fitvar. sample. fit. sim. det[", NULL, 0, -1},
+    {"x = ", "fitvar. sample. const. fit. sim. det[", NULL, 0, -1},
+    {"x = const.m_", "const.m_e const.m_p const.m_n", NULL, 0, 3},
     {"add sample l", "layer", NULL, 0, 1},
     {NULL, NULL, NULL, 0, 0}
 };

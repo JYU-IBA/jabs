@@ -76,6 +76,7 @@ static void add_variables(cctx *cc) {
 static void add_ns_roots(cctx *cc) { /* Incomplete: "sim." or "det[" */
     add(cc, "fitvar.");
     add(cc, "sample.");
+    add(cc, "const.");
     for(const script_prop *p = script_props; p->name; p++) {
         if(p->ns) {
             char w[64];
@@ -125,6 +126,14 @@ static void add_ns_members(cctx *cc, const char *base, size_t base_len) { /* bas
             add_member(cc, base, base_len, p->vars[i].name);
         }
         fit_params_free(p);
+        return;
+    }
+    if(is_root(base, root_len, "const")) {
+        const char * const *names;
+        size_t n = script_const_names(&names);
+        for(size_t i = 0; i < n; i++) {
+            add_member(cc, base, base_len, names[i]);
+        }
         return;
     }
     if(is_root(base, root_len, "sample")) {

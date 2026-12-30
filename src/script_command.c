@@ -1895,6 +1895,8 @@ script_command_status script_help(script_session *s, script_args *a) {
              "  fit.covar[a][b], fit.corr[a][b]              Covariance, correlation (a and b: e.g. \"thick1\" or 2 in fit.vars)\n"
              "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"], sample.layer[1].areal[\"Si\"],\n"
              "  sample.areal[\"Au\"] (sum of layers, also for depth profiles: concentration is linear between points)\n"
+             "  const.c, const.e, const.h, const.hbar, const.k_B, const.N_A, const.u, const.m_e, const.m_p, const.m_n,\n"
+             "  const.eps0, const.alpha, const.r_e, const.pi   Physical constants (SI), e.g. value(2MV*const.e, \"MeV\")\n"
              "err(expression) is the uncertainty of the expression from the last fit (propagated using covariances of the\n"
              "fit variables). result(expression [, \"unit\"]) is pm(expression, err(expression)), e.g. result(OSi()),\n"
              "result(sample.areal[\"Au\"]) or result(sample.layer[2].conc[\"O\"], \"%\"). Give err() and result() an\n"
