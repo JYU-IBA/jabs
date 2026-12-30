@@ -73,3 +73,15 @@ if(abs(value(mass("28Si"), "u")/27.976927 - 1) > 1e-7 || Z("Au") != 79 || Z("28S
 if(abs(kin_nra("4He", "197Au", "4He", 165deg, 2MeV)/(2MeV*kin_rbs("4He", "197Au", 165deg)) - 1) > 1e-9 || abs(kin_rbs("4He", "197Au", 165deg)/0.9231977 - 1) > 1e-6 || kin_rbs("28Si", "12C", 20deg, "-") >= kin_rbs("28Si", "12C", 20deg)) {
     exit error "RBS or NRA kinematics are wrong"
 }
+
+# Cross sections (same as "kinematics RBS 197Au cs Rutherford" at 165 deg, 2 MeV), default model follows set cs_rbs and set cs_erd
+if(abs(value(sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford"), "mb/sr")/8364.06 - 1) > 1e-6 || sigma_rbs("4He", "197Au", 165deg, 2MeV, "Andersen") >= sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford")) {
+    exit error "RBS cross sections are wrong"
+}
+set cs_rbs Rutherford
+set cs_erd Andersen
+if(sigma_rbs("4He", "197Au", 165deg, 2MeV) != sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford") || sigma_erd("4He", "1H", 30deg, 2MeV) != sigma_erd("4He", "1H", 30deg, 2MeV, "Andersen")) {
+    exit error "default cross section models are wrong"
+}
+set cs_rbs auto
+set cs_erd auto

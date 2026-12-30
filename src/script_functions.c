@@ -17,7 +17,10 @@
 #include <string.h>
 #include <math.h>
 #include <jibal_kin.h>
+#include <ctype.h>
 #include "reaction.h"
+#include "screening.h"
+#include "simulation.h"
 #include "script_functions.h"
 
 #define SET_ERR(...) snprintf(err, SCRIPT_ERR_LEN, __VA_ARGS__)
@@ -212,6 +215,86 @@ static int fn_kin_nra(script_interp *in, const script_value *a, size_t n, script
     return 0;
 }
 
+static int cs_model(script_interp *in, const script_value *v, reaction_type type, jabs_reaction_cs *cs, char *err) { /* v NULL: default of the simulation */
+    const script_session *s = script_interp_host_ctx(in);
+    const simulation *sim = s && s->fit ? s->fit->sim : NULL;
+    char *name = v ? script_value_to_string(v) : NULL;
+    *cs = JABS_CS_AUTO;
+    if(name) {
+        int found = 0;
+        char valid[256] = "";
+        for(const jibal_option *o = jabs_cs_types; o->s; o++) {
+            if(o->val == JABS_CS_NONE) {
+                continue;
+            }
+            const char *a = name, *b = o->s;
+            while(*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) {
+                a++;
+                b++;
+            }
+            if(!*a && !*b) {
+                *cs = o->val;
+                found = 1;
+            }
+            snprintf(valid + strlen(valid), sizeof(valid) - strlen(valid), "%s%s", valid[0] ? ", " : "", o->s);
+        }
+        if(!found) {
+            SET_ERR("\"%s\" is not a cross section model (valid: %s)", name, valid);
+            free(name);
+            return -1;
+        }
+        free(name);
+    }
+    if(*cs == JABS_CS_AUTO) {
+        if(!sim) {
+            SET_ERR("no simulation, give the cross section model");
+            return -1;
+        }
+        *cs = sim_cs(sim, type);
+    }
+    if(*cs == JABS_CS_NONE) {
+        SET_ERR("cross section model is none");
+        return -1;
+    }
+    return 0;
+}
+
+static int fn_sigma(script_interp *in, const script_value *a, size_t n, script_value *out, char *err, reaction_type type) { /* sigma_rbs/sigma_erd(m1, m2, theta, E [, model]) */
+    const jibal_isotope *incident, *target;
+    double theta, E;
+    jabs_reaction_cs cs;
+    if(arg_isotope(in, &a[0], &incident, err) || arg_isotope(in, &a[1], &target, err) ||
+       arg_dim(&a[2], script_dim_angle, "an angle", &theta, err) || arg_dim(&a[3], script_dim_energy, "an energy", &E, err) ||
+       cs_model(in, n > 4 ? &a[4] : NULL, type, &cs, err)) {
+        return -1;
+    }
+    if(E <= 0.0) {
+        SET_ERR("energy must be positive");
+        return -1;
+    }
+    screening_model m;
+    if(screening_model_init(&m, cs, incident, target)) {
+        SET_ERR("could not calculate screening for %s and %s", incident->name, target->name);
+        return -1;
+    }
+    double sigma = type == REACTION_ERD ? screening_model_cross_section_erd(&m, incident, target, theta, E) : screening_model_cross_section_rbs(&m, incident, target, theta, E);
+    if(!isfinite(sigma) || sigma <= 0.0) {
+        SET_ERR("%s is not possible at this angle", type == REACTION_ERD ? "recoiling" : "scattering");
+        return -1;
+    }
+    script_dim dim = {{2, 0, 0, 0, 0, 0, -2}}; /* m^2/sr */
+    *out = script_value_number(sigma, dim);
+    return 0;
+}
+
+static int fn_sigma_rbs(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    return fn_sigma(in, a, n, out, err, REACTION_RBS);
+}
+
+static int fn_sigma_erd(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    return fn_sigma(in, a, n, out, err, REACTION_ERD);
+}
+
 void script_functions_register(script_interp *in) {
     script_interp_register_function(in, "mass", 1, 1, fn_mass, "mass(\"isotope\")",
                                     "Mass of an isotope (\"28Si\") or average mass of an element (\"Si\")");
@@ -220,6 +303,10 @@ void script_functions_register(script_interp *in) {
                                     "Kinematic factor of elastic scattering of m1 from m2 at angle theta. Masses are isotopes (\"4He\"), elements (\"Si\") or masses (4.0026u). \"-\" is the lower energy solution (ion heavier than target). E.g. 2MeV*kin_rbs(\"4He\", \"197Au\", 165deg)");
     script_interp_register_function(in, "kin_erd", 3, 3, fn_kin_erd, "kin_erd(m1, m2, theta)",
                                     "Kinematic factor of m2 recoiled by m1 to angle theta (below 90 deg). Masses as in kin_rbs");
+    script_interp_register_function(in, "sigma_rbs", 4, 5, fn_sigma_rbs, "sigma_rbs(m1, m2, theta, E [, \"model\"])",
+                                    "Differential cross section (lab) of elastic scattering of isotope m1 from isotope m2 at angle theta, beam energy E. Model is one of the cross section models (Rutherford, Andersen, LEcuyer, Universal, ThomasFermi, NLH), by default that of \"set cs_rbs\". E.g. sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV)");
+    script_interp_register_function(in, "sigma_erd", 4, 5, fn_sigma_erd, "sigma_erd(m1, m2, theta, E [, \"model\"])",
+                                    "Differential cross section (lab) of isotope m2 recoiled by isotope m1 to angle theta (below 90 deg), beam energy E. Model as in sigma_rbs, by default that of \"set cs_erd\"");
     script_interp_register_function(in, "kin_nra", 5, 6, fn_kin_nra, "kin_nra(incident, target, product, theta, E [, Q])",
                                     "Energy of the product of a nuclear reaction at angle theta, beam energy E. Isotopes, e.g. kin_nra(\"2H\", \"16O\", \"1H\", 150deg, 900keV). The residual follows from conservation of Z and A, Q from masses unless given (e.g. for excited states)");
 }
