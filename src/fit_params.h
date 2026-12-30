@@ -28,7 +28,12 @@ typedef struct fit_params {
 
 fit_params *fit_params_new(void);
 void fit_params_free(fit_params *p);
-int fit_params_add_parameter(fit_params *p, fit_variable_type type, double *value, const char *name, const char *unit, double unit_factor, size_t i_det);  /* Pointer to parameter to be fitted (value) is accessed during fitting (read, write). No guarantees that it stays accessible after the fit is over and user decides to change something! */
+fit_variable *fit_params_add_parameter(fit_params *p, fit_variable_type type, double *value, const char *name, const char *unit, double unit_factor, size_t i_det);  /* Pointer to parameter to be fitted (value) is accessed during fitting (read, write). No guarantees that it stays accessible after the fit is over and user decides to change something! Returned pointer is valid until the next call. */
+void fit_variable_set_limits(fit_variable *var, double min, double max); /* Physical limits, default none */
+void fit_variable_set_scale(fit_variable *var, double scale0); /* Scale of the variable when the initial value is smaller (e.g. zero), default unit_factor */
+void fit_variable_init(fit_variable *var); /* Start of fit: value_orig and scale from the current value */
+double fit_variable_value_from_x(const fit_variable *var, double x);
+double fit_variable_x_from_value(const fit_variable *var, double value);
 int fit_params_update(fit_params *p);
 void fit_params_print(const fit_params *params, int active, const char *pattern, jabs_msg_level msg_level); /* if active is TRUE print only active variables. pattern can be NULL to bypass matching. */
 void fit_params_print_final(const fit_params *params);

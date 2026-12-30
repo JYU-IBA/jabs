@@ -83,12 +83,12 @@ void fit_deriv_prepare_jspaces(const gsl_vector *x, fit_data *fit) {
         spc->n_spectra_calculated = 0;
         fit_variable *var = spc->var;
         double xj = gsl_vector_get(x, j);
-        double delta = fit->h_df * fabs(xj);
-        if(delta == 0.0) {
-            delta = fit->h_df; /* TODO: this is what GSL does, but it doesn't always work */
+        double delta = fit->h_df * GSL_MAX_DBL(fabs(fit_variable_value_from_x(var, xj)) / var->scale, 1.0);
+        if(fit_variable_value_from_x(var, xj + delta) > var->max) { /* Backward difference at the upper limit */
+            delta = -delta;
         }
         spc->delta_inv = 1.0/delta;
-        *(var->value) = (xj + delta) * var->value_orig; /* Perturb */
+        *(var->value) = fit_variable_value_from_x(var, xj + delta); /* Perturb */
         spc->sim = *fit->sim; /* Shallow copy! */
         switch(var->type) { /* Deepen the copy based on the variable */
             case FIT_VARIABLE_SAMPLE:
@@ -102,7 +102,7 @@ void fit_deriv_prepare_jspaces(const gsl_vector *x, fit_data *fit) {
             default:
                 break;
         }
-        *(var->value) = (xj) * var->value_orig; /* Unperturb */
+        *(var->value) = fit_variable_value_from_x(var, xj); /* Unperturb */
     }
 }
 
@@ -282,12 +282,12 @@ int fit_parameters_set_from_vector(fit_data *fit, const gsl_vector *x) {
         if(!var->active) {
             continue;
         }
+        *(var->value) = fit_variable_value_from_x(var, gsl_vector_get(x, var->i_v));
         if(!isfinite(*(var->value))) {
             DEBUGMSG("Fit iteration %zu, call %zu, fit variable %zu (%s) is not finite.", fit->stats.iter, fit->stats.iter_call, var->i_v, var->name);
             fit->stats.error = FIT_ERROR_SANITY;
             return GSL_FAILURE;
         }
-        *(var->value) = gsl_vector_get(x, var->i_v) * var->value_orig;
     }
     return GSL_SUCCESS;
 }
@@ -538,9 +538,13 @@ fit_params *fit_params_all(fit_data *fit) {
     size_t param_name_max_len = 256; /* Laziness. We use a fixed size temporary string. snprintf is used, so no overflows should occur, but very long names may be truncated. */
     char *param_name = malloc(sizeof(char) * param_name_max_len);
     fit_params *params = fit_params_new();
-    fit_params_add_parameter(params, FIT_VARIABLE_BEAM, &sim->fluence, "fluence", "", 1.0, 0); /* This must be the first parameter always, as there is a speedup in the fit routine */
-    fit_params_add_parameter(params, FIT_VARIABLE_GEOMETRY, &sim->sample_theta, "alpha", "deg", C_DEG, 0);
-    fit_params_add_parameter(params, FIT_VARIABLE_BEAM, &sim->beam_E, "energy", "keV", C_KEV, 0);
+    fit_variable *v;
+    v = fit_params_add_parameter(params, FIT_VARIABLE_BEAM, &sim->fluence, "fluence", "", 1.0, 0); /* This must be the first parameter always, as there is a speedup in the fit routine */
+    fit_variable_set_limits(v, 0.0, INFINITY);
+    v = fit_params_add_parameter(params, FIT_VARIABLE_GEOMETRY, &sim->sample_theta, "alpha", "deg", C_DEG, 0);
+    fit_variable_set_limits(v, -90.0 * C_DEG, 90.0 * C_DEG);
+    v = fit_params_add_parameter(params, FIT_VARIABLE_BEAM, &sim->beam_E, "energy", "keV", C_KEV, 0);
+    fit_variable_set_limits(v, 0.0, INFINITY);
 
     if(sm) {
         for(size_t i_range = 0; i_range < sm->n_ranges; i_range++) {
@@ -551,38 +555,48 @@ fit_params *fit_params_all(fit_data *fit) {
             }
             if(r->rough.model != ROUGHNESS_FILE) { /* Layer thickness is not a parameter with arbitrary roughness from a file */
                 snprintf(param_name, param_name_max_len, "thick%zu", range_index);
-                fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->x), param_name, "tfu", C_TFU, 0);
+                v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->x), param_name, "tfu", C_TFU, 0);
+                fit_variable_set_limits(v, 0.0, INFINITY);
             }
 
             snprintf(param_name, param_name_max_len, "yield%zu", range_index);
-            fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield), param_name, "", 1.0, 0);
+            v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield), param_name, "", 1.0, 0);
+            fit_variable_set_limits(v, 0.0, INFINITY);
 
-            snprintf(param_name, param_name_max_len, "yield_slope%zu", range_index);
-            fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield_slope), param_name, "", 1.0, 0);
+            snprintf(param_name, param_name_max_len, "yield_slope%zu", range_index); /* Per tfu */
+            v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield_slope), param_name, "", 1.0, 0);
+            fit_variable_set_scale(v, FIT_YIELD_SLOPE_SCALE);
 
             if(i_range == sm->n_ranges - 1) { /* Last range, add channeling "aliases" (=yield corrections) */
                 snprintf(param_name, param_name_max_len, "channeling");
-                fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield), param_name, "", 1.0, 0);
+                v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield), param_name, "", 1.0, 0);
+                fit_variable_set_limits(v, 0.0, INFINITY);
 
                 snprintf(param_name, param_name_max_len, "channeling_slope");
-                fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield_slope), param_name, "", 1.0, 0);
+                v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->yield_slope), param_name, "", 1.0, 0);
+                fit_variable_set_scale(v, FIT_YIELD_SLOPE_SCALE);
             }
 
             snprintf(param_name, param_name_max_len, "bragg%zu", range_index);
-            fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->bragg), param_name, "", 1.0, 0);
+            v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->bragg), param_name, "", 1.0, 0);
+            fit_variable_set_limits(v, 0.0, INFINITY);
 
             snprintf(param_name, param_name_max_len, "stragg%zu", range_index);
-            fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->stragg), param_name, "", 1.0, 0);
+            v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->stragg), param_name, "", 1.0, 0);
+            fit_variable_set_limits(v, 0.0, INFINITY);
 
             if(r->rough.model == ROUGHNESS_GAMMA && r->rough.x > 0.0) {
                 snprintf(param_name, param_name_max_len, "rough%zu", range_index);
-                fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->rough.x), param_name, "tfu", C_TFU, 0);
+                v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, &(r->rough.x), param_name, "tfu", C_TFU, 0);
+                fit_variable_set_limits(v, 0.0, INFINITY);
+                v->degenerate_at_limit = TRUE;
             }
             for(size_t i_mat = 0; i_mat < sm->n_materials; i_mat++) {
                 if(*sample_model_conc_bin(sm, i_range, i_mat) < CONC_TOLERANCE) /* Don't add fit variables for negative, zero or very low concentrations. */
                     continue;
                 snprintf(param_name, param_name_max_len, "conc%zu_%s", range_index, sm->materials[i_mat]->name);
-                fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, sample_model_conc_bin(sm, i_range, i_mat), param_name, "%", C_PERCENT, 0);
+                v = fit_params_add_parameter(params, FIT_VARIABLE_SAMPLE, sample_model_conc_bin(sm, i_range, i_mat), param_name, "%", C_PERCENT, 0);
+                fit_variable_set_limits(v, 0.0, INFINITY); /* Not normalized during the fit */
             }
         }
     }
@@ -594,28 +608,34 @@ fit_params *fit_params_all(fit_data *fit) {
             return NULL;
         }
         snprintf(param_name, param_name_max_len, "%ssolid", det_name);
-        fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->solid, param_name, "msr", C_MSR, i_det);
+        v = fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->solid, param_name, "msr", C_MSR, i_det);
+        fit_variable_set_limits(v, 0.0, INFINITY);
 
         snprintf(param_name, param_name_max_len, "%stheta", det_name);
-        fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->theta, param_name, "deg", C_DEG, i_det);
+        v = fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->theta, param_name, "deg", C_DEG, i_det);
+        fit_variable_set_limits(v, 0.0, 180.0 * C_DEG);
 
         snprintf(param_name, param_name_max_len, "%sphi", det_name);
         fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->phi, param_name, "deg", C_DEG, i_det);
 
         if(detector_pileup(det)) { /* Pile-up level is proportional to count rate, i.e. inversely proportional to live time */
             snprintf(param_name, param_name_max_len, "%slive_time", det_name);
-            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->live_time, param_name, "s", 1.0, i_det);
+            v = fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->live_time, param_name, "s", 1.0, i_det);
+            fit_variable_set_limits(v, 0.0, INFINITY);
         }
 
         if(det->tail.fraction > 0.0) {
             snprintf(param_name, param_name_max_len, "%stail_fraction", det_name);
-            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.fraction, param_name, "", 1.0, i_det);
+            v = fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.fraction, param_name, "", 1.0, i_det);
+            fit_variable_set_limits(v, 0.0, 1.0);
             snprintf(param_name, param_name_max_len, "%stail_length", det_name);
-            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.length, param_name, "keV", C_KEV, i_det);
+            v = fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.length, param_name, "keV", C_KEV, i_det);
+            fit_variable_set_limits(v, FIT_POSITIVE_MIN * C_KEV, INFINITY);
         }
         if(det->tail.flat > 0.0) {
             snprintf(param_name, param_name_max_len, "%stail_flat", det_name);
-            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.flat, param_name, "1/keV", 1.0 / C_KEV, i_det);
+            v = fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.flat, param_name, "1/keV", 1.0 / C_KEV, i_det);
+            fit_variable_set_limits(v, 0.0, INFINITY);
         }
 
         for(int Z = JIBAL_ANY_Z; Z <= det->cal_Z_max; Z++) {
@@ -637,7 +657,11 @@ fit_params *fit_params_all(fit_data *fit) {
                          calib_param_name);
                 free(calib_param_name);
                 int reso = (i == CALIBRATION_PARAM_RESOLUTION); /* Unit depends on the detector type, e.g. time for ToF */
-                fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, calibration_get_param_ref(c, i), param_name, reso ? detector_param_unit(det) : "keV", reso ? detector_param_unit_factor(det) : C_KEV, i_det);
+                v = fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, calibration_get_param_ref(c, i), param_name, reso ? detector_param_unit(det) : "keV", reso ? detector_param_unit_factor(det) : C_KEV, i_det);
+                if(reso) { /* Zero resolution can not be simulated */
+                    fit_variable_set_limits(v, FIT_POSITIVE_MIN * detector_param_unit_factor(det), INFINITY);
+                    v->degenerate_at_limit = TRUE;
+                }
             }
         }
         free(det_name);
@@ -1046,6 +1070,38 @@ static int fit_error_from_lm(lm_status status, const fit_lm_context *ctx) {
     return FIT_ERROR_GENERIC;
 }
 
+static void fit_covariance_free_variables(const fit_params *params, const gsl_matrix *J, gsl_matrix *covar) { /* Covariance of variables that are not at a limit, zero for others */
+    gsl_matrix_set_zero(covar);
+    size_t n_free = 0;
+    size_t *free_index = calloc(params->n_active, sizeof(size_t));
+    if(!free_index) {
+        return;
+    }
+    for(size_t i = 0; i < params->n; i++) {
+        const fit_variable *var = &params->vars[i];
+        if(var->active && !var->at_limit) {
+            free_index[n_free++] = var->i_v;
+        }
+    }
+    if(n_free) {
+        gsl_matrix *J_free = gsl_matrix_alloc(J->size1, n_free);
+        gsl_matrix *c_free = gsl_matrix_alloc(n_free, n_free);
+        for(size_t k = 0; k < n_free; k++) {
+            gsl_vector_const_view col = gsl_matrix_const_column(J, free_index[k]);
+            gsl_matrix_set_col(J_free, k, &col.vector);
+        }
+        gsl_multifit_nlinear_covar(J_free, 0.0, c_free);
+        for(size_t k = 0; k < n_free; k++) {
+            for(size_t l = 0; l < n_free; l++) {
+                gsl_matrix_set(covar, free_index[k], free_index[l], gsl_matrix_get(c_free, k, l));
+            }
+        }
+        gsl_matrix_free(J_free);
+        gsl_matrix_free(c_free);
+    }
+    free(free_index);
+}
+
 void fit_report_results(const fit_data *fit, const lm_workspace *w) {
     const lm_info *info = lm_get_info(w);
     jabs_message(MSG_INFO, "summary from method 'Levenberg-Marquardt'\n");
@@ -1186,6 +1242,28 @@ void fit_errors_update(fit_data *fit) {
         var->err_rel = var->value_final != 0.0 ? fabs(var->err / var->value_final) : 0.0;
     }
     gsl_matrix_free(cov);
+}
+
+static void fit_correlation_warn(const gsl_matrix *covar, const fit_params *params) { /* Variables that can not be determined separately */
+    if(!covar) {
+        return;
+    }
+    for(size_t i = 0; i < params->n; i++) {
+        const fit_variable *a = &params->vars[i];
+        if(!a->active || a->at_limit) {
+            continue;
+        }
+        for(size_t j = i + 1; j < params->n; j++) {
+            const fit_variable *b = &params->vars[j];
+            if(!b->active || b->at_limit) {
+                continue;
+            }
+            double c = gsl_matrix_get(covar, a->i_v, b->i_v) / sqrt(gsl_matrix_get(covar, a->i_v, a->i_v) * gsl_matrix_get(covar, b->i_v, b->i_v));
+            if(fabs(c) > FIT_CORRELATION_WARNING) {
+                jabs_message(MSG_WARNING, "Fit variables %s and %s are fully correlated (%.5f), they can not be determined separately and their uncertainties are not meaningful.\n", a->name, b->name, c);
+            }
+        }
+    }
 }
 
 void fit_correlation_print(const gsl_matrix *covar, jabs_msg_level msg_level) {
@@ -1384,18 +1462,32 @@ int fit_do(fit_data *fit) {
     fit->covar = gsl_matrix_alloc(fit_params->n_active, fit_params->n_active);
     gsl_vector *x = gsl_vector_alloc(fit_params->n_active);
 
-    for(size_t i = 0; i < fit_params->n; i++) { /* Update all (including inactives) and set the (active) variable for each Jacobian parameter workspace */
+    double *x_lo = calloc(p, sizeof(double));
+    double *x_hi = calloc(p, sizeof(double));
+    double *x_offset = calloc(p, sizeof(double));
+    int *approach_only = calloc(p, sizeof(int));
+    for(size_t i = 0; i < fit_params->n; i++) { /* Update all (including inactives) */
         fit_variable *var = &(fit_params->vars[i]);
-        var->err = 0.0;
-        var->value_orig = *(var->value);
+        if(var->active && (*(var->value) < var->min || *(var->value) > var->max)) {
+            jabs_message(MSG_WARNING, "Initial value of %s (%g %s) is outside its limits (%g %s to %g %s), fit starts from the limit.\n", var->name,
+                         *(var->value) / var->unit_factor, var->unit, var->min / var->unit_factor, var->unit, var->max / var->unit_factor, var->unit);
+            *(var->value) = GSL_MIN_DBL(GSL_MAX_DBL(*(var->value), var->min), var->max);
+        }
+        fit_variable_init(var);
+        if(var->active && x_lo && x_hi && x_offset && approach_only) {
+            x_lo[var->i_v] = fit_variable_x_from_value(var, var->min);
+            x_hi[var->i_v] = fit_variable_x_from_value(var, var->max);
+            x_offset[var->i_v] = var->value_orig / var->scale;
+            approach_only[var->i_v] = var->degenerate_at_limit;
+        }
     }
 
     gsl_vector_view wts = gsl_vector_view_array(weights, i_w);
     fit_lm_context ctx = {.fit = fit, .x_eval = gsl_vector_alloc(p)};
-    lm_problem prob = {.n = n, .p = p, .f = fit_lm_f, .df = fit_lm_df, .accept = fit_lm_accept, .iter = fit_lm_iter, .weights = weights, .data = &ctx};
+    lm_problem prob = {.n = n, .p = p, .f = fit_lm_f, .df = fit_lm_df, .accept = fit_lm_accept, .iter = fit_lm_iter, .weights = weights, .lo = x_lo, .hi = x_hi, .approach_only = approach_only, .data = &ctx};
     lm_workspace *w = lm_alloc(&prob);
     ctx.w = w;
-    if(!w || !ctx.x_eval) {
+    if(!w || !ctx.x_eval || !x_lo || !x_hi || !x_offset || !approach_only) {
         jabs_message(MSG_ERROR, "Could not allocate fit workspace.\n");
         fit->stats.error = FIT_ERROR_GENERIC;
     }
@@ -1424,7 +1516,7 @@ int fit_do(fit_data *fit) {
         for(size_t i = 0; i < fit_params->n; i++) { /* Set active variables to vector */
             fit_variable *var = &(fit_params->vars[i]);
             if(var->active) {
-                gsl_vector_set(x, var->i_v, *(var->value)/var->value_orig); /* We'll pass normalized values to GSL, so we are actually starting fit with always with vector full of 1.0. Next phase starts where previous ends. */
+                gsl_vector_set(x, var->i_v, fit_variable_x_from_value(var, *(var->value))); /* Zero at the start, next phase starts where previous ends */
             }
         }
         jabs_message(MSG_INFO, "\nInitializing fit phase \"%s\". Xtol = %e, chisq_tol %e\n", fit_phase_to_str(phase), xtol, chisq_tol);
@@ -1434,6 +1526,7 @@ int fit_do(fit_data *fit) {
         lmp.maxiter = fit->n_iters_max;
         lmp.xtol = xtol;
         lmp.chisq_tol = chisq_tol;
+        lmp.x_offset = x_offset;
         ctx.eval_error = FIT_ERROR_NONE;
         ctx.t = fit_iter_stats_table();
         jabs_table_print_header(ctx.t, MSG_INFO, NULL);
@@ -1479,7 +1572,11 @@ int fit_do(fit_data *fit) {
     } else { /* Do final calculations when fit was successful */
         const gsl_matrix *J = lm_jacobian(w); /* Weighted */
         const gsl_vector *f = lm_residual(w); /* Weighted */
-        gsl_multifit_nlinear_covar(J, 0.0, fit->covar);
+        for(size_t i = 0; i < fit_params->n; i++) {
+            fit_variable *var = &(fit_params->vars[i]);
+            var->at_limit = var->active && lm_at_limit(w, var->i_v);
+        }
+        fit_covariance_free_variables(fit_params, J, fit->covar);
         gsl_blas_ddot(f, f, &fit->stats.chisq);
         fit->stats.chisq_dof = fit->stats.chisq / fit->dof;
 
@@ -1492,6 +1589,7 @@ int fit_do(fit_data *fit) {
         fit_params_print_final(fit_params);
         gsl_matrix *cov = fit_covariance_matrix(fit, fit_params);
         fit_correlation_print(cov, MSG_VERBOSE);
+        fit_correlation_warn(cov, fit_params);
         gsl_matrix_free(cov);
         fit_data_print(fit, MSG_VERBOSE);
         if(fit->cl) { /* Calculate confidence limits */
@@ -1504,6 +1602,10 @@ int fit_do(fit_data *fit) {
         }
     }
     lm_free(w);
+    free(x_lo);
+    free(x_hi);
+    free(x_offset);
+    free(approach_only);
     gsl_vector_free(ctx.x_eval);
     gsl_vector_free(fit->f_iter);
     gsl_vector_free(x);

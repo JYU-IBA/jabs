@@ -134,6 +134,28 @@ static void test_exponential_bound(void) { /* b <= 0.5, the solution is at the b
     CHECK(!lm_at_limit(w, 0));
     CHECK(gsl_vector_get(x, 1) > 0.0);
     CHECK(lm_get_info(w)->n_at_limit == 1);
+    CHECK(lm_get_info(w)->iter < 20); /* Lands on the bound when it is crossed twice in a row */
+    gsl_vector_free(x);
+    lm_free(w);
+}
+
+static void test_exponential_approach_only(void) { /* Same, but b must not land on the bound (degenerate model there) */
+    double lo[3] = {-INFINITY, 0.0, -INFINITY};
+    double hi[3] = {INFINITY, INFINITY, 0.5};
+    int approach_only[3] = {0, 0, 1};
+    lm_problem prob = {.n = EXP_N, .p = 3, .f = exp_f, .df = exp_df, .lo = lo, .hi = hi, .approach_only = approach_only};
+    lm_workspace *w = lm_alloc(&prob);
+    gsl_vector *x = gsl_vector_alloc(3);
+    gsl_vector_set(x, 0, 1.0);
+    gsl_vector_set(x, 1, 2.0);
+    gsl_vector_set(x, 2, 0.0);
+    lm_params params = lm_params_default();
+    lm_status s = lm_solve(w, &params, x);
+    CHECK(is_success(s));
+    CHECK(gsl_vector_get(x, 2) < 0.5);
+    CHECK_NEAR(gsl_vector_get(x, 2), 0.5, 1e-3);
+    CHECK(!lm_at_limit(w, 2));
+    CHECK(lm_get_info(w)->iter < 40);
     gsl_vector_free(x);
     lm_free(w);
 }
@@ -323,6 +345,7 @@ int main(void) {
     test_rosenbrock();
     test_exponential();
     test_exponential_bound();
+    test_exponential_approach_only();
     test_start_at_bound();
     test_failing_region();
     test_evaluation_fails();

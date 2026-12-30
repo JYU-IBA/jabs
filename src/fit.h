@@ -36,6 +36,9 @@
 extern "C" {
 #endif
 
+#define FIT_YIELD_SLOPE_SCALE (1e-4) /* Per tfu, yield changes by one in 10000 tfu */
+#define FIT_CORRELATION_WARNING (0.999) /* |correlation coefficient| above this is warned about */
+#define FIT_POSITIVE_MIN (1e-6) /* Lower limit of variables that must be positive (resolution), in their units */
 #define FIT_SUCCESS_MINIMUM (3)
 #define FIT_SUCCESS_CHISQ (2)
 #define FIT_SUCCESS_DELTA (1)

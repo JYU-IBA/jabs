@@ -1,0 +1,34 @@
+#!/usr/bin/env jabs
+#Fits that start far from the result (calibration offset from zero, too large resolution) or have the result at a limit (thickness of a layer that is not there).
+#All of these should end at the same minimum as a fit started from reasonable values (chisq/dof 1.358). Full reset would clear the loop variable.
+do for [case in "offset resolution layer"] {
+    reset sample
+    reset fit ranges
+    set ion 4He
+    set energy 2027keV
+    set fluence 2.0e13
+    load exp "../experimental.dat"
+    if(case eq "layer") {
+        set sample Cu 10tfu Au 30tfu rough 20tfu n_rough 20 SiO2 6500tfu Si 20000tfu
+    } else {
+        set sample Au 30tfu rough 20tfu n_rough 20 SiO2 6500tfu Si 20000tfu
+    }
+    load script "../detector.jbs"
+    set emin 150keV
+    add fit range [200:449] [450:700]
+    add fit range [1050:1110]
+    if(case eq "offset") {
+        set det offset 0keV
+    }
+    if(case eq "resolution") {
+        set det resolution 60keV #GSL fit failed, resolution went negative
+    }
+    if(case eq "layer") {
+        fit *calib*,fluence,thick1,thick2,thick3,rough2
+    } else {
+        fit *calib*,fluence,thick1,thick2,rough1,conc2_O
+    }
+    if(fit.chisq_dof > 1.36) {
+        exit error case . ": chisq/dof is " . fit.chisq_dof
+    }
+}

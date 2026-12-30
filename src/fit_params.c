@@ -1,6 +1,7 @@
 #include <gsl/gsl_vector.h>
 #include <gsl/gsl_matrix.h>
 #include <gsl/gsl_math.h>
+#include <math.h>
 #include <assert.h>
 #include <string.h>
 #include <stdint.h>
@@ -46,10 +47,6 @@ int fit_params_update(fit_params *p) {
                     return EXIT_FAILURE;
                 }
             }
-            if(*(var->value) == 0.0) {
-                jabs_message(MSG_ERROR, "Fit parameter %s has a zero value, which is not allowed for fitting. Try changing it a little bit or don't fit it.\n", var->name);
-                return EXIT_FAILURE;
-            }
             var->i_v = p->n_active;
             p->n_active++;
         } else {
@@ -59,10 +56,10 @@ int fit_params_update(fit_params *p) {
     return EXIT_SUCCESS;
 }
 
-int fit_params_add_parameter(fit_params *p, fit_variable_type type, double *value, const char *name, const char *unit, double unit_factor, size_t i_det) {
+fit_variable *fit_params_add_parameter(fit_params *p, fit_variable_type type, double *value, const char *name, const char *unit, double unit_factor, size_t i_det) {
     if(!value || !name) {
         DEBUGMSG("Didn't add a fit parameter since a NULL pointer was passed. Value = %p, name = %p (%s).", (void *)value, (void *)name, name);
-        return EXIT_FAILURE;
+        return NULL;
     }
     for(size_t i = 0; i < p->n; i++) {
         if(p->vars[i].value == value) {
@@ -80,6 +77,12 @@ int fit_params_add_parameter(fit_params *p, fit_variable_type type, double *valu
     var->dvalue_dx = 0.0;
     var->err_rel = 0.0;
     var->sigmas = 0.0;
+    var->min = -INFINITY;
+    var->max = INFINITY;
+    var->scale0 = unit_factor;
+    var->scale = 1.0;
+    var->at_limit = FALSE;
+    var->degenerate_at_limit = FALSE;
     var->name = strdup_non_null(name);
     var->unit = unit;
     var->unit_factor = unit_factor;
@@ -91,7 +94,38 @@ int fit_params_add_parameter(fit_params *p, fit_variable_type type, double *valu
         var->i_det = SIZE_MAX;
     }
     DEBUGMSG("Fit parameter %s added successfully (total %zu).", var->name, p->n);
-    return EXIT_SUCCESS;
+    return var;
+}
+
+void fit_variable_set_limits(fit_variable *var, double min, double max) {
+    if(var) {
+        var->min = min;
+        var->max = max;
+    }
+}
+
+void fit_variable_set_scale(fit_variable *var, double scale0) {
+    if(var) {
+        var->scale0 = scale0;
+    }
+}
+
+void fit_variable_init(fit_variable *var) { /* Start of fit: value_orig, scale */
+    var->err = 0.0;
+    var->at_limit = FALSE;
+    var->value_orig = *(var->value);
+    var->scale = GSL_MAX_DBL(fabs(var->value_orig), var->scale0);
+    if(!(var->scale > 0.0) || !isfinite(var->scale)) {
+        var->scale = 1.0;
+    }
+}
+
+double fit_variable_value_from_x(const fit_variable *var, double x) { /* Rounding must not cross a limit */
+    return GSL_MIN_DBL(GSL_MAX_DBL(var->value_orig + x * var->scale, var->min), var->max);
+}
+
+double fit_variable_x_from_value(const fit_variable *var, double value) {
+    return (value - var->value_orig) / var->scale;
 }
 
 void fit_params_print(const fit_params *params, int active, const char *pattern, jabs_msg_level msg_level) { /* Prints current values of all possible fit variables matching pattern. Pattern can be NULL too. */
@@ -145,11 +179,28 @@ void fit_params_print_final(const fit_params *params) { /* Prints final values o
         jabs_table_cell(t, "%s", var->name);
         jabs_table_cell(t, "%s", var->unit);
         jabs_table_cell(t, "%.6g", var->value_final / var->unit_factor);
-        jabs_table_cell(t, "%.3g", var->err / var->unit_factor);
-        jabs_table_cell(t, "%.1lf", 100.0 * var->err_rel);
+        if(var->at_limit) {
+            jabs_table_cell(t, "at limit");
+            jabs_table_cell(t, "");
+        } else {
+            jabs_table_cell(t, "%.3g", var->err / var->unit_factor);
+            if(var->err_rel > 10.0) { /* E.g. value near zero */
+                jabs_table_cell(t, ">1000");
+            } else {
+                jabs_table_cell(t, "%.1lf", 100.0 * var->err_rel);
+            }
+        }
         jabs_table_cell(t, "%.6g", var->value_orig / var->unit_factor);
-        jabs_table_cell(t, "%.4lf", var->value_final / var->value_orig);
-        jabs_table_cell(t, "%.1lf", var->sigmas);
+        if(var->value_orig != 0.0) {
+            jabs_table_cell(t, "%.4lf", var->value_final / var->value_orig);
+        } else {
+            jabs_table_cell(t, "");
+        }
+        if(var->at_limit) {
+            jabs_table_cell(t, "");
+        } else {
+            jabs_table_cell(t, "%.1lf", var->sigmas);
+        }
     }
     jabs_table_print(t, MSG_INFO, NULL);
     jabs_table_free(t);
@@ -175,14 +226,12 @@ void fit_parameters_update(const fit_params *fit_params, const gsl_vector *x, co
         if(!var->active)
             continue;
         assert(var->i_v < fit_params->n_active);
-        double val_norm = gsl_vector_get(x, var->i_v); /* This is the actual fitted value, multiplier to original */
-        var->value_final = val_norm * var->value_orig; /* So we get final fitted value by multiplication */
-        var->dvalue_dx = var->value_orig;
+        var->value_final = fit_variable_value_from_x(var, gsl_vector_get(x, var->i_v));
+        var->dvalue_dx = var->scale;
         *(var->value) = var->value_final;
-        double err_norm = c * sqrt(gsl_matrix_get(covar, var->i_v, var->i_v)); /* This is the absolute error of the actual fitted value */
-        var->err_rel =  err_norm / val_norm; /* Relative error is simple */
-        var->err = err_norm * var->value_orig; /* Absolute error of the fitted value is also multiplied */
-        var->sigmas = (val_norm - 1.0) / var->err_rel; /* How many standard deviations was the change in value */
+        var->err = c * sqrt(gsl_matrix_get(covar, var->i_v, var->i_v)) * var->scale; /* Zero at a limit */
+        var->err_rel = var->value_final != 0.0 ? var->err / fabs(var->value_final) : 0.0;
+        var->sigmas = var->err > 0.0 ? (var->value_final - var->value_orig) / var->err : 0.0; /* How many standard deviations was the change in value */
     }
 }
 

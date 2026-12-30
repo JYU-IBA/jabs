@@ -71,6 +71,7 @@ typedef struct lm_problem {
     int (*iter)(const lm_info *info, void *data); /* Optional. After each accepted step and at the start. Nonzero stops (LM_ERROR_ABORTED). */
     const double *weights; /* n, NULL for unweighted */
     const double *lo, *hi; /* p, NULL for no bounds, -/+ infinity for one-sided */
+    const int *approach_only; /* p, NULL for none. Steps approach the bounds of these variables but do not land on them (model is degenerate there, e.g. zero width). */
     void *data;
 } lm_problem;
 
@@ -84,6 +85,7 @@ typedef struct lm_params {
     double mu_init;
     double mu_max;
     double damp_floor; /* D_j >= damp_floor * max_k D_k */
+    double bound_fraction; /* A step that would cross a bound goes this fraction of the way to it, to the bound if the previous step also wanted to cross it. Models can be degenerate at a bound (e.g. zero roughness), a variable passing by should not stop there. */
     int damp_max; /* Default 1. If 0, D_j is the column norm at the current point (Marquardt) instead of the largest seen. */
 } lm_params;
 

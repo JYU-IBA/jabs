@@ -34,7 +34,12 @@ typedef struct fit_variable {
     double value_orig;
     double value_final;
     double err; /* Error estimate of fit will be stored here. */
-    double dvalue_dx; /* Change of value per change of the (normalized) fit parameter, changes when values are rescaled (renormalization) */
+    double dvalue_dx; /* Change of value per change of the (scaled) fit parameter, changes when values are rescaled (renormalization) */
+    double min, max; /* Limits, -/+ infinity if none */
+    double scale0; /* Scale if the initial value is smaller, e.g. zero */
+    double scale; /* value = value_orig + x * scale, scale = max(|value_orig|, scale0) */
+    int at_limit; /* Fitted value is at a limit (no error estimate) */
+    int degenerate_at_limit; /* Zero derivative at the limit (widths: roughness, resolution), fit approaches the limit but does not stop there */
     double err_rel; /* Relative error */
     double sigmas; /* Change, relative to error */
     char *name;

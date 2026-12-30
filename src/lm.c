@@ -37,6 +37,8 @@ struct lm_workspace {
     gsl_vector *work; /* 3p, for rcond */
     int *free_var;
     gsl_vector *D_max; /* Largest column norms so far */
+    double *d_fixed; /* Step of variables that are not free (truncated at a bound) */
+    int *cross, *cross_prev; /* Step would cross a bound (-1 lower, 1 upper): trial step, accepted step */
     double chisq;
     lm_info info;
 };
@@ -52,6 +54,7 @@ lm_params lm_params_default(void) {
         .mu_init = 1e-3,
         .mu_max = 1e10,
         .damp_floor = 1e-6,
+        .bound_fraction = 0.5,
         .damp_max = 1
     };
     return p;
@@ -89,8 +92,11 @@ lm_workspace *lm_alloc(const lm_problem *prob) {
     w->work = gsl_vector_alloc(3 * p);
     w->free_var = calloc(p, sizeof(int));
     w->D_max = gsl_vector_alloc(p);
+    w->cross = calloc(p, sizeof(int));
+    w->d_fixed = calloc(p, sizeof(double));
+    w->cross_prev = calloc(p, sizeof(int));
     if(!w->x || !w->x_trial || !w->f || !w->f_trial || !w->sw || !w->r || !w->J || !w->Jw || !w->QR || !w->tau_qr || !w->qtr || !w->g || !w->D ||
-       !w->delta || !w->M || !w->tau_m || !w->b || !w->sol || !w->res || !w->work || !w->free_var || !w->D_max) {
+       !w->delta || !w->M || !w->tau_m || !w->b || !w->sol || !w->res || !w->work || !w->free_var || !w->D_max || !w->cross || !w->cross_prev || !w->d_fixed) {
         lm_free(w);
         return NULL;
     }
@@ -118,6 +124,9 @@ void lm_free(lm_workspace *w) {
         }
     }
     free(w->free_var);
+    free(w->cross);
+    free(w->cross_prev);
+    free(w->d_fixed);
     free(w);
 }
 
@@ -127,6 +136,10 @@ static double lo_of(const lm_workspace *w, size_t j) {
 
 static double hi_of(const lm_workspace *w, size_t j) {
     return w->prob.hi ? w->prob.hi[j] : INFINITY;
+}
+
+static int approach_only(const lm_workspace *w, size_t j) {
+    return w->prob.approach_only && w->prob.approach_only[j];
 }
 
 static int at_limit(const lm_workspace *w, const gsl_vector *x, size_t j) {
@@ -200,8 +213,8 @@ static lm_status at_point(lm_workspace *w) { /* w->x and w->f are the new curren
     gsl_vector_memcpy(w->qtr, w->r);
     gsl_linalg_QR_QTvec(w->QR, w->tau_qr, w->qtr);
     gsl_matrix_const_view R = gsl_matrix_const_submatrix(w->QR, 0, 0, p, p);
-    if(gsl_linalg_tri_rcond(CblasUpper, &R.matrix, &w->info.rcond, w->work)) {
-        w->info.rcond = 0.0;
+    if(gsl_linalg_tri_rcond(CblasUpper, &R.matrix, &w->info.rcond, w->work) || !isfinite(w->info.rcond)) {
+        w->info.rcond = 0.0; /* E.g. a variable has no effect */
     }
     w->info.chisq = w->chisq;
     w->info.n_at_limit = 0;
@@ -231,12 +244,12 @@ static void apply_damp_floor(lm_workspace *w, double damp_floor, int damp_max, i
     }
 }
 
-static int solve_free(lm_workspace *w, double mu) { /* Minimizes |R delta + c|^2 + mu |D delta|^2 over free variables, others zero */
+static int solve_free(lm_workspace *w, double mu) { /* Minimizes |R delta + c|^2 + mu |D delta|^2 over free variables, others are fixed to d_fixed */
     const size_t p = w->prob.p;
     size_t pf = 0;
-    gsl_vector_set_zero(w->delta);
     for(size_t j = 0; j < p; j++) {
         pf += w->free_var[j];
+        gsl_vector_set(w->delta, j, w->free_var[j] ? 0.0 : w->d_fixed[j]);
     }
     if(pf == 0) {
         return 0;
@@ -259,8 +272,14 @@ static int solve_free(lm_workspace *w, double mu) { /* Minimizes |R delta + c|^2
         gsl_matrix_set(&M.matrix, p + k, k, sqrt(mu) * gsl_vector_get(w->D, j));
         k++;
     }
-    for(size_t i = 0; i < p; i++) {
-        gsl_vector_set(&b.vector, i, -gsl_vector_get(w->qtr, i));
+    for(size_t i = 0; i < p; i++) { /* -(c + R delta_fixed) */
+        double bi = gsl_vector_get(w->qtr, i);
+        for(size_t j = i; j < p; j++) {
+            if(!w->free_var[j]) {
+                bi += gsl_matrix_get(w->QR, i, j) * w->d_fixed[j];
+            }
+        }
+        gsl_vector_set(&b.vector, i, -bi);
     }
     if(gsl_linalg_QR_decomp(&M.matrix, &tau.vector) || gsl_linalg_QR_lssolve(&M.matrix, &tau.vector, &b.vector, &sol.vector, &res.vector)) {
         return -1;
@@ -295,21 +314,34 @@ static double predicted_reduction(const lm_workspace *w) { /* |c|^2 - |R delta +
     return c2 - m2;
 }
 
-static int trial_step(lm_workspace *w, double mu, double *pred) { /* Projected step in w->delta, trial point in w->x_trial */
+static int trial_step(lm_workspace *w, double mu, double bound_fraction, double *pred) { /* Projected step in w->delta, trial point in w->x_trial */
     const size_t p = w->prob.p;
-    for(size_t j = 0; j < p; j++) { /* Descent direction is -g */
+    for(size_t j = 0; j < p; j++) { /* At a bound with descent direction (-g) outward: held */
+        w->cross[j] = 0;
         w->free_var[j] = !outward(w, j, -gsl_vector_get(w->g, j));
+        w->d_fixed[j] = 0.0;
     }
-    for(size_t pass = 0; pass <= p; pass++) {
+    for(size_t pass = 0; pass <= p; pass++) { /* Variables whose step would cross a bound are truncated and held, others are solved again */
         if(solve_free(w, mu)) {
             return -1;
         }
         int changed = 0;
         for(size_t j = 0; j < p; j++) {
-            if(w->free_var[j] && outward(w, j, gsl_vector_get(w->delta, j))) {
-                w->free_var[j] = 0;
-                changed = 1;
+            if(!w->free_var[j]) {
+                continue;
             }
+            double xj = gsl_vector_get(w->x, j);
+            double dj = gsl_vector_get(w->delta, j);
+            int side = (xj + dj < lo_of(w, j)) ? -1 : ((xj + dj > hi_of(w, j)) ? 1 : 0);
+            if(!side) {
+                continue;
+            }
+            double bound = side < 0 ? lo_of(w, j) : hi_of(w, j);
+            double fraction = (w->cross_prev[j] == side && !approach_only(w, j)) ? 1.0 : bound_fraction; /* Second time in a row: to the bound */
+            w->cross[j] = side;
+            w->free_var[j] = 0;
+            w->d_fixed[j] = fraction * (bound - xj);
+            changed = 1;
         }
         if(!changed) {
             break;
@@ -349,7 +381,7 @@ static lm_status give_up(lm_workspace *w, const lm_params *params, size_t n_reje
         return LM_ERROR_EVAL;
     }
     double pred;
-    if(trial_step(w, LM_MU_TINY, &pred)) {
+    if(trial_step(w, LM_MU_TINY, params->bound_fraction, &pred)) {
         return LM_ERROR_NO_PROGRESS;
     }
     return pred <= params->chisq_tol * w->chisq ? LM_SUCCESS_MINIMUM : LM_ERROR_NO_PROGRESS;
@@ -361,6 +393,9 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
     }
     lm_info zero = {0};
     w->info = zero;
+    for(size_t j = 0; j < w->prob.p; j++) {
+        w->cross_prev[j] = 0;
+    }
     gsl_vector_memcpy(w->x, x);
     clamp(w, w->x);
     lm_eval_status s = w->prob.f(w->x, w->f, w->prob.data);
@@ -390,7 +425,7 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
         double chisq_trial = 0.0;
         while(1) {
             double pred;
-            if(trial_step(w, mu, &pred)) {
+            if(trial_step(w, mu, params->bound_fraction, &pred)) {
                 status = LM_ERROR_NO_PROGRESS;
                 goto done;
             }
@@ -428,6 +463,9 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
             }
         }
         double chisq_old = w->chisq;
+        int *tmp = w->cross_prev;
+        w->cross_prev = w->cross;
+        w->cross = tmp;
         gsl_vector_swap(w->x, w->x_trial);
         gsl_vector_swap(w->f, w->f_trial);
         status = at_point(w);
