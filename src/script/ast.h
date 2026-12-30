@@ -32,7 +32,8 @@ typedef enum {
     SCRIPT_EXPR_BINARY, /* a op b */
     SCRIPT_EXPR_TERNARY, /* a ? b : c */
     SCRIPT_EXPR_CALL, /* name(args) */
-    SCRIPT_EXPR_LIST /* [args] */
+    SCRIPT_EXPR_LIST, /* [args] */
+    SCRIPT_EXPR_INCR /* a++ (op ADD) or a-- (op SUB), value is a before the change */
 } script_expr_kind;
 
 typedef struct script_expr {

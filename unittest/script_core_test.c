@@ -635,6 +635,14 @@ static void test_functions(void) {
     CHECK(strstr(h.diags, "function side is not pure: assignment to global variable \"n_calls\" at test:4") != NULL);
     CHECK(run(&h, in, "print n_calls\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "0\n"); /* Did not run */
+    CHECK(run(&h, in, "k = 1\nprint err(sim.energy*k++)\n") == SCRIPT_EXEC_ERROR); /* Increments in err() */
+    CHECK(strstr(h.diags, "\"++\" changes \"k\"") != NULL);
+    CHECK(run(&h, in, "print k\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1\n");
+    CHECK(run(&h, in, "function cnt() = {\n  global k\n  k++\n  return sim.energy\n}\nprint err(cnt())\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "function cnt is not pure: assignment to global variable \"k\"") != NULL);
+    CHECK(run(&h, in, "function loc(m) = {\n  m++\n  l = [0]\n  l[1]++\n  j = l[1]++\n  return sim.energy*(m + j)\n}\ninc(m) = sim.energy*m++\nprint result(loc(1)), result(inc(1))\n") == SCRIPT_EXEC_OK); /* Locals and parameters are fine */
+    CHECK_STR(h.out, "6000.0 +/- 1.0 keV 2000.0 +/- 1.0 keV\n");
     CHECK(run(&h, in, "function cmd() = {\n  set energy 1MeV\n  return sim.energy\n}\nwrap(x) = x*cmd()\nprint err(wrap(2))\n") == SCRIPT_EXEC_ERROR);
     CHECK(strstr(h.diags, "function cmd is not pure: command \"set\" at test:2 (called from wrap at test:5)") != NULL);
     CHECK_STR(h.cmds, "");
@@ -702,6 +710,12 @@ static void test_lists(void) {
     CHECK(run(&h, in, "s = \"a\"\ns++\n") == SCRIPT_EXEC_ERROR);
     CHECK(strstr(h.diags, "(s is \"a\")") != NULL);
     CHECK(run(&h, in, "undefined_y++\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "n = 5\nprint(n++)\nx = n++ + 1\ny = n+++1\nz = n-- - 1\nq = [1, 2]\nprint n, x, y, z, q[1]++, q, 1++2\n") == SCRIPT_EXEC_OK); /* In expressions, as in C */
+    CHECK_STR(h.out, "5\n7 7 8 7 1 [2, 2] 3\n");
+    CHECK(run(&h, in, "i = 0\nwhile(i++ < 3) {\n  print i\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1\n2\n3\n");
+    CHECK(run(&h, in, "x = 1\nprint x++2\n") == SCRIPT_EXEC_ERROR); /* (x++) 2 */
+    CHECK(run(&h, in, "x = 1.5\nprint x++\n") == SCRIPT_EXEC_ERROR);
     CHECK(run(&h, in, "undefined_y += 1\n") == SCRIPT_EXEC_ERROR);
     CHECK(run(&h, in, "x = 1\nx += 1m\n") == SCRIPT_EXEC_ERROR);
     CHECK(run(&h, in, "print 1 += 2\n") == SCRIPT_EXEC_ERROR);

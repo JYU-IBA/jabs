@@ -250,11 +250,38 @@ static int is_star(const script_token *t) {
     return t->type == SCRIPT_TOK_OP && t->op == SCRIPT_OP_MUL;
 }
 
-static script_expr *parse_postfix(parser *p) {
+static int is_incr(parser *p, const script_expr *e, const script_token *t) { /* e++ or e-- after a variable, list element or member, as in C: n++ + 1 is (n++) + 1 */
+    if(e->kind != SCRIPT_EXPR_VAR && e->kind != SCRIPT_EXPR_INDEX && e->kind != SCRIPT_EXPR_MEMBER) {
+        return 0;
+    }
+    if(t->type != SCRIPT_TOK_OP || (t->op != SCRIPT_OP_ADD && t->op != SCRIPT_OP_SUB)) {
+        return 0;
+    }
+    script_lexer save = p->lx;
+    script_token t2;
+    skip(p);
+    take(p, &t2);
+    int result = t2.type == SCRIPT_TOK_OP && t2.op == t->op && t2.loc.pos == t->loc.pos + 1;
+    script_token_free(&t2);
+    p->lx = save;
+    return result;
+}
+
+static script_expr *parse_postfix_incr(parser *p, int allow_incr) { /* allow_incr is 0 for targets of assignments */
     script_expr *e = parse_primary(p);
     while(e) {
         script_token t;
         peek(p, &t);
+        if(allow_incr && is_incr(p, e, &t)) {
+            script_token t2;
+            skip(p);
+            take(p, &t2);
+            script_expr *x = script_expr_new(SCRIPT_EXPR_INCR, loc_span(e->loc, t2.loc));
+            x->op = t.op;
+            x->a = e;
+            script_token_free(&t2);
+            return x;
+        }
         if(t.type == SCRIPT_TOK_MEMBER) {
             skip(p);
             script_token name;
@@ -326,6 +353,10 @@ static script_expr *parse_postfix(parser *p) {
         break;
     }
     return e;
+}
+
+static script_expr *parse_postfix(parser *p) {
+    return parse_postfix_incr(p, 1);
 }
 
 static script_expr *parse_power(parser *p) {
@@ -1049,7 +1080,7 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
         }
         if(is_assignment(p)) {
             script_stmt *s = script_stmt_new(SCRIPT_STMT_ASSIGN, t.loc);
-            s->target = parse_postfix(p);
+            s->target = parse_postfix_incr(p, 0);
             script_token op;
             if(s->target) {
                 take(p, &op); /* "=", e.g. "+=" or the first of "++", checked by is_assignment() */

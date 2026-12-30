@@ -1656,6 +1656,22 @@ static int impure_found(purity *pu, const user_func *f, script_loc loc, const ch
     return 1;
 }
 
+static int local_target(const user_func *f, const script_expr *t) { /* Assignment to t changes only a local variable (or its elements) of f */
+    const script_expr *root = path_root(t);
+    if(!f || !root || root->kind != SCRIPT_EXPR_VAR || (t->kind != SCRIPT_EXPR_VAR && t->kind != SCRIPT_EXPR_INDEX)) {
+        return 0;
+    }
+    for(const script_expr *x = t; x != root; x = x->a) {
+        if(x->kind != SCRIPT_EXPR_INDEX) {
+            return 0; /* Namespace member */
+        }
+    }
+    if(strs_has(f->params, f->n_params, root->name)) {
+        return 1;
+    }
+    return f->block && strs_has(f->locals, f->n_locals, root->name) && !strs_has(f->globals, f->n_globals, root->name);
+}
+
 static int impure_stmt(purity *pu, const user_func *f, const script_stmt *s) {
     if(!s) {
         return 0;
@@ -1665,13 +1681,10 @@ static int impure_stmt(purity *pu, const user_func *f, const script_stmt *s) {
         case SCRIPT_STMT_COMMAND:
             return impure_found(pu, f, s->loc, "command \"%s\"", s->n_args ? s->args[0].text : "");
         case SCRIPT_STMT_ASSIGN:
-            if(s->target->kind == SCRIPT_EXPR_VAR) {
-                if(strs_has(f->globals, f->n_globals, s->target->name)) {
-                    return impure_found(pu, f, s->loc, "assignment to global variable \"%s\"", s->target->name);
-                }
-            } else {
+            if(!local_target(f, s->target)) {
                 const script_expr *root = path_root(s->target);
-                return impure_found(pu, f, s->loc, "assignment to a member of \"%s\"", root && root->kind == SCRIPT_EXPR_VAR ? root->name : "?");
+                const char *name = root && root->kind == SCRIPT_EXPR_VAR ? root->name : "?";
+                return impure_found(pu, f, s->loc, s->target->kind == SCRIPT_EXPR_MEMBER ? "assignment to a member of \"%s\"" : "assignment to global variable \"%s\"", name);
             }
             break;
         case SCRIPT_STMT_FOR_RANGE:
@@ -1741,6 +1754,15 @@ static int impure_expr(purity *pu, const script_expr *e, const user_func *owner,
         if(impure_expr(pu, e->args[i], owner, owner_loc)) {
             return 1;
         }
+    }
+    if(e->kind == SCRIPT_EXPR_INCR && !local_target(owner, e->a)) { /* err() evaluates many times, even a local of the caller would change */
+        const script_expr *root = path_root(e->a);
+        const char *name = root && root->kind == SCRIPT_EXPR_VAR ? root->name : "?";
+        if(owner) {
+            return impure_found(pu, owner, owner->block ? owner_loc : e->loc, "\"%s\" changes a global variable or member", e->op == SCRIPT_OP_ADD ? "++" : "--") || 1;
+        }
+        snprintf(pu->msg, sizeof(pu->msg), "\"%s\" changes \"%s\"", e->op == SCRIPT_OP_ADD ? "++" : "--", name);
+        return 1;
     }
     const user_func *g = e->kind == SCRIPT_EXPR_CALL ? user_func_find_const(pu->in, e->name) : NULL;
     if(g && impure_func(pu, g)) {
@@ -2009,6 +2031,8 @@ static int eval_call(script_interp *in, const script_expr *e, script_value *out)
     return r;
 }
 
+static int eval_incr(script_interp *in, const script_expr *e, script_value *out);
+
 static int eval(script_interp *in, const script_expr *e, script_value *out) {
     *out = script_value_none();
     if(!e) {
@@ -2136,6 +2160,9 @@ static int eval(script_interp *in, const script_expr *e, script_value *out) {
         case SCRIPT_EXPR_CALL:
             r = eval_call(in, e, out);
             break;
+        case SCRIPT_EXPR_INCR:
+            r = eval_incr(in, e, out);
+            break;
         case SCRIPT_EXPR_LIST:
             *out = script_value_list();
             for(size_t i = 0; i < e->n_args && !r; i++) {
@@ -2198,9 +2225,9 @@ int script_interp_eval_word(script_interp *in, const char *text, script_value *o
     return r;
 }
 
-static int eval_step(script_interp *in, const script_stmt *s, script_value *out) { /* x++ or x--: x must be an integer */
+static int incr_value(script_interp *in, const script_expr *target, int incr, script_loc loc, double *old) { /* Value of x for x++ or x--, x must be an integer */
     script_value x;
-    if(eval(in, s->value->a, &x)) {
+    if(eval(in, target, &x)) {
         return -1;
     }
     char err[SCRIPT_ERR_LEN];
@@ -2210,23 +2237,17 @@ static int eval_step(script_interp *in, const script_stmt *s, script_value *out)
     const char *q = x.type == SCRIPT_VALUE_STRING ? "\"" : "";
     script_value_free(&x);
     if(r || d != floor(d) || fabs(d) > 9e15) {
-        script_interp_error(in, s->loc, "%s needs an integer (%s is %s%s%s)", s->incr > 0 ? "++" : "--", s->target->name ? s->target->name : "the value", q, str, q);
+        script_interp_error(in, loc, "%s needs an integer (%s is %s%s%s)", incr > 0 ? "++" : "--", target->name ? target->name : "the value", q, str, q);
         free(str);
         return -1;
     }
     free(str);
-    *out = script_value_dimensionless(d + s->incr);
+    *old = d;
     return 0;
 }
 
-static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
-    script_value v;
-    unsigned long ns_reads = in->ns_reads;
-    if(s->incr ? eval_step(in, s, &v) : eval(in, s->value, &v)) {
-        return SCRIPT_EXEC_ERROR;
-    }
-    int from_ns = (in->ns_reads != ns_reads);
-    const script_expr *t = s->target;
+static script_exec_status assign_to(script_interp *in, const script_expr *t, const script_value *value, int from_ns, script_loc value_loc) { /* Variable, list element or namespace member */
+    script_value v = *value; /* Not owned */
     script_exec_status st = SCRIPT_EXEC_OK;
     if(t->kind == SCRIPT_EXPR_VAR) {
         if(is_ns_root(in, t->name)) {
@@ -2246,7 +2267,7 @@ static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
             script_interp_error(in, t->loc, "\"%s\" can not be changed while err() evaluates", root->name);
             st = SCRIPT_EXEC_ERROR;
         } else if(v.type == SCRIPT_VALUE_LIST) {
-            script_interp_error(in, s->value->loc, "a list can not be assigned to %s, use an element, e.g. l[1]", root->name);
+            script_interp_error(in, value_loc, "a list can not be assigned to %s, use an element, e.g. l[1]", root->name);
             st = SCRIPT_EXEC_ERROR;
         } else {
             script_path_segment *path;
@@ -2263,8 +2284,38 @@ static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
             }
         }
     }
+    return st;
+}
+
+static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
+    script_value v;
+    unsigned long ns_reads = in->ns_reads;
+    if(s->incr) {
+        double old;
+        if(incr_value(in, s->target, s->incr, s->loc, &old)) {
+            return SCRIPT_EXEC_ERROR;
+        }
+        v = script_value_dimensionless(old + s->incr);
+    } else if(eval(in, s->value, &v)) {
+        return SCRIPT_EXEC_ERROR;
+    }
+    script_exec_status st = assign_to(in, s->target, &v, in->ns_reads != ns_reads, s->value->loc);
     script_value_free(&v);
     return st;
+}
+
+static int eval_incr(script_interp *in, const script_expr *e, script_value *out) { /* x++ in an expression: x changes, the value is x before */
+    int incr = e->op == SCRIPT_OP_ADD ? 1 : -1;
+    double old;
+    if(incr_value(in, e->a, incr, e->loc, &old)) {
+        return -1;
+    }
+    script_value v = script_value_dimensionless(old + incr);
+    if(assign_to(in, e->a, &v, 0, e->loc) != SCRIPT_EXEC_OK) {
+        return -1;
+    }
+    *out = script_value_dimensionless(old);
+    return 0;
 }
 
 static int eval_truth(script_interp *in, const script_expr *e, int *t) {
