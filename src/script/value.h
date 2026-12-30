@@ -26,15 +26,25 @@ extern "C" {
 typedef enum {
     SCRIPT_VALUE_NONE = 0,
     SCRIPT_VALUE_NUMBER = 1,
-    SCRIPT_VALUE_STRING = 2
+    SCRIPT_VALUE_STRING = 2,
+    SCRIPT_VALUE_LIST = 3
 } script_value_type;
+
+struct script_list;
 
 typedef struct script_value {
     script_value_type type;
     double num; /* SI */
     script_dim dim;
     char *str;
+    struct script_list *list; /* Owned, copied with the value */
 } script_value;
+
+typedef struct script_list {
+    size_t n;
+    size_t cap;
+    script_value *items;
+} script_list;
 
 typedef enum {
     SCRIPT_OP_NONE = 0,
@@ -52,7 +62,11 @@ script_value script_value_number(double num, script_dim dim);
 script_value script_value_dimensionless(double num);
 script_value script_value_string(const char *s);
 script_value script_value_string_take(char *s);
+script_value script_value_list(void); /* Empty list */
+void script_value_list_append(script_value *list, script_value item); /* Takes item */
+size_t script_value_list_len(const script_value *v); /* 0 if not a list */
 script_value script_value_copy(const script_value *v);
+int script_value_equal(const script_value *a, const script_value *b); /* Deep, numbers with dimensions, no conversions */
 void script_value_free(script_value *v);
 const char *script_value_type_name(const script_value *v);
 

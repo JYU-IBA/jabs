@@ -85,10 +85,35 @@ script_value script_value_string_take(char *s) {
     return v;
 }
 
+script_value script_value_list(void) {
+    script_value v = script_value_none();
+    v.type = SCRIPT_VALUE_LIST;
+    v.list = calloc(1, sizeof(script_list));
+    return v;
+}
+
+void script_value_list_append(script_value *list, script_value item) {
+    script_list *l = list->list;
+    if(l->n == l->cap) {
+        l->cap = l->cap ? 2 * l->cap : 4;
+        l->items = realloc(l->items, l->cap * sizeof(script_value));
+    }
+    l->items[l->n++] = item;
+}
+
+size_t script_value_list_len(const script_value *v) {
+    return v->type == SCRIPT_VALUE_LIST ? v->list->n : 0;
+}
+
 script_value script_value_copy(const script_value *v) {
     script_value out = *v;
     if(v->type == SCRIPT_VALUE_STRING) {
         out.str = str_dup(v->str);
+    } else if(v->type == SCRIPT_VALUE_LIST) {
+        out = script_value_list();
+        for(size_t i = 0; i < v->list->n; i++) {
+            script_value_list_append(&out, script_value_copy(&v->list->items[i]));
+        }
     }
     return out;
 }
@@ -98,7 +123,38 @@ void script_value_free(script_value *v) {
         return;
     }
     free(v->str);
+    if(v->list) {
+        for(size_t i = 0; i < v->list->n; i++) {
+            script_value_free(&v->list->items[i]);
+        }
+        free(v->list->items);
+        free(v->list);
+    }
     *v = script_value_none();
+}
+
+int script_value_equal(const script_value *a, const script_value *b) {
+    if(a->type != b->type) {
+        return 0;
+    }
+    switch(a->type) {
+        case SCRIPT_VALUE_NUMBER:
+            return a->num == b->num && script_dim_equal(a->dim, b->dim);
+        case SCRIPT_VALUE_STRING:
+            return strcmp(a->str, b->str) == 0;
+        case SCRIPT_VALUE_LIST:
+            if(a->list->n != b->list->n) {
+                return 0;
+            }
+            for(size_t i = 0; i < a->list->n; i++) {
+                if(!script_value_equal(&a->list->items[i], &b->list->items[i])) {
+                    return 0;
+                }
+            }
+            return 1;
+        default:
+            return 1;
+    }
 }
 
 const char *script_value_type_name(const script_value *v) {
@@ -109,6 +165,8 @@ const char *script_value_type_name(const script_value *v) {
             return script_dim_is_none(v->dim) ? "number" : "quantity";
         case SCRIPT_VALUE_STRING:
             return "string";
+        case SCRIPT_VALUE_LIST:
+            return "list";
     }
     return "unknown";
 }
@@ -126,6 +184,10 @@ int script_value_to_quantity(const script_value *v, script_quantity *out, char *
             return -1;
         }
         return 0;
+    }
+    if(v->type == SCRIPT_VALUE_LIST) {
+        SET_ERR("expected a number, got a list (use an element, e.g. l[1])");
+        return -1;
     }
     SET_ERR("value is undefined");
     return -1;
@@ -156,6 +218,26 @@ char *script_value_to_string(const script_value *v) {
         script_quantity_format(q, buf, sizeof(buf));
         return str_dup(buf);
     }
+    if(v->type == SCRIPT_VALUE_LIST) { /* [1, 2 deg, "a"] */
+        size_t len = 1, cap = 64;
+        char *s = malloc(cap);
+        strcpy(s, "[");
+        for(size_t i = 0; i < v->list->n; i++) {
+            const script_value *e = &v->list->items[i];
+            char *es = script_value_to_string(e);
+            size_t need = len + strlen(es) + 5;
+            if(need > cap) {
+                cap = 2 * need;
+                s = realloc(s, cap);
+            }
+            const char *q = e->type == SCRIPT_VALUE_STRING ? "\"" : "";
+            len += (size_t)snprintf(s + len, cap - len, "%s%s%s%s", i ? ", " : "", q, es, q);
+            free(es);
+        }
+        s = realloc(s, len + 2);
+        strcpy(s + len, "]");
+        return s;
+    }
     return str_dup("");
 }
 
@@ -171,6 +253,10 @@ int script_value_truth(const script_value *v, int *out, char *err) {
             return 0;
         }
         SET_ERR("string \"%s\" can not be used as a condition", v->str);
+        return -1;
+    }
+    if(v->type == SCRIPT_VALUE_LIST) {
+        SET_ERR("a list can not be used as a condition (use e.g. len(l) > 0)");
         return -1;
     }
     SET_ERR("undefined value can not be used as a condition");
@@ -189,7 +275,40 @@ static int is_integer(double x) {
     return isfinite(x) && floor(x) == x && fabs(x) < 1e6;
 }
 
+static int list_binop(script_op op, const script_value *a, const script_value *b, script_value *out, char *err) {
+    int both = (a->type == SCRIPT_VALUE_LIST && b->type == SCRIPT_VALUE_LIST);
+    if(op == SCRIPT_OP_CONCAT && both) {
+        *out = script_value_copy(a);
+        for(size_t i = 0; i < b->list->n; i++) {
+            script_value_list_append(out, script_value_copy(&b->list->items[i]));
+        }
+        return 0;
+    }
+    if(op == SCRIPT_OP_CONCAT) {
+        SET_ERR("\".\" joins two lists or two strings, not a list and a %s (put an element in a list: l . [x])", script_value_type_name(a->type == SCRIPT_VALUE_LIST ? b : a));
+        return -1;
+    }
+    if(op == SCRIPT_OP_EQ || op == SCRIPT_OP_NE || op == SCRIPT_OP_STR_EQ || op == SCRIPT_OP_STR_NE) {
+        if(!both) {
+            SET_ERR("a list can only be compared to a list");
+            return -1;
+        }
+        int eq = script_value_equal(a, b);
+        *out = script_value_dimensionless((op == SCRIPT_OP_EQ || op == SCRIPT_OP_STR_EQ) ? eq : !eq);
+        return 0;
+    }
+    if(op == SCRIPT_OP_AND || op == SCRIPT_OP_OR) {
+        SET_ERR("a list can not be used as a condition (use e.g. len(l) > 0)");
+        return -1;
+    }
+    SET_ERR("\"%s\" can not be used with a list (use a loop, or a function such as sum())", script_op_to_string(op));
+    return -1;
+}
+
 int script_value_binop(script_op op, const script_value *a, const script_value *b, script_value *out, char *err) {
+    if(a->type == SCRIPT_VALUE_LIST || b->type == SCRIPT_VALUE_LIST) {
+        return list_binop(op, a, b, out, err);
+    }
     if(op == SCRIPT_OP_CONCAT) {
         char *sa = script_value_to_string(a);
         char *sb = script_value_to_string(b);
@@ -304,6 +423,10 @@ int script_value_binop(script_op op, const script_value *a, const script_value *
 }
 
 int script_value_unop(script_op op, const script_value *a, script_value *out, char *err) {
+    if(a->type == SCRIPT_VALUE_LIST && op != SCRIPT_OP_NOT) {
+        SET_ERR("\"%s\" can not be used with a list (use a loop, or a function such as sum())", script_op_to_string(op));
+        return -1;
+    }
     if(op == SCRIPT_OP_NOT) {
         int t;
         if(script_value_truth(a, &t, err)) {

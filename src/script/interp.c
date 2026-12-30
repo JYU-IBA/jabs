@@ -562,7 +562,39 @@ static int fn_floor(script_interp *in, const script_value *a, size_t n, script_v
 static int fn_ceil(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; (void)n; return fn_round(a, out, err, ceil); }
 static int fn_int(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; (void)n; return fn_round(a, out, err, trunc); }
 
+static int list_arg(const script_value *v, char *err) {
+    if(v->type != SCRIPT_VALUE_LIST) {
+        BERR("needs a list (got %s)", script_value_type_name(v));
+    }
+    return 0;
+}
+
+static int range_count(script_quantity qs, script_quantity qe, script_quantity qstep, int has_step, long *n_out, char *err) { /* Values of do for [i = s:e:step] and range() */
+    if(!has_step && !script_dim_is_none(qs.dim)) {
+        BERR("a range of quantities with units needs an explicit step, e.g. [E = 1MeV:2MeV:100keV]");
+    }
+    if(!script_dim_equal(qs.dim, qe.dim) || !script_dim_equal(qs.dim, qstep.dim)) {
+        BERR("start, end and step of a range must have the same dimension");
+    }
+    if(qstep.value == 0.0 || !isfinite(qstep.value) || !isfinite(qs.value) || !isfinite(qe.value)) {
+        BERR("invalid range or step");
+    }
+    double n_d = floor((qe.value - qs.value) / qstep.value * (1.0 + 1e-12) + 1e-9) + 1.0;
+    if(n_d > 1e9) {
+        BERR("too many values in a range");
+    }
+    *n_out = n_d > 0 ? (long)n_d : 0;
+    return 0;
+}
+
 static int fn_minmax(const script_value *a, size_t n, script_value *out, char *err, int is_max) {
+    if(n == 1 && a[0].type == SCRIPT_VALUE_LIST) { /* min(list) */
+        if(a[0].list->n == 0) {
+            BERR("empty list");
+        }
+        n = a[0].list->n;
+        a = a[0].list->items;
+    }
     script_quantity best;
     if(script_value_to_quantity(&a[0], &best, err)) {
         return -1;
@@ -585,6 +617,124 @@ static int fn_minmax(const script_value *a, size_t n, script_value *out, char *e
 
 static int fn_min(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; return fn_minmax(a, n, out, err, 0); }
 static int fn_max(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; return fn_minmax(a, n, out, err, 1); }
+
+static int fn_len(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in; (void)n;
+    if(a[0].type == SCRIPT_VALUE_LIST) {
+        *out = script_value_dimensionless((double)a[0].list->n);
+    } else if(a[0].type == SCRIPT_VALUE_STRING) {
+        *out = script_value_dimensionless((double)strlen(a[0].str));
+    } else {
+        BERR("needs a list or a string (got %s)", script_value_type_name(&a[0]));
+    }
+    return 0;
+}
+
+static int fn_range(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in;
+    script_quantity qs, qe, qstep = {.value = 1.0, .dim = SCRIPT_DIM_INIT_NONE};
+    if(script_value_to_quantity(&a[0], &qs, err) || script_value_to_quantity(&a[1], &qe, err) || (n > 2 && script_value_to_quantity(&a[2], &qstep, err))) {
+        return -1;
+    }
+    if(n < 3) {
+        qstep.dim = qs.dim;
+    }
+    long count;
+    if(range_count(qs, qe, qstep, n > 2, &count, err)) {
+        return -1;
+    }
+    if(count > 10000000) {
+        BERR("too many values in a range (%li)", count);
+    }
+    *out = script_value_list();
+    for(long i = 0; i < count; i++) {
+        script_value_list_append(out, script_value_number(qs.value + (double)i * qstep.value, qs.dim));
+    }
+    return 0;
+}
+
+static int fn_sum_mean(const script_value *a, script_value *out, char *err, int mean) {
+    if(list_arg(&a[0], err)) {
+        return -1;
+    }
+    const script_list *l = a[0].list;
+    if(l->n == 0) {
+        if(mean) {
+            BERR("empty list");
+        }
+        *out = script_value_dimensionless(0.0);
+        return 0;
+    }
+    script_quantity total = {.value = 0.0};
+    for(size_t i = 0; i < l->n; i++) {
+        script_quantity q;
+        if(script_value_to_quantity(&l->items[i], &q, err)) {
+            return -1;
+        }
+        if(i == 0) {
+            total.dim = q.dim;
+        } else if(!script_dim_equal(q.dim, total.dim)) {
+            BERR("elements must have the same dimension (element %zu differs from the first)", i + 1);
+        }
+        total.value += q.value;
+    }
+    *out = script_value_number(mean ? total.value / (double)l->n : total.value, total.dim);
+    return 0;
+}
+
+static int fn_sum(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; (void)n; return fn_sum_mean(a, out, err, 0); }
+static int fn_mean(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; (void)n; return fn_sum_mean(a, out, err, 1); }
+
+static int fn_append(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in;
+    if(list_arg(&a[0], err)) {
+        return -1;
+    }
+    *out = script_value_copy(&a[0]);
+    for(size_t i = 1; i < n; i++) {
+        script_value_list_append(out, script_value_copy(&a[i]));
+    }
+    return 0;
+}
+
+static int fn_find(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in; (void)n;
+    if(list_arg(&a[0], err)) {
+        return -1;
+    }
+    size_t found = 0;
+    for(size_t i = 0; i < a[0].list->n && !found; i++) {
+        if(script_value_equal(&a[0].list->items[i], &a[1])) {
+            found = i + 1;
+        }
+    }
+    *out = script_value_dimensionless((double)found);
+    return 0;
+}
+
+static int fn_join(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in;
+    if(list_arg(&a[0], err)) {
+        return -1;
+    }
+    char *sep = n > 1 ? script_value_to_string(&a[1]) : str_dup(" ");
+    size_t len = 0;
+    char *s = str_dup("");
+    for(size_t i = 0; i < a[0].list->n; i++) {
+        char *e = script_value_to_string(&a[0].list->items[i]);
+        const char *parts[2] = {i ? sep : "", e};
+        for(int k = 0; k < 2; k++) {
+            size_t l = strlen(parts[k]);
+            s = realloc(s, len + l + 1);
+            memcpy(s + len, parts[k], l + 1);
+            len += l;
+        }
+        free(e);
+    }
+    free(sep);
+    *out = script_value_string_take(s);
+    return 0;
+}
 
 static int fn_strlen(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
     (void)in; (void)n; (void)err;
@@ -679,6 +829,49 @@ static void free_words(char **words, size_t n) {
         free(words[i]);
     }
     free(words);
+}
+
+static int fn_split(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in;
+    if(a[0].type == SCRIPT_VALUE_LIST) {
+        BERR("needs a string (got a list)");
+    }
+    char *s = script_value_to_string(&a[0]);
+    *out = script_value_list();
+    if(n < 2) { /* Words, as in do for [x in s] */
+        char **words;
+        size_t nw = split_words(s, &words);
+        for(size_t i = 0; i < nw; i++) {
+            script_value_list_append(out, script_value_string(words[i]));
+        }
+        free_words(words, nw);
+        free(s);
+        return 0;
+    }
+    char *sep = script_value_to_string(&a[1]);
+    size_t ls = strlen(sep);
+    if(ls == 0) {
+        free(s);
+        free(sep);
+        script_value_free(out);
+        BERR("separator can not be empty");
+    }
+    const char *p = s;
+    while(1) {
+        const char *q = strstr(p, sep);
+        size_t l = q ? (size_t)(q - p) : strlen(p);
+        char *part = malloc(l + 1);
+        memcpy(part, p, l);
+        part[l] = '\0';
+        script_value_list_append(out, script_value_string_take(part));
+        if(!q) {
+            break;
+        }
+        p = q + ls;
+    }
+    free(s);
+    free(sep);
+    return 0;
 }
 
 static int fn_words(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
@@ -973,8 +1166,16 @@ static const builtin_def builtins[] = {
     {"floor", 1, 1, fn_floor, "floor(x)", "Largest integer not greater than x"},
     {"ceil", 1, 1, fn_ceil, "ceil(x)", "Smallest integer not less than x"},
     {"int", 1, 1, fn_int, "int(x)", "Integer part of x (rounded towards zero)"},
-    {"min", 1, -1, fn_min, "min(a, b, ...)", "Smallest of the values (same dimension)"},
-    {"max", 1, -1, fn_max, "max(a, b, ...)", "Largest of the values (same dimension)"},
+    {"min", 1, -1, fn_min, "min(a, b, ...)", "Smallest of the values (same dimension), also of a list: min(l)"},
+    {"max", 1, -1, fn_max, "max(a, b, ...)", "Largest of the values (same dimension), also of a list: max(l)"},
+    {"len", 1, 1, fn_len, "len(x)", "Number of elements of a list, or characters of a string"},
+    {"range", 2, 3, fn_range, "range(a, b [, step])", "List [a, a + step, ..., b], step is 1 if not given (needed for quantities with units)"},
+    {"append", 2, -1, fn_append, "append(l, x, ...)", "List l with the values added at the end, e.g. l = append(l, x)"},
+    {"sum", 1, 1, fn_sum, "sum(l)", "Sum of the elements of a list (same dimension)"},
+    {"mean", 1, 1, fn_mean, "mean(l)", "Mean of the elements of a list (same dimension)"},
+    {"find", 2, 2, fn_find, "find(l, x)", "Index of the first element of list l equal to x (the first element is 1), 0 if not found"},
+    {"split", 1, 2, fn_split, "split(s [, sep])", "List of the words of a string, or of its parts between separators sep"},
+    {"join", 1, 2, fn_join, "join(l [, sep])", "String of the elements of a list, separated by sep (a space if not given)"},
     {"strlen", 1, 1, fn_strlen, "strlen(s)", "Length of a string"},
     {"substr", 3, 3, fn_substr, "substr(s, i, j)", "Characters i to j of a string, the first character is 1 (same as s[i:j])"},
     {"strstrt", 2, 2, fn_strstrt, "strstrt(s, t)", "Position of string t in s (first character is 1), 0 if not found"},
@@ -1149,7 +1350,14 @@ static int build_path(script_interp *in, const script_expr *e, script_path_segme
         i--;
         path[i].name = x->name;
         for(int k = 0; k < n_pending; k++) {
-            if(eval(in, pending[n_pending - 1 - k]->b, &path[i].index[k])) {
+            const script_expr *ix = pending[n_pending - 1 - k]->b;
+            if(eval(in, ix, &path[i].index[k])) {
+                free_path(path, n);
+                return -1;
+            }
+            if(path[i].index[k].type == SCRIPT_VALUE_LIST) {
+                script_interp_error(in, ix->loc, "an index can not be a list");
+                path[i].n_index++;
                 free_path(path, n);
                 return -1;
             }
@@ -1190,22 +1398,38 @@ static int eval_ns(script_interp *in, const script_expr *e, script_value *out) {
     return 0;
 }
 
-static int eval_index(script_interp *in, const script_expr *e, script_value *out) {
-    const script_expr *root = path_root(e);
-    if(root && root->kind == SCRIPT_EXPR_VAR && !script_interp_var_get(in, root->name) && is_ns_root(in, root->name)) {
-        return eval_ns(in, e, out);
+static int list_index(script_interp *in, const script_expr *ix, size_t n, long i, int slice_end) { /* Checks a 1-based index of a list of n, slice_end allows n + 1 */
+    if(i < 1 || i > (long)n + slice_end) {
+        script_interp_error(in, ix->loc, "index %li is out of range (list has %zu element%s)", i, n, n == 1 ? "" : "s");
+        return -1;
     }
-    /* Substring */
+    return 0;
+}
+
+static int index_var_root(script_interp *in, const script_expr *e) { /* x[...] where x is a variable, not a namespace */
+    const script_expr *root = path_root(e);
+    int from_ns;
+    return root && root->kind == SCRIPT_EXPR_VAR && (var_lookup(in, root->name, &from_ns) || !is_ns_root(in, root->name));
+}
+
+static int eval_index(script_interp *in, const script_expr *e, script_value *out) {
+    if(!index_var_root(in, e)) {
+        const script_expr *root = path_root(e);
+        if(root && root->kind == SCRIPT_EXPR_VAR) {
+            return eval_ns(in, e, out);
+        }
+    }
     script_value base;
     if(eval(in, e->a, &base)) {
         return -1;
     }
-    if(base.type != SCRIPT_VALUE_STRING) {
-        script_interp_error(in, e->loc, "only strings can be indexed (got %s)", script_value_type_name(&base));
+    if(base.type != SCRIPT_VALUE_STRING && base.type != SCRIPT_VALUE_LIST) {
+        script_interp_error(in, e->loc, "only strings and lists can be indexed (got %s)", script_value_type_name(&base));
         script_value_free(&base);
         return -1;
     }
-    long len = (long)strlen(base.str);
+    int is_list = (base.type == SCRIPT_VALUE_LIST);
+    long len = is_list ? (long)base.list->n : (long)strlen(base.str);
     long i = 1, j = len;
     char err[SCRIPT_ERR_LEN];
     script_value v;
@@ -1237,9 +1461,81 @@ static int eval_index(script_interp *in, const script_expr *e, script_value *out
             return -1;
         }
     }
-    *out = script_value_string_take(substring(base.str, i, j));
+    if(!is_list) {
+        *out = script_value_string_take(substring(base.str, i, j));
+    } else if(!e->is_range) {
+        if(list_index(in, e->b, base.list->n, i, 0)) {
+            script_value_free(&base);
+            return -1;
+        }
+        *out = script_value_copy(&base.list->items[i - 1]);
+    } else {
+        if(i < 1 || i > len + 1 || j < i - 1 || j > len) { /* Start 1 to n + 1, end start - 1 (empty) to n */
+            script_interp_error(in, e->loc, "slice %li:%li is out of range (list has %li element%s)", i, j, len, len == 1 ? "" : "s");
+            script_value_free(&base);
+            return -1;
+        }
+        *out = script_value_list();
+        for(long k = i; k <= j; k++) {
+            script_value_list_append(out, script_value_copy(&base.list->items[k - 1]));
+        }
+    }
     script_value_free(&base);
     return 0;
+}
+
+static script_exec_status assign_element(script_interp *in, const script_expr *t, const script_value *v, int from_ns) { /* l[i][j] = v */
+    const script_expr *chain[SCRIPT_PATH_INDEX_MAX * 4];
+    size_t n = 0;
+    const script_expr *x = t;
+    for(; x->kind == SCRIPT_EXPR_INDEX; x = x->a) {
+        if(x->is_range || n == sizeof(chain) / sizeof(chain[0])) {
+            script_interp_error(in, x->loc, x->is_range ? "a slice can not be assigned to, only an element" : "too many indices");
+            return SCRIPT_EXEC_ERROR;
+        }
+        chain[n++] = x; /* Outermost first */
+    }
+    if(x->kind != SCRIPT_EXPR_VAR) {
+        script_interp_error(in, t->loc, "can not assign to this (only variables, list elements and namespace members can be assigned to)");
+        return SCRIPT_EXEC_ERROR;
+    }
+    int var_from_ns;
+    const script_value *cur = var_lookup(in, x->name, &var_from_ns);
+    if(!cur) {
+        script_interp_error(in, x->loc, "undefined variable \"%s\"", x->name);
+        return SCRIPT_EXEC_ERROR;
+    }
+    script_value whole = script_value_copy(cur);
+    script_value *target = &whole;
+    char err[SCRIPT_ERR_LEN];
+    for(size_t k = n; k-- > 0;) {
+        if(target->type != SCRIPT_VALUE_LIST) {
+            script_interp_error(in, chain[k]->loc, "only elements of a list can be assigned to (got %s)", script_value_type_name(target));
+            script_value_free(&whole);
+            return SCRIPT_EXEC_ERROR;
+        }
+        script_value iv;
+        long i;
+        if(eval(in, chain[k]->b, &iv)) {
+            script_value_free(&whole);
+            return SCRIPT_EXEC_ERROR;
+        }
+        int r = arg_int(&iv, &i, err);
+        script_value_free(&iv);
+        if(r) {
+            script_interp_error(in, chain[k]->b->loc, "%s", err);
+        }
+        if(r || list_index(in, chain[k]->b, target->list->n, i, 0)) {
+            script_value_free(&whole);
+            return SCRIPT_EXEC_ERROR;
+        }
+        target = &target->list->items[i - 1];
+    }
+    script_value_free(target);
+    *target = script_value_copy(v);
+    int r = var_assign(in, x->name, &whole, from_ns || var_from_ns, t->loc);
+    script_value_free(&whole);
+    return r ? SCRIPT_EXEC_ERROR : SCRIPT_EXEC_OK;
 }
 
 static const user_func *user_func_find_const(const script_interp *in, const char *name);
@@ -1653,9 +1949,10 @@ static int eval_call(script_interp *in, const script_expr *e, script_value *out)
         return eval_user_call(in, e, uf, out, 1);
     }
     script_builtin_fn fn = NULL;
-    int n_min = 0, n_max = 0;
+    int n_min = 0, n_max = 0, host = 0;
     for(func_entry *f = in->funcs; f; f = f->next) {
         if(strcmp(f->name, e->name) == 0) {
+            host = 1;
             fn = f->fn;
             n_min = f->n_min;
             n_max = f->n_max;
@@ -1688,6 +1985,11 @@ static int eval_call(script_interp *in, const script_expr *e, script_value *out)
     int r = 0;
     for(size_t i = 0; i < e->n_args; i++) {
         if(eval(in, e->args[i], &args[i])) {
+            r = -1;
+            break;
+        }
+        if(host && args[i].type == SCRIPT_VALUE_LIST) { /* Host functions take no lists */
+            script_interp_error(in, e->args[i]->loc, "%s: argument %zu can not be a list, use an element, e.g. l[1]", e->name, i + 1);
             r = -1;
             break;
         }
@@ -1834,6 +2136,16 @@ static int eval(script_interp *in, const script_expr *e, script_value *out) {
         case SCRIPT_EXPR_CALL:
             r = eval_call(in, e, out);
             break;
+        case SCRIPT_EXPR_LIST:
+            *out = script_value_list();
+            for(size_t i = 0; i < e->n_args && !r; i++) {
+                script_value item;
+                r = eval(in, e->args[i], &item);
+                if(!r) {
+                    script_value_list_append(out, item);
+                }
+            }
+            break;
     }
     in->eval_depth--;
     if(r) {
@@ -1886,10 +2198,31 @@ int script_interp_eval_word(script_interp *in, const char *text, script_value *o
     return r;
 }
 
+static int eval_step(script_interp *in, const script_stmt *s, script_value *out) { /* x++ or x--: x must be an integer */
+    script_value x;
+    if(eval(in, s->value->a, &x)) {
+        return -1;
+    }
+    char err[SCRIPT_ERR_LEN];
+    double d;
+    int r = script_value_to_number(&x, &d, err);
+    char *str = script_value_to_string(&x);
+    const char *q = x.type == SCRIPT_VALUE_STRING ? "\"" : "";
+    script_value_free(&x);
+    if(r || d != floor(d) || fabs(d) > 9e15) {
+        script_interp_error(in, s->loc, "%s needs an integer (%s is %s%s%s)", s->incr > 0 ? "++" : "--", s->target->name ? s->target->name : "the value", q, str, q);
+        free(str);
+        return -1;
+    }
+    free(str);
+    *out = script_value_dimensionless(d + s->incr);
+    return 0;
+}
+
 static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
     script_value v;
     unsigned long ns_reads = in->ns_reads;
-    if(eval(in, s->value, &v)) {
+    if(s->incr ? eval_step(in, s, &v) : eval(in, s->value, &v)) {
         return SCRIPT_EXEC_ERROR;
     }
     int from_ns = (in->ns_reads != ns_reads);
@@ -1902,6 +2235,8 @@ static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
         } else if(var_assign(in, t->name, &v, from_ns, t->loc)) {
             st = SCRIPT_EXEC_ERROR;
         }
+    } else if(t->kind == SCRIPT_EXPR_INDEX && index_var_root(in, t)) {
+        st = assign_element(in, t, &v, from_ns);
     } else {
         const script_expr *root = path_root(t);
         if(!root || root->kind != SCRIPT_EXPR_VAR || !is_ns_root(in, root->name) || !in->host.ns_set) {
@@ -1909,6 +2244,9 @@ static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
             st = SCRIPT_EXEC_ERROR;
         } else if(in->pure_only) {
             script_interp_error(in, t->loc, "\"%s\" can not be changed while err() evaluates", root->name);
+            st = SCRIPT_EXEC_ERROR;
+        } else if(v.type == SCRIPT_VALUE_LIST) {
+            script_interp_error(in, s->value->loc, "a list can not be assigned to %s, use an element, e.g. l[1]", root->name);
             st = SCRIPT_EXEC_ERROR;
         } else {
             script_path_segment *path;
@@ -2002,25 +2340,12 @@ static script_exec_status exec_for_range(script_interp *in, const script_stmt *s
         }
     } else {
         qstep.dim = qs.dim;
-        if(!script_dim_is_none(qs.dim)) {
-            script_interp_error(in, s->loc, "loop over quantities with units needs an explicit step, e.g. [E = 1MeV:2MeV:100keV]");
-            return SCRIPT_EXEC_ERROR;
-        }
     }
-    if(!script_dim_equal(qs.dim, qe.dim) || !script_dim_equal(qs.dim, qstep.dim)) {
-        script_interp_error(in, s->loc, "loop start, end and step must have the same dimension");
+    long n_iter;
+    if(range_count(qs, qe, qstep, s->step != NULL, &n_iter, err)) {
+        script_interp_error(in, s->loc, "%s", err);
         return SCRIPT_EXEC_ERROR;
     }
-    if(qstep.value == 0.0 || !isfinite(qstep.value) || !isfinite(qs.value) || !isfinite(qe.value)) {
-        script_interp_error(in, s->loc, "invalid loop range or step");
-        return SCRIPT_EXEC_ERROR;
-    }
-    double n_iter_d = floor((qe.value - qs.value) / qstep.value * (1.0 + 1e-12) + 1e-9) + 1.0;
-    if(n_iter_d > 1e9) {
-        script_interp_error(in, s->loc, "too many loop iterations");
-        return SCRIPT_EXEC_ERROR;
-    }
-    long n_iter = n_iter_d > 0 ? (long)n_iter_d : 0;
     for(long i = 0; i < n_iter; i++) {
         if(aborted(in, s)) {
             return SCRIPT_EXEC_ERROR;
@@ -2043,18 +2368,22 @@ static script_exec_status exec_for_in(script_interp *in, const script_stmt *s) {
     if(eval(in, s->list, &lv)) {
         return SCRIPT_EXEC_ERROR;
     }
-    char *str = script_value_to_string(&lv);
-    script_value_free(&lv);
-    char **words;
-    size_t n = split_words(str, &words);
-    free(str);
+    char **words = NULL;
+    size_t n;
+    if(lv.type == SCRIPT_VALUE_LIST) { /* Elements, otherwise words of a string */
+        n = lv.list->n;
+    } else {
+        char *str = script_value_to_string(&lv);
+        n = split_words(str, &words);
+        free(str);
+    }
     script_exec_status result = SCRIPT_EXEC_OK;
     for(size_t i = 0; i < n; i++) {
         if(aborted(in, s)) {
             result = SCRIPT_EXEC_ERROR;
             break;
         }
-        script_value v = script_value_string(words[i]);
+        script_value v = lv.type == SCRIPT_VALUE_LIST ? script_value_copy(&lv.list->items[i]) : script_value_string(words[i]);
         int r = var_assign(in, s->var, &v, 0, s->loc);
         script_value_free(&v);
         if(r) {
@@ -2068,7 +2397,8 @@ static script_exec_status exec_for_in(script_interp *in, const script_stmt *s) {
             break;
         }
     }
-    free_words(words, n);
+    free_words(words, words ? n : 0);
+    script_value_free(&lv);
     return result;
 }
 

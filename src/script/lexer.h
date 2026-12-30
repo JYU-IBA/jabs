@@ -39,6 +39,7 @@ typedef enum {
     SCRIPT_TOK_COLON,
     SCRIPT_TOK_QUESTION,
     SCRIPT_TOK_ASSIGN,
+    SCRIPT_TOK_OP_ASSIGN, /* += -= *= /= %= .=, op is the operator */
     SCRIPT_TOK_MEMBER, /* sim.energy */
     SCRIPT_TOK_OP,
     SCRIPT_TOK_NUMBER,

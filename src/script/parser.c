@@ -148,11 +148,13 @@ static script_expr *make_binary(script_op op, script_expr *a, script_expr *b) {
     return e;
 }
 
-static int parse_call_args(parser *p, script_expr *call) {
+static int parse_call_args(parser *p, script_expr *call) { /* Also elements of a list, up to "]" */
+    script_token_type close = call->kind == SCRIPT_EXPR_LIST ? SCRIPT_TOK_RBRACKET : SCRIPT_TOK_RPAREN;
     script_token t;
     peek(p, &t);
-    if(t.type == SCRIPT_TOK_RPAREN) {
+    if(t.type == close) {
         skip(p);
+        call->loc = loc_span(call->loc, t.loc);
         return 0;
     }
     while(1) {
@@ -166,11 +168,11 @@ static int parse_call_args(parser *p, script_expr *call) {
         if(t.type == SCRIPT_TOK_COMMA) {
             continue;
         }
-        if(t.type == SCRIPT_TOK_RPAREN) {
+        if(t.type == close) {
             call->loc = loc_span(call->loc, t.loc);
             return 0;
         }
-        error_unexpected(p, &t, "\",\" or \")\"");
+        error_unexpected(p, &t, close == SCRIPT_TOK_RBRACKET ? "\",\" or \"]\"" : "\",\" or \")\"");
         script_token_free(&t);
         return -1;
     }
@@ -219,6 +221,13 @@ static script_expr *parse_primary(parser *p) {
             e->name = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
             return e;
         }
+        case SCRIPT_TOK_LBRACKET:
+            e = script_expr_new(SCRIPT_EXPR_LIST, t.loc);
+            if(parse_call_args(p, e)) {
+                script_expr_free(e);
+                return NULL;
+            }
+            return e;
         case SCRIPT_TOK_LPAREN:
             e = parse_expr(p);
             if(!e) {
@@ -496,7 +505,22 @@ static int is_end_of_statement(const script_token *t) {
            t->type == SCRIPT_TOK_RBRACE || t->type == SCRIPT_TOK_COMMENT;
 }
 
-static int is_assignment(parser *p) { /* Lookahead: ident ( .ident | [ ... ] )* = */
+static int is_step(parser *p, const script_token *t) { /* After a target: ++ or -- (adjacent) and the end of the statement */
+    if(t->type != SCRIPT_TOK_OP || (t->op != SCRIPT_OP_ADD && t->op != SCRIPT_OP_SUB)) {
+        return 0;
+    }
+    script_lexer save = p->lx;
+    script_token t2, t3;
+    take(p, &t2);
+    peek(p, &t3);
+    int result = t2.type == SCRIPT_TOK_OP && t2.op == t->op && t2.loc.pos == t->loc.pos + 1 && is_end_of_statement(&t3);
+    script_token_free(&t2);
+    script_token_free(&t3);
+    p->lx = save;
+    return result;
+}
+
+static int is_assignment(parser *p) { /* Lookahead: ident ( .ident | [ ... ] )* = (or +=, ..., ++, --) */
     script_lexer save = p->lx;
     script_token t;
     int result = 0;
@@ -507,7 +531,7 @@ static int is_assignment(parser *p) { /* Lookahead: ident ( .ident | [ ... ] )* 
     while(1) {
         script_token_free(&t);
         take(p, &t);
-        if(t.type == SCRIPT_TOK_ASSIGN) {
+        if(t.type == SCRIPT_TOK_ASSIGN || t.type == SCRIPT_TOK_OP_ASSIGN || is_step(p, &t)) {
             result = 1;
             break;
         }
@@ -1026,14 +1050,34 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
         if(is_assignment(p)) {
             script_stmt *s = script_stmt_new(SCRIPT_STMT_ASSIGN, t.loc);
             s->target = parse_postfix(p);
-            if(!s->target || expect(p, SCRIPT_TOK_ASSIGN, "\"=\"")) {
-                script_stmt_free(s);
-                return PARSE_ERROR;
+            script_token op;
+            if(s->target) {
+                take(p, &op); /* "=", e.g. "+=" or the first of "++", checked by is_assignment() */
+                if(op.type == SCRIPT_TOK_OP) { /* x++ is x = x + 1, the value must be an integer */
+                    script_token second;
+                    take(p, &second);
+                    script_expr *one = script_expr_new(SCRIPT_EXPR_LITERAL, second.loc);
+                    one->val = script_value_dimensionless(1.0);
+                    s->incr = op.op == SCRIPT_OP_ADD ? 1 : -1;
+                    op.type = SCRIPT_TOK_OP_ASSIGN;
+                    s->value = one;
+                    s->loc = loc_span(s->loc, second.loc);
+                    script_token_free(&second);
+                }
             }
-            s->value = parse_expr(p);
+            if(s->target && !s->value) {
+                s->value = parse_expr(p);
+            }
             if(!s->value) {
                 script_stmt_free(s);
                 return PARSE_ERROR;
+            }
+            if(op.type == SCRIPT_TOK_OP_ASSIGN) { /* x += e is x = x + e */
+                script_expr *b = script_expr_new(SCRIPT_EXPR_BINARY, loc_span(s->target->loc, s->value->loc));
+                b->op = op.op;
+                b->a = script_expr_clone(s->target);
+                b->b = s->value;
+                s->value = b;
             }
             s->loc = loc_span(s->loc, s->value->loc);
             *out = s;

@@ -31,7 +31,8 @@ typedef enum {
     SCRIPT_EXPR_UNARY, /* op a */
     SCRIPT_EXPR_BINARY, /* a op b */
     SCRIPT_EXPR_TERNARY, /* a ? b : c */
-    SCRIPT_EXPR_CALL /* name(args) */
+    SCRIPT_EXPR_CALL, /* name(args) */
+    SCRIPT_EXPR_LIST /* [args] */
 } script_expr_kind;
 
 typedef struct script_expr {
@@ -102,6 +103,7 @@ typedef struct script_stmt {
     char **names; /* UNDEFINE, GLOBAL, FUNCTION and FUNCTION_BLOCK (parameters) */
     size_t n_names;
     int exit_error; /* EXIT */
+    int incr; /* ASSIGN: 1 for x++, -1 for x-- (value is x + 1 or x - 1), 0 otherwise */
 } script_stmt;
 
 typedef enum {

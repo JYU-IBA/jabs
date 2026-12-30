@@ -52,6 +52,7 @@ const char *script_token_type_name(script_token_type type) {
         case SCRIPT_TOK_COLON: return "\":\"";
         case SCRIPT_TOK_QUESTION: return "\"?\"";
         case SCRIPT_TOK_ASSIGN: return "\"=\"";
+        case SCRIPT_TOK_OP_ASSIGN: return "an assignment operator";
         case SCRIPT_TOK_MEMBER: return "\".\"";
         case SCRIPT_TOK_OP: return "operator";
         case SCRIPT_TOK_NUMBER: return "number";
@@ -392,6 +393,10 @@ static int lex_op(script_lexer *lx, script_token *tok) {
         case ';': type = SCRIPT_TOK_SEMICOLON; break;
         default:
             return -1;
+    }
+    if(type == SCRIPT_TOK_OP && n == 1 && c2 == '=' && (op == SCRIPT_OP_ADD || op == SCRIPT_OP_SUB || op == SCRIPT_OP_MUL || op == SCRIPT_OP_DIV || op == SCRIPT_OP_MOD || op == SCRIPT_OP_CONCAT)) {
+        type = SCRIPT_TOK_OP_ASSIGN;
+        n = 2;
     }
     tok_begin(lx, tok, type);
     tok->op = op;

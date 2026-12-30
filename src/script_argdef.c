@@ -938,6 +938,11 @@ static int value_of(binder *b, const script_arg *a, script_value *out) { /* Exec
             b->errors++;
             return -1;
         }
+        if(out->type == SCRIPT_VALUE_LIST) {
+            report(b, SCRIPT_DIAG_ERROR, a, "a list can not be a command argument, use an element, e.g. l[1]");
+            script_value_free(out);
+            return -1;
+        }
         return 0;
     }
     *out = script_value_string(a->text);

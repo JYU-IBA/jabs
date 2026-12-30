@@ -1,0 +1,62 @@
+#!/usr/bin/env jabs
+# Lists and loops, simulation only: counts of a 100 tfu Au layer as a function of beam energy (100 keV to 10 MeV),
+# compared with the surface approximation N = sigma * areal density * fluence * solid angle.
+set echo off
+set verbosity 3 # Less output from each simulation (print is shown at this level)
+set ion 4He
+set fluence 1e14
+set cs_rbs Rutherford # Pure Rutherford, no screening (compare with Andersen below)
+set emin 10keV
+set det theta 165deg solid 10msr resolution 15keV
+set sample Au 100tfu
+add reaction RBS 197Au
+
+# Rutherford cross section (lab frame) written out, to check sigma_rbs()
+function rutherford(m1, m2, z1, z2, theta, E) = {
+    k = z1*z2*const.e**2/(4*const.pi*const.eps0)
+    x = m1/m2*sin(theta)
+    root = sqrt(1 - x**2)
+    return (k/(4*E))**2*4/sin(theta)**4*(root + cos(theta))**2/root/1sr
+}
+
+# Energies 100 keV ... 10 MeV, five per decade (log scale), as a list
+energies = []
+do for [i = 0:10] {
+    energies = append(energies, 100keV*10**(i/5))
+}
+
+theta = det[1].theta
+K = kin_rbs("4He", "197Au", theta)
+fwhm = 15keV
+au = sample.areal["Au"]
+# Region of interest from kinematics: surface energy K*E plus resolution, minus room for energy loss in the layer
+roi_high(E) = K*E + 3*fwhm
+roi_low(E) = max(K*E - 3*fwhm - 100keV, sim.emin)
+sim_counts = []
+theory = []
+do for [E in energies] {
+    sigma = sigma_rbs("4He", "197Au", theta, E)
+    sigma_check = rutherford(mass("4He"), mass("197Au"), Z("He"), Z("Au"), theta, E)
+    if(abs(sigma/sigma_check - 1) > 1e-6) {
+        exit error sprintf("sigma_rbs is not Rutherford at %g keV: %g vs %g", value(E, "keV"), value(sigma, "mb/sr"), value(sigma_check, "mb/sr"))
+    }
+    set energy E
+    simulate
+    sim_counts = append(sim_counts, counts(roi_low(E), roi_high(E), "sim"))
+    if(sim_counts[len(sim_counts)] < 0.999*counts(sim.emin, E, "sim")) { # Whole spectrum (only Au in the sample, nothing above the beam energy)
+        exit error sprintf("the region of interest misses counts at %g keV", value(E, "keV"))
+    }
+    theory = append(theory, sigma*au*sim.fluence*det[1].solid)
+}
+
+print "  E (keV)  ROI (keV)       simulated   surface approx.  ratio   Andersen/Rutherford"
+ratios = []
+do for [i = 1:len(energies)] {
+    E = energies[i]
+    screening = sigma_rbs("4He", "197Au", theta, E, "Andersen")/sigma_rbs("4He", "197Au", theta, E, "Rutherford")
+    ratios = append(ratios, sim_counts[i]/theory[i])
+    print sprintf("%9.1f  %6.0f-%-6.0f  %10.0f  %16.0f  %6.4f  %6.4f", value(E, "keV"), value(roi_low(E), "keV"), value(roi_high(E), "keV"), sim_counts[i], theory[i], sim_counts[i]/theory[i], screening)
+}
+print "Counts change by a factor of", max(sim_counts)/min(sim_counts), "from", energies[1], "to", energies[len(energies)]
+# Energy loss in the layer lowers the mean energy, sigma grows as 1/E**2: the ratio is above 1, most at low energies
+print "Ratio of simulated counts to the surface approximation:", min(ratios), "to", max(ratios), "mean", mean(ratios)

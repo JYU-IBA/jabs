@@ -675,6 +675,84 @@ static void test_functions(void) {
     script_interp_free(in);
 }
 
+static void test_lists(void) {
+    test_host h;
+    memset(&h, 0, sizeof(h));
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty_eval};
+    script_interp *in = script_interp_new(&host);
+    CHECK(run(&h, in, "th = [150deg, 160deg, 170deg]\nprint th, th[1], th[2:3], th[2:*], th[3:2], [], [\"a\", [1]]\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[150 deg, 160 deg, 170 deg] 150 deg [160 deg, 170 deg] [160 deg, 170 deg] [] [] [\"a\", [1]]\n");
+    CHECK(run(&h, in, "th[2] = 165deg\nth = th . [175deg]\nr = [[1, 2], [3, 4]]\nr[2][1] = 5\nprint th, r, r[2][1], [1, 2][2]\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[150 deg, 165 deg, 170 deg, 175 deg] [[1, 2], [5, 4]] 5 2\n");
+    CHECK(run(&h, in, "print [1000eV] == [1keV], [1, \"a\"] == [1, \"a\"], [1] != [1, 1], [1] eq [1], [[1]] == [[2]], [1] == [\"1\"]\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1 1 1 1 0 0\n");
+    CHECK(run(&h, in, "do for [t in th[1:2]] {\n  print t + 1deg\n}\ndo for [w in \"a b\"] {\n  print w\n}\ndo for [x in []] {\n  print x\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "151 deg\n166 deg\na\nb\n"); /* Elements keep units, strings are words */
+    CHECK(run(&h, in, "print len(th), len(\"abc\"), range(1, 3), range(1MeV, 2MeV, 500keV), range(3, 1), sum(th), mean([1, 2]), sum([]), min(th), max([3, 1, 2])\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "4 3 [1, 2, 3] [1000 keV, 1500 keV, 2000 keV] [] 660 deg 1.5 0 150 deg 3\n");
+    CHECK(run(&h, in, "print find(th, 170deg), find(th, 1), find([\"a\", \"b\"], \"b\"), split(\"a  b\"), split(\"a,,b\", \",\"), join([\"a\", 1keV]), join(split(\"x y\"), \"-\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "3 0 2 [\"a\", \"b\"] [\"a\", \"\", \"b\"] a 1 keV x-y\n");
+    CHECK(run(&h, in, "x = 1\nx += 5\nx *= 2\nx -= 1\nx /= 2\nx %= 4\ns = \"a\"\ns .= \"b\"\nr = [1, 2]\nr[2] += 10\nr .= [3]\nE = 1MeV\nE += 500keV\nprint x, s, r, E\n") == SCRIPT_EXEC_OK); /* Compound assignments */
+    CHECK_STR(h.out, "1.5 ab [1, 12, 3] 1500 keV\n");
+    CHECK(run(&h, in, "i = 1\ni++\ni++\ni--\nn = \"5\"\nn++\nr[2]--\nprint i, n, r, 1++2\n") == SCRIPT_EXEC_OK); /* Integers only, also strings */
+    CHECK_STR(h.out, "2 6 [1, 11, 3] 3\n");
+    CHECK(run(&h, in, "x = 1.5\nx++\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "++ needs an integer (x is 1.5)") != NULL);
+    CHECK(run(&h, in, "E = 1keV\nE--\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "s = \"a\"\ns++\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "(s is \"a\")") != NULL);
+    CHECK(run(&h, in, "undefined_y++\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "undefined_y += 1\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "x = 1\nx += 1m\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print 1 += 2\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "a = append([], 1)\nprint append(a, \"x\", [2]), a\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[1, \"x\", [2]] [1]\n");
+
+    /* Copies: a function changes its own copy, or the global with "global" */
+    CHECK(run(&h, in, "l = [1, 2]\nfunction f(x) = {\n  x[1] = 9\n  return x\n}\nfunction g() = {\n  global l\n  l[2] = 8\n}\nm = l\nm[1] = 7\nprint f(l), l\ng()\nprint l, m\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[9, 2] [1, 2]\n[1, 8] [7, 2]\n");
+    CHECK(run(&h, in, "set det theta th[1]\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.cmds, "set det theta th[1]\n");
+
+    const char *bad[][2] = {
+        {"print th + 1deg\n", "\"+\" can not be used with a list"},
+        {"print th < th\n", "\"<\" can not be used with a list"},
+        {"print -th\n", "\"-\" can not be used with a list"},
+        {"if(th) {\n}\n", "a list can not be used as a condition"},
+        {"print \"a\" . th\n", "joins two lists or two strings"},
+        {"print th == 1\n", "a list can only be compared to a list"},
+        {"print th[0]\n", "index 0 is out of range (list has 4 elements)"},
+        {"print th[5]\n", "index 5 is out of range"},
+        {"print th[2:6]\n", "slice 2:6 is out of range"},
+        {"th[5] = 1\n", "index 5 is out of range"},
+        {"th[1:2] = 1\n", "a slice can not be assigned to"},
+        {"x = 1\nx[1] = 2\n", "only elements of a list can be assigned to (got number)"},
+        {"print sqrt(th)\n", "expected a number, got a list"},
+        {"print sum([1, 1m])\n", "sum: elements must have the same dimension (element 2 differs from the first)"},
+        {"print mean([])\n", "mean: empty list"},
+        {"print max([])\n", "max: empty list"},
+        {"print len(1)\n", "len: needs a list or a string (got number)"},
+        {"print range(1MeV, 2MeV)\n", "needs an explicit step"},
+        {"print split(\"a\", \"\")\n", "separator can not be empty"},
+        {"print sim[th].energy\n", "an index can not be a list"},
+        {"sim.energy = th\n", "a list can not be assigned to sim"},
+        {"print result(th)\n", "expected a number, got a list"},
+        {"print [1,]\n", "expected a value"},
+        {"print append(1, 2)\n", "append: needs a list (got number)"},
+    };
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run(&h, in, bad[i][0]) == SCRIPT_EXEC_ERROR);
+        if(!strstr(h.diags, bad[i][1])) {
+            fprintf(stderr, "%s: got \"%s\", expected \"%s\"\n", bad[i][0], h.diags, bad[i][1]);
+            CHECK(0);
+        }
+    }
+    h.sim_energy = 2000.0 * KEV;
+    CHECK(run(&h, in, "e = [sim.energy, 1]\nf() = [sim.energy, 2][1]\nprint result(f())\n") == SCRIPT_EXEC_OK); /* Elements in err() */
+    CHECK_STR(h.out, "2000.0 +/- 1.0 keV\n");
+    script_interp_free(in);
+}
+
 static void test_jumps(void) {
     test_host h;
     script_interp *in = th_new(&h);
@@ -708,6 +786,7 @@ int main(void) {
     test_parser_incomplete();
     test_functions();
     test_jumps();
+    test_lists();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
     return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

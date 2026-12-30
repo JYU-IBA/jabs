@@ -116,3 +116,13 @@ set_theta(165deg)
 if(n_set != 1 || det[1].theta != 165deg) {
     exit error "function called as a statement is wrong"
 }
+
+# Lists: an angle scan collected into a list
+th = range(150deg, 170deg, 10deg)
+signal = []
+do for [t in th] {
+    signal = append(signal, au_signal(t))
+}
+if(len(signal) != 3 || signal[2] != v160 || sum(signal) != signal[1] + signal[2] + signal[3] || find(th, 160deg) != 2 || max(signal) != signal[1]) {
+    exit error "list scan is wrong: " . join(signal)
+}

@@ -124,6 +124,7 @@ script_stmt *script_stmt_clone(const script_stmt *s) {
     c->names = strs_clone(s->names, s->n_names);
     c->n_names = s->n_names;
     c->exit_error = s->exit_error;
+    c->incr = s->incr;
     return c;
 }
 
