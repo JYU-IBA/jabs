@@ -262,6 +262,8 @@ static const script_value *var_lookup(script_interp *in, const char *name, int *
     return ve ? &ve->value : NULL;
 }
 
+static user_func *user_func_find(const script_interp *in, const char *name);
+
 static int var_assign(script_interp *in, const char *name, const script_value *value, int from_ns, script_loc loc) {
     call_frame *fr = in->frame;
     if(!frame_is_global(fr, name)) {
@@ -281,6 +283,10 @@ static int var_assign(script_interp *in, const char *name, const script_value *v
     }
     if(in->pure_only) {
         script_interp_error(in, loc, "global variable \"%s\" can not be changed while err() evaluates", name);
+        return -1;
+    }
+    if(user_func_find(in, name)) {
+        script_interp_error(in, loc, "\"%s\" is a function, it can not be a variable too (\"undefine %s\" removes the function)", name, name);
         return -1;
     }
     if(script_interp_var_set(in, name, value)) {
@@ -2115,6 +2121,10 @@ static void block_names_cb(const script_stmt *s, void *data) { /* Globals and lo
 static script_exec_status exec_function_definition(script_interp *in, const script_stmt *s) {
     if(is_builtin_function(in, s->var)) {
         script_interp_error(in, s->loc, "\"%s\" is a built-in function", s->var);
+        return SCRIPT_EXEC_ERROR;
+    }
+    if(var_find(in, s->var)) {
+        script_interp_error(in, s->loc, "\"%s\" is a variable, it can not be a function too (\"undefine %s\" removes the variable)", s->var, s->var);
         return SCRIPT_EXEC_ERROR;
     }
     script_interp_function_unset(in, s->var);

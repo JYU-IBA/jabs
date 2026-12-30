@@ -392,8 +392,8 @@ static void test_interp(void) {
     CHECK(run(&h, in, "print pm(1keV, 1eV, \"m\")\n") == SCRIPT_EXEC_ERROR);
     CHECK(run(&h, in, "print result(1)\n") == SCRIPT_EXEC_ERROR); /* No host support */
     /* User functions */
-    CHECK(run(&h, in, "sq(x) = x*x; hyp(a, b) = sqrt(sq(a) + sq(b)); fact(n) = n <= 1 ? 1 : n*fact(n - 1); x = 100; inc(x) = x + 1; E() = 2MeV\n"
-                      "print sq(3), hyp(3m, 4m) == 5m, fact(10), inc(1), x, E() == 2000keV\n") == SCRIPT_EXEC_OK);
+    CHECK(run(&h, in, "sq(x) = x*x; hyp(a, b) = sqrt(sq(a) + sq(b)); fact(n) = n <= 1 ? 1 : n*fact(n - 1); x = 100; inc(x) = x + 1; E2() = 2MeV\n"
+                      "print sq(3), hyp(3m, 4m) == 5m, fact(10), inc(1), x, E2() == 2000keV\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "9 1 3.6288e+06 2 100 1\n");
     CHECK(run(&h, in, "late(a) = a + later_var; later_var = 2; print late(1); later_var = 3; print late(1)\n") == SCRIPT_EXEC_OK); /* Evaluated at each call */
     CHECK_STR(h.out, "3\n4\n");
@@ -643,6 +643,13 @@ static void test_functions(void) {
         CHECK(run(&h, in, bad[i]) == SCRIPT_EXEC_ERROR);
     }
     CHECK(run(&h, in, "function sqrt(x) = {\n  return x\n}\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "both = 1\nboth(x) = x\n") == SCRIPT_EXEC_ERROR); /* Variables and functions share names */
+    CHECK(strstr(h.diags, "is a variable") != NULL);
+    CHECK(run(&h, in, "undefine both\nboth(x) = x\nboth = 1\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "is a function") != NULL);
+    CHECK(run(&h, in, "do for [both = 1:2] { }\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "function loc(both) = {\n  return both*2\n}\nprint loc(2)\n") == SCRIPT_EXEC_OK); /* Parameters and locals can */
+    CHECK_STR(h.out, "4\n");
     const char *spaced[] = {"print sqrt (4)\n", "sq2 (x) = x*x\n", "function sq3 (x) = {\n  return x\n}\n"}; /* Always f(x) */
     for(size_t i = 0; i < sizeof(spaced) / sizeof(spaced[0]); i++) {
         CHECK(run(&h, in, spaced[i]) == SCRIPT_EXEC_ERROR);
