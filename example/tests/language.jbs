@@ -8,9 +8,8 @@ set fluence 1e13
 set det theta 165deg slope 2keV offset 10keV
 set sample Au t_au SiO2 (2*t_au) Si 30000tfu # Variables and expressions in a sample
 
-if(sim.energy != E0 || dim(sim.energy) ne "energy") {
-    exit error "sim.energy is " . sim.energy
-}
+assert(sim.energy == E0, "sim.energy is " . sim.energy)
+assert(dim(sim.energy) eq "energy", "sim.energy is " . sim.energy)
 
 # Au signal at three angles, expected ROI sums are words of a string
 expected = "469149.1439 434169.0796 414640.8528"
@@ -22,9 +21,8 @@ do for [th = 150:170:10] {
     print "theta = ", det[1].theta
     test roi [700:1000] (number(word(expected, i))) 1e-6
 }
-if(det[1].theta != 170deg || i != 3) {
-    exit error sprintf("loop ended with theta %g deg, i = %g", det[1].theta/1deg, i)
-}
+assert(det[1].theta == 170deg, sprintf("loop ended with theta %g deg, i = %g", det[1].theta/1deg, i))
+assert(i == 3, sprintf("loop ended with theta %g deg, i = %g", det[1].theta/1deg, i))
 
 # Namespace members can be written when strict mode is off
 set strict false
@@ -50,39 +48,34 @@ while(1) {
     }
     sum = sum + n
 }
-if(sum != 1 + 2 + 4 + 5) {
-    exit error "sum is " . sum
-}
-if(sim.energy != 2500keV) {
-    exit error "sim.energy is " . sim.energy
-}
-if(det[1].theta != 165deg) {
-    exit error "det[1].theta is " . det[1].theta
-}
+assert(sum == 1 + 2 + 4 + 5, "sum is " . sum)
+assert(sim.energy == 2500keV, "sim.energy is " . sim.energy)
+assert(det[1].theta == 165deg, "det[1].theta is " . det[1].theta)
 test roi [900:1300] 538976.52 1e-6
 
 # Physical constants
-if(value(2MV*const.e, "MeV") != 2 || abs(value(const.e**2/(4*const.pi*const.eps0)/1fm, "MeV")/1.439964548 - 1) > 1e-9 || abs(const.r_e/2.8179403262e-15m - 1) > 1e-9 || abs(value(const.m_p*const.c**2, "MeV")/938.27208816 - 1) > 1e-10 || const.pi != pi) {
-    exit error "physical constants are wrong"
-}
+assert(value(2MV*const.e, "MeV") == 2)
+assert(abs(value(const.e**2/(4*const.pi*const.eps0)/1fm, "MeV")/1.439964548 - 1) <= 1e-9)
+assert(abs(const.r_e/2.8179403262e-15m - 1) <= 1e-9)
+assert(abs(value(const.m_p*const.c**2, "MeV")/938.27208816 - 1) <= 1e-10)
+assert(const.pi == pi)
 
 # Masses and kinematics
-if(abs(value(mass("28Si"), "u")/27.976927 - 1) > 1e-7 || Z("Au") != 79 || Z("28Si") != 14 || abs(kin_erd("4He", "1H", 30deg)/(4*mass("4He")*mass("1H")*cos(30deg)**2/(mass("4He") + mass("1H"))**2) - 1) > 1e-12) {
-    exit error "masses or ERD kinematics are wrong"
-}
-if(abs(kin_nra("4He", "197Au", "4He", 165deg, 2MeV)/(2MeV*kin_rbs("4He", "197Au", 165deg)) - 1) > 1e-9 || abs(kin_rbs("4He", "197Au", 165deg)/0.9231977 - 1) > 1e-6 || kin_rbs("28Si", "12C", 20deg, "-") >= kin_rbs("28Si", "12C", 20deg)) {
-    exit error "RBS or NRA kinematics are wrong"
-}
+assert(abs(value(mass("28Si"), "u")/27.976927 - 1) <= 1e-7)
+assert(Z("Au") == 79)
+assert(Z("28Si") == 14)
+assert(abs(kin_erd("4He", "1H", 30deg)/(4*mass("4He")*mass("1H")*cos(30deg)**2/(mass("4He") + mass("1H"))**2) - 1) <= 1e-12)
+assert(abs(kin_nra("4He", "197Au", "4He", 165deg, 2MeV)/(2MeV*kin_rbs("4He", "197Au", 165deg)) - 1) <= 1e-9)
+assert(abs(kin_rbs("4He", "197Au", 165deg)/0.9231977 - 1) <= 1e-6)
+assert(kin_rbs("28Si", "12C", 20deg, "-") < kin_rbs("28Si", "12C", 20deg))
 
 # Cross sections (same as "kinematics RBS 197Au cs Rutherford" at 165 deg, 2 MeV), default model follows set cs_rbs and set cs_erd
-if(abs(value(sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford"), "mb/sr")/8364.06 - 1) > 1e-6 || sigma_rbs("4He", "197Au", 165deg, 2MeV, "Andersen") >= sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford")) {
-    exit error "RBS cross sections are wrong"
-}
+assert(abs(value(sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford"), "mb/sr")/8364.06 - 1) <= 1e-6)
+assert(sigma_rbs("4He", "197Au", 165deg, 2MeV, "Andersen") < sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford"))
 set cs_rbs Rutherford
 set cs_erd Andersen
-if(sigma_rbs("4He", "197Au", 165deg, 2MeV) != sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford") || sigma_erd("4He", "1H", 30deg, 2MeV) != sigma_erd("4He", "1H", 30deg, 2MeV, "Andersen")) {
-    exit error "default cross section models are wrong"
-}
+assert(sigma_rbs("4He", "197Au", 165deg, 2MeV) == sigma_rbs("4He", "197Au", 165deg, 2MeV, "Rutherford"))
+assert(sigma_erd("4He", "1H", 30deg, 2MeV) == sigma_erd("4He", "1H", 30deg, 2MeV, "Andersen"))
 set cs_rbs auto
 set cs_erd auto
 
@@ -103,9 +96,9 @@ function first_over(limit) = {
     return 0
 }
 v160 = au_signal(160deg) # Less than at 150 deg
-if(first_over(v160 + 1) != 160 || i != 100 || det[1].theta != 160deg) {
-    exit error "function with statements is wrong, i = " . i
-}
+assert(first_over(v160 + 1) == 160, "i = " . i)
+assert(i == 100, "i = " . i)
+assert(det[1].theta == 160deg, "i = " . i)
 n_set = 0
 function set_theta(th) = {
     global n_set
@@ -113,9 +106,8 @@ function set_theta(th) = {
     set det theta th
 }
 set_theta(165deg)
-if(n_set != 1 || det[1].theta != 165deg) {
-    exit error "function called as a statement is wrong"
-}
+assert(n_set == 1)
+assert(det[1].theta == 165deg)
 
 # Lists: an angle scan collected into a list
 th = range(150deg, 170deg, 10deg)
@@ -123,9 +115,11 @@ signal = []
 do for [t in th] {
     signal = append(signal, au_signal(t))
 }
-if(len(signal) != 3 || signal[2] != v160 || sum(signal) != signal[1] + signal[2] + signal[3] || find(th, 160deg) != 2 || max(signal) != signal[1]) {
-    exit error "list scan is wrong: " . join(signal)
-}
+assert(len(signal) == 3, join(signal))
+assert(signal[2] == v160, join(signal))
+assert(sum(signal) == signal[1] + signal[2] + signal[3], join(signal))
+assert(find(th, 160deg) == 2, join(signal))
+assert(max(signal) == signal[1], join(signal))
 
 # Files
 f = fopen("language_c_out.txt", "w")
@@ -135,6 +129,5 @@ fclose(f)
 f = fopen("language_c_out.txt", "a")
 fprint(f)
 fclose(f)
-if(n != 6 || f != 2) {
-    exit error "file functions are wrong"
-}
+assert(n == 6)
+assert(f == 2)

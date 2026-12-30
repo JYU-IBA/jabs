@@ -1347,6 +1347,7 @@ static const builtin_def builtins[] = {
 
 static const builtin_def special_forms[] = { /* Arguments are expressions, not values */
     {"err", 1, 1, NULL, "err(expression)", "Uncertainty of the expression from the last fit, propagated using covariances of the fit variables. Give the expression (or a function), not a variable computed from it"},
+    {"assert", 1, 2, NULL, "assert(condition [, message])", "Error \"assertion failed\" with the condition as written (and the message) if the condition is false"},
     {"result", 1, 2, NULL, "result(expression [, \"unit\"])", "Value of the expression with its uncertainty from the last fit, same as pm(expression, err(expression) [, \"unit\"])"},
     {NULL, 0, 0, NULL, NULL, NULL}
 };
@@ -1502,7 +1503,27 @@ int script_interp_max_depth(const script_interp *in) {
 }
 
 static int is_ns_root(script_interp *in, const char *name) {
-    return in->host.ns_is_root && in->host.ns_is_root(in->host.ctx, name);
+    return strcmp(name, "script") == 0 || (in->host.ns_is_root && in->host.ns_is_root(in->host.ctx, name));
+}
+
+static int eval_ns_script(script_interp *in, const script_expr *e, script_value *out) { /* script.file, script.line, script.function: where e is */
+    const char *member = e->kind == SCRIPT_EXPR_MEMBER && e->a && e->a->kind == SCRIPT_EXPR_VAR ? e->name : NULL;
+    if(!member) {
+        script_interp_error(in, e->loc, "use script.file, script.line or script.function");
+        return -1;
+    }
+    if(strcmp(member, "file") == 0) {
+        const char *filename = in->frame ? in->frame->f->filename : (in->prog ? in->prog->filename : NULL);
+        *out = script_value_string(filename ? filename : "");
+    } else if(strcmp(member, "line") == 0) {
+        *out = script_value_dimensionless(e->loc.line);
+    } else if(strcmp(member, "function") == 0) {
+        *out = script_value_string(in->frame ? in->frame->f->name : "");
+    } else {
+        script_interp_error(in, e->loc, "\"%s\" is not a member of script (file, line or function)", member);
+        return -1;
+    }
+    return 0;
 }
 
 static int eval(script_interp *in, const script_expr *e, script_value *out);
@@ -1568,6 +1589,10 @@ static const script_expr *path_root(const script_expr *e) {
 }
 
 static int eval_ns(script_interp *in, const script_expr *e, script_value *out) {
+    const script_expr *root = path_root(e);
+    if(root && root->kind == SCRIPT_EXPR_VAR && strcmp(root->name, "script") == 0) {
+        return eval_ns_script(in, e, out);
+    }
     if(!in->host.ns_get) {
         script_interp_error(in, e->loc, "namespaces are not available");
         return -1;
@@ -2042,8 +2067,10 @@ static int eval_uncertainty(script_interp *in, const script_expr *e, script_valu
 }
 
 static int is_builtin_function(const script_interp *in, const char *name) {
-    if(strcmp(name, "err") == 0 || strcmp(name, "result") == 0) {
-        return 1;
+    for(const builtin_def *b = special_forms; b->name; b++) {
+        if(strcmp(b->name, name) == 0) {
+            return 1;
+        }
     }
     for(const func_entry *f = in->funcs; f; f = f->next) {
         if(strcmp(f->name, name) == 0) {
@@ -2167,7 +2194,42 @@ static int eval_user_call(script_interp *in, const script_expr *e, user_func *f,
     return r;
 }
 
+static int eval_truth(script_interp *in, const script_expr *e, int *t);
+
+static int eval_assert(script_interp *in, const script_expr *e, script_value *out) { /* assert(condition [, message]) */
+    *out = script_value_none();
+    if(e->n_args < 1 || e->n_args > 2) {
+        script_interp_error(in, e->loc, "wrong number of arguments (%zu) for function assert", e->n_args);
+        return -1;
+    }
+    int t;
+    if(eval_truth(in, e->args[0], &t)) {
+        return -1;
+    }
+    if(t) {
+        return 0;
+    }
+    const char *cond = e->val.type == SCRIPT_VALUE_STRING ? e->val.str : "condition";
+    if(e->n_args < 2) {
+        script_interp_error(in, e->loc, "assertion failed: %s", cond);
+        return -1;
+    }
+    script_value m;
+    if(eval(in, e->args[1], &m)) {
+        return -1;
+    }
+    char *s = script_value_to_string(&m);
+    script_interp_error(in, e->loc, "assertion failed: %s (%s)", cond, s);
+    free(s);
+    script_value_free(&m);
+    return -1;
+}
+
 static int eval_call(script_interp *in, const script_expr *e, script_value *out) {
+    if(strcmp(e->name, "assert") == 0) {
+        script_interp_error(in, e->loc, "assert() has no value, use it as a statement");
+        return -1;
+    }
     if(strcmp(e->name, "err") == 0) {
         return eval_uncertainty(in, e, out);
     }
@@ -2468,7 +2530,10 @@ static script_exec_status assign_to(script_interp *in, const script_expr *t, con
         st = assign_element(in, t, &v, from_ns);
     } else {
         const script_expr *root = path_root(t);
-        if(!root || root->kind != SCRIPT_EXPR_VAR || !is_ns_root(in, root->name) || !in->host.ns_set) {
+        if(root && root->kind == SCRIPT_EXPR_VAR && strcmp(root->name, "script") == 0) {
+            script_interp_error(in, t->loc, "members of script can not be changed");
+            st = SCRIPT_EXEC_ERROR;
+        } else if(!root || root->kind != SCRIPT_EXPR_VAR || !is_ns_root(in, root->name) || !in->host.ns_set) {
             script_interp_error(in, t->loc, "can not assign to this (only variables and namespace members can be assigned to)");
             st = SCRIPT_EXEC_ERROR;
         } else if(in->pure_only) {
@@ -2772,7 +2837,14 @@ static script_exec_status exec_call_statement(script_interp *in, const script_st
     const script_expr *e = s->value;
     user_func *uf = user_func_find(in, e->name);
     script_value v;
-    int r = uf ? eval_user_call(in, e, uf, &v, 0) : eval(in, e, &v);
+    int r;
+    if(uf) {
+        r = eval_user_call(in, e, uf, &v, 0);
+    } else if(strcmp(e->name, "assert") == 0) {
+        r = eval_assert(in, e, &v);
+    } else {
+        r = eval(in, e, &v);
+    }
     script_value_free(&v);
     return r ? SCRIPT_EXEC_ERROR : SCRIPT_EXEC_OK;
 }
@@ -3205,9 +3277,64 @@ typedef struct {
     const script_names *names;
     const char *filename;
     script_diag **diags;
+    const script_expr *call_stmt; /* Value of a call statement, may be assert() */
 } names_check;
 
+static const script_expr *assert_value(const script_expr *e, const script_expr *allowed) { /* assert() used as a value */
+    if(!e) {
+        return NULL;
+    }
+    if(e != allowed && e->kind == SCRIPT_EXPR_CALL && strcmp(e->name, "assert") == 0) {
+        return e;
+    }
+    const script_expr *found = assert_value(e->a, NULL);
+    found = found ? found : assert_value(e->b, NULL);
+    found = found ? found : assert_value(e->c, NULL);
+    for(size_t i = 0; !found && i < e->n_args; i++) {
+        found = assert_value(e->args[i], NULL);
+    }
+    return found;
+}
+
+static int script_member(const script_expr *e) { /* script.file, script.line or script.function */
+    return e->kind == SCRIPT_EXPR_MEMBER && e->a && e->a->kind == SCRIPT_EXPR_VAR && strcmp(e->a->name, "script") == 0 &&
+           (strcmp(e->name, "file") == 0 || strcmp(e->name, "line") == 0 || strcmp(e->name, "function") == 0);
+}
+
+static const script_expr *script_ns_bad(const script_expr *e) { /* Other use of script than its members */
+    if(!e) {
+        return NULL;
+    }
+    if(script_member(e)) {
+        return NULL;
+    }
+    if(path_root(e) == e && e->kind == SCRIPT_EXPR_VAR && strcmp(e->name, "script") == 0) {
+        return e;
+    }
+    if(e->kind == SCRIPT_EXPR_MEMBER || e->kind == SCRIPT_EXPR_INDEX) {
+        const script_expr *root = path_root(e);
+        if(root && root->kind == SCRIPT_EXPR_VAR && strcmp(root->name, "script") == 0) {
+            return e;
+        }
+    }
+    const script_expr *found = script_ns_bad(e->a);
+    found = found ? found : script_ns_bad(e->b);
+    found = found ? found : script_ns_bad(e->c);
+    for(size_t i = 0; !found && i < e->n_args; i++) {
+        found = script_ns_bad(e->args[i]);
+    }
+    return found;
+}
+
 static void names_check_expr(names_check *nc, const script_expr *e) {
+    const script_expr *bad = script_ns_bad(e);
+    if(bad) {
+        script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, bad->loc, "use script.file, script.line or script.function");
+    }
+    const script_expr *a = assert_value(e, nc->call_stmt);
+    if(a) {
+        script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, a->loc, "assert() has no value, use it as a statement");
+    }
     const script_expr *u = script_names_find_unknown(nc->in, nc->names, e);
     if(u) {
         script_diag_add(nc->diags, nc->names->dynamic ? SCRIPT_DIAG_WARNING : SCRIPT_DIAG_ERROR, nc->filename, u->loc, "undefined variable \"%s\"", u->name);
@@ -3215,6 +3342,9 @@ static void names_check_expr(names_check *nc, const script_expr *e) {
 }
 
 static int call_without_effect(const script_interp *in, const char *name) { /* Built-in and host functions only read */
+    if(strcmp(name, "assert") == 0) {
+        return 0;
+    }
     if(strcmp(name, "err") == 0 || strcmp(name, "result") == 0) {
         return 1;
     }
@@ -3229,6 +3359,7 @@ static int call_without_effect(const script_interp *in, const char *name) { /* B
 
 static void names_check_cb(const script_stmt *s, void *data) {
     names_check *nc = data;
+    nc->call_stmt = s->kind == SCRIPT_STMT_CALL ? s->value : NULL;
     if(s->kind == SCRIPT_STMT_CALL && s->value && s->value->kind == SCRIPT_EXPR_CALL && nc->in && call_without_effect(nc->in, s->value->name)) {
         const script_expr *e = s->value;
         if(strcmp(e->name, "append") == 0 && e->n_args > 0 && e->args[0]->kind == SCRIPT_EXPR_VAR) {
@@ -3263,7 +3394,12 @@ static void names_check_cb(const script_stmt *s, void *data) {
         return;
     }
     if(s->target && s->target->kind != SCRIPT_EXPR_VAR) {
-        names_check_expr(nc, s->target);
+        const script_expr *root = path_root(s->target);
+        if(root && root->kind == SCRIPT_EXPR_VAR && strcmp(root->name, "script") == 0) {
+            script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, s->target->loc, "members of script can not be changed");
+        } else {
+            names_check_expr(nc, s->target);
+        }
     }
     names_check_expr(nc, s->value);
     names_check_expr(nc, s->cond);

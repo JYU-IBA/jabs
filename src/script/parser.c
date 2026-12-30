@@ -158,6 +158,7 @@ static int parse_call_args(parser *p, script_expr *call) { /* Also elements of a
         return 0;
     }
     while(1) {
+        size_t start = t.loc.pos;
         script_expr *arg = parse_expr(p);
         if(!arg) {
             return -1;
@@ -165,7 +166,16 @@ static int parse_call_args(parser *p, script_expr *call) { /* Also elements of a
         call->args = realloc(call->args, sizeof(script_expr *) * (call->n_args + 1));
         call->args[call->n_args++] = arg;
         take(p, &t);
+        if(call->kind == SCRIPT_EXPR_CALL && call->name && call->n_args == 1 && strcmp(call->name, "assert") == 0) { /* Condition as written, for the error */
+            size_t end = t.loc.pos;
+            while(end > start && (p->lx.text[end - 1] == ' ' || p->lx.text[end - 1] == '\t')) {
+                end--;
+            }
+            call->val = script_value_string_take(substr_dup(p->lx.text + start, end - start));
+        }
         if(t.type == SCRIPT_TOK_COMMA) {
+            script_token_free(&t);
+            peek(p, &t);
             continue;
         }
         if(t.type == close) {

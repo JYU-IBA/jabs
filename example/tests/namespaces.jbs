@@ -4,17 +4,16 @@ set energy 2027keV
 set fluence 2.0e13
 load exp "../experimental.dat"
 reset sample
-if(sample.n_layers != 0) {
-    exit error "sample.n_layers is " . sample.n_layers
-}
+assert(sample.n_layers == 0, "sample.n_layers is " . sample.n_layers)
 add sample layer Au 30tfu rough 20tfu n_rough 20
 do for [i = 1:2] {
     add sample layer SiO2 3250tfu # Two layers of SiO2
 }
 add sample layer Si 20000tfu
-if(sample.n_layers != 4 || sample.layer[3].thickness != 3250tfu || abs(sample.layer[2].conc["O"] - 2.0/3.0) > 1e-12 || sample.layer[1].conc["Si"] != 0) {
-    exit error "sample is wrong"
-}
+assert(sample.n_layers == 4)
+assert(sample.layer[3].thickness == 3250tfu)
+assert(abs(sample.layer[2].conc["O"] - 2.0/3.0) <= 1e-12)
+assert(sample.layer[1].conc["Si"] == 0)
 load script "../detector.jbs"
 set emin 150keV
 add fit range [200:449] [450:700]
@@ -23,37 +22,29 @@ fit *calib*,fluence,thick1,thick2,rough1,conc2_O
 expected = "32.62084796 0.2415622093 -0.3385647183 1.728590087e+10"
 got = sprintf("%.10g %.10g %.10g %.10g", fitvar.thick1/1tfu, fitvar.thick1.err/1tfu, fit.corr["thick1"]["fluence"], fit.covar["fluence"]["thick2"]/1tfu)
 do for [i = 1:4] {
-    if(abs(number(word(got, i))/number(word(expected, i)) - 1) > 1e-4) {
-        exit error "got " . got . ", expected " . expected
-    }
+    assert(abs(number(word(got, i))/number(word(expected, i)) - 1) <= 1e-4, "got " . got . ", expected " . expected)
 }
-if(fit.vars ne "fluence thick1 rough1 thick2 conc2_O det1_calib_resolution det1_calib_offset det1_calib_slope") {
-    exit error "fit.vars is " . fit.vars
-}
-if(sqrt(fit.covar["thick1"]["thick1"]) != fitvar.thick1.err || fit.corr[2][2] != 1 || fit.corr[1][2] != fit.corr["fluence"]["thick1"]) {
-    exit error "covariances are wrong"
-}
-if(fitvar.thick1 != sample.layer[1].thickness || fitvar.conc2_O != sample.layer[2].conc["O"]) {
-    exit error "fitvar and sample differ"
-}
+assert(fit.vars eq "fluence thick1 rough1 thick2 conc2_O det1_calib_resolution det1_calib_offset det1_calib_slope", "fit.vars is " . fit.vars)
+assert(sqrt(fit.covar["thick1"]["thick1"]) == fitvar.thick1.err)
+assert(fit.corr[2][2] == 1)
+assert(fit.corr[1][2] == fit.corr["fluence"]["thick1"])
+assert(fitvar.thick1 == sample.layer[1].thickness)
+assert(fitvar.conc2_O == sample.layer[2].conc["O"])
 
 # Uncertainties from the fit: err() agrees with errors of fit variables (also concentrations, normalized), unfitted Si gets its error from conc2_O
-if(abs(err(fitvar.thick1)/fitvar.thick1.err - 1) > 1e-6 || abs(err(sample.layer[2].conc["O"])/fitvar.conc2_O.err - 1) > 1e-6 || abs(err(sample.layer[2].conc["Si"])/fitvar.conc2_O.err - 1) > 1e-6) {
-    exit error "err() does not agree with errors of fit variables"
-}
-if(abs(fitvar.conc2_O.err/sqrt(fit.covar["conc2_O"]["conc2_O"]) - 1) > 1e-12 || sample.areal["Si"] != sample.layer[2].areal["Si"] + sample.layer[3].areal["Si"] + sample.layer[4].areal["Si"]) {
-    exit error "covariances or areal densities are wrong"
-}
+assert(abs(err(fitvar.thick1)/fitvar.thick1.err - 1) <= 1e-6)
+assert(abs(err(sample.layer[2].conc["O"])/fitvar.conc2_O.err - 1) <= 1e-6)
+assert(abs(err(sample.layer[2].conc["Si"])/fitvar.conc2_O.err - 1) <= 1e-6)
+assert(abs(fitvar.conc2_O.err/sqrt(fit.covar["conc2_O"]["conc2_O"]) - 1) <= 1e-12)
+assert(sample.areal["Si"] == sample.layer[2].areal["Si"] + sample.layer[3].areal["Si"] + sample.layer[4].areal["Si"])
 
 # result(expr) is pm(expr, err(expr)), also through user functions (evaluated at each call, err() sees the fit variables in them)
 ratio(a, b) = sample.layer[2].conc[a]/sample.layer[2].conc[b]
 conc(i, el) = sample.layer[i].conc[el]
-if(result(ratio("O", "Si")) ne pm(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"], err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"])) || err(ratio("O", "Si")) != err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"])) {
-    exit error "result() or err() of a user function is wrong"
-}
-if(result(conc(2, "O"), "%") ne pm(100*conc(2, "O"), 100*err(conc(2, "O"))) . " %" || result(sample.areal["Au"], "at/cm2") ne pm(sample.areal["Au"]/(1at/cm2), err(sample.areal["Au"])/(1at/cm2)) . " at/cm2") {
-    exit error "result() in a unit is wrong"
-}
+assert(result(ratio("O", "Si")) eq pm(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"], err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"])))
+assert(err(ratio("O", "Si")) == err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]))
+assert(result(conc(2, "O"), "%") eq pm(100*conc(2, "O"), 100*err(conc(2, "O"))) . " %")
+assert(result(sample.areal["Au"], "at/cm2") eq pm(sample.areal["Au"]/(1at/cm2), err(sample.areal["Au"])/(1at/cm2)) . " at/cm2")
 print "Au", result(sample.areal["Au"]), "O/Si", result(ratio("O", "Si")), "O", result(conc(2, "O"), "%")
 
 # Functions with statements work in result() and err() if they have no side effects, locals are computed again at each evaluation
@@ -65,18 +56,17 @@ function ratio_s(a, b) = {
     }
     return ca/cb
 }
-if(result(ratio_s("O", "Si")) ne result(ratio("O", "Si")) || err(ratio_s("O", "Si")) != err(ratio("O", "Si"))) {
-    exit error "result() or err() of a function with statements is wrong"
-}
+assert(result(ratio_s("O", "Si")) eq result(ratio("O", "Si")))
+assert(err(ratio_s("O", "Si")) == err(ratio("O", "Si")))
 
 # Fit variables can be written when strict mode is off, concentrations are renormalized
 set strict false
 fitvar.thick1 = 40tfu
 fitvar.conc2_O = 0.8
 set strict true
-if(sample.layer[1].thickness != 40tfu || abs(sample.layer[2].conc["O"] + sample.layer[2].conc["Si"] - 1) > 1e-12 || sample.layer[2].conc["O"] < 0.7) {
-    exit error "writing fit variables failed"
-}
+assert(sample.layer[1].thickness == 40tfu)
+assert(abs(sample.layer[2].conc["O"] + sample.layer[2].conc["Si"] - 1) <= 1e-12)
+assert(sample.layer[2].conc["O"] >= 0.7)
 
 # Same elements of different layers in one column
 reset sample
@@ -84,9 +74,10 @@ add sample layer Si 100tfu
 add sample layer nosimplify SiO2 1000tfu
 add sample layer Si 20000tfu
 merge sample elements
-if(sample.n_layers != 3 || sample.layer[1].conc["Si"] != 1 || abs(sample.layer[2].conc["Si"] - 1.0/3.0) > 1e-12 || sample.layer[3].conc["O"] != 0) {
-    exit error "merge sample elements failed"
-}
+assert(sample.n_layers == 3)
+assert(sample.layer[1].conc["Si"] == 1)
+assert(abs(sample.layer[2].conc["Si"] - 1.0/3.0) <= 1e-12)
+assert(sample.layer[3].conc["O"] == 0)
 
 # Detector by name before a file name, also quoted
 set det 1 name A
@@ -96,18 +87,14 @@ add fit range A [200:449]
 
 # tail_flat: a number is per keV, stored and read as per energy
 set det tail_flat 3e-5
-if(abs(fitvar.det1_tail_flat/(3e-5/1keV) - 1) > 1e-12) {
-    exit error "tail_flat is " . fitvar.det1_tail_flat
-}
+assert(abs(fitvar.det1_tail_flat/(3e-5/1keV) - 1) <= 1e-12, "tail_flat is " . fitvar.det1_tail_flat)
 set det tail_flat 0.03/MeV
-if(abs(fitvar.det1_tail_flat*1keV/3e-5 - 1) > 1e-12) {
-    exit error "tail_flat is " . fitvar.det1_tail_flat
-}
+assert(abs(fitvar.det1_tail_flat*1keV/3e-5 - 1) <= 1e-12, "tail_flat is " . fitvar.det1_tail_flat)
 
 # Counts in a range (like roi), by channels or energies, calibration of a detector by number or name
-if(counts(1060, 1092) != 27822 || counts(energy(1060), energy(1093) - 1eV) != counts(1060, 1092) || counts(1060, 1092, "exp", "A") != counts(1060, 1092) || channel(energy(1060)) != 1060 || channel(energy(1060) - 1eV, "A") != 1059) {
-    exit error "counts, energy or channel is wrong"
-}
-if(abs(counts(1060, 1092, "sim")/counts(1060, 1092) - 1) > 0.2) {
-    exit error "simulated counts are far from experimental: " . counts(1060, 1092, "sim")
-}
+assert(counts(1060, 1092) == 27822)
+assert(counts(energy(1060), energy(1093) - 1eV) == counts(1060, 1092))
+assert(counts(1060, 1092, "exp", "A") == counts(1060, 1092))
+assert(channel(energy(1060)) == 1060)
+assert(channel(energy(1060) - 1eV, "A") == 1059)
+assert(abs(counts(1060, 1092, "sim")/counts(1060, 1092) - 1) <= 0.2, counts(1060, 1092, "sim"))

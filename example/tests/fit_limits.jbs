@@ -28,7 +28,5 @@ do for [case in "offset resolution layer"] {
     } else {
         fit *calib*,fluence,thick1,thick2,rough1,conc2_O
     }
-    if(fit.chisq_dof > 1.36) {
-        exit error case . ": chisq/dof is " . fit.chisq_dof
-    }
+    assert(fit.chisq_dof <= 1.36, case . ": chisq/dof is " . fit.chisq_dof)
 }

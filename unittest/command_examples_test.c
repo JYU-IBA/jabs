@@ -104,6 +104,22 @@ static int check_unused_call(script_session *s) { /* Calls that do nothing are w
     return fails;
 }
 
+static int check_errors(script_session *s, const char *text, size_t n_expected, const char *msg) { /* Errors found by --check */
+    script_analysis *an = script_analyze(s, text, strlen(text), "test", 1);
+    size_t n = 0;
+    for(const script_diag *d = an ? an->diags : NULL; d; d = d->next) {
+        if(d->severity == SCRIPT_DIAG_ERROR && strstr(d->msg, msg)) {
+            n++;
+        }
+    }
+    script_analysis_free(an);
+    if(n != n_expected) {
+        fprintf(stderr, "check of \"%s\": %zu errors \"%s\", expected %zu\n", text, n, msg, n_expected);
+        return 1;
+    }
+    return 0;
+}
+
 int main(void) {
     jibal *jibal = jibal_init(NULL);
     if(!jibal || jibal->error) {
@@ -116,7 +132,10 @@ int main(void) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
-    int fails = check_highlight() + check_rejected(s) + check_unused_call(s);
+    int fails = check_highlight() + check_rejected(s) + check_unused_call(s)
+        + check_errors(s, "y = assert(1)\nprint 1 + assert(1)\nassert(1)\nh(x) = assert(x)\n", 3, "assert() has no value")
+        + check_errors(s, "x = script.line . script.file . script.function\ny = script.foo\nprint script\n", 2, "use script.file, script.line or script.function")
+        + check_errors(s, "script.line = 2\n", 1, "members of script can not be changed");
     size_t n_examples = 0;
     for(const script_command *c = s->commands; c; c = c->next) {
         fails += check_command(s, c, "", &n_examples);

@@ -872,6 +872,38 @@ static void test_args(void) {
     script_interp_free(in);
 }
 
+static void test_assert(void) {
+    test_host h;
+    memset(&h, 0, sizeof(h));
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty_eval};
+    script_interp *in = script_interp_new(&host);
+    CHECK(run(&h, in, "x = 3\nassert(x == 3)\nassert(x > 1, \"x is \" . x)\nprint \"ok\"\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "ok\n");
+    CHECK(run(&h, in, "assert(x  <  2 )\nprint \"not here\"\n") == SCRIPT_EXEC_ERROR); /* Condition as written, trailing spaces dropped */
+    CHECK(strstr(h.diags, "test:1:1: error: assertion failed: x  <  2\n") != NULL);
+    CHECK(h.out[0] == '\0');
+    CHECK(run(&h, in, "assert(x == 2, \"x is \" . x)\n") == SCRIPT_EXEC_ERROR); /* Message evaluated only on failure */
+    CHECK(strstr(h.diags, "assertion failed: x == 2 (x is 3)") != NULL);
+    CHECK(run(&h, in, "function f(a) = {\n    assert(a > 0, a)\n    return a\n}\ny = f(1)\ny = f(-1)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "test:2:5: error: assertion failed: a > 0 (-1)") != NULL && strstr(h.diags, "test:6:5: note: in function f called here") != NULL);
+    CHECK(run(&h, in, "y = assert(1)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "assert() has no value") != NULL);
+    CHECK(run(&h, in, "assert([1])\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "a list can not be used as a condition") != NULL);
+    CHECK(run(&h, in, "assert()\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "function assert(a) = {\n    return a\n}\n") == SCRIPT_EXEC_ERROR); /* Built-in */
+
+    CHECK(run(&h, in, "print script.file, script.line, \"[\" . script.function . \"]\"\n\nfunction where(a) = {\n    return script.function . \":\" . script.line\n}\nprint where(1)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "test 1 []\nwhere:4\n");
+    CHECK(run(&h, in, "print script.foo\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "\"foo\" is not a member of script") != NULL);
+    CHECK(run(&h, in, "script.line = 2\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "members of script can not be changed") != NULL);
+    CHECK(run(&h, in, "script = 2\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print script\n") == SCRIPT_EXEC_ERROR);
+    script_interp_free(in);
+}
+
 static void test_jumps(void) {
     test_host h;
     script_interp *in = th_new(&h);
@@ -908,6 +940,7 @@ int main(void) {
     test_lists();
     test_files();
     test_args();
+    test_assert();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
     return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

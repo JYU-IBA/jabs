@@ -1,0 +1,6 @@
+# Loaded by args.jbs with arguments, not run alone (run_tests.sh runs only the scripts in example/tests)
+n_given = nargs()
+file = arg()
+theta = arg()
+extra = arg("default")
+n_left = nargs()

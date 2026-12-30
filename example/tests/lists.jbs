@@ -11,12 +11,6 @@ set det theta 165deg solid 10msr resolution 15keV
 set sample Au 100tfu
 add reaction RBS 197Au
 
-function check(ok, what) = {
-    if(!ok) {
-        exit error "lists.jbs: " . what
-    }
-}
-
 # Rutherford cross section (lab frame) written out, to check sigma_rbs()
 function rutherford(m1, m2, z1, z2, theta, E) = {
     k = z1*z2*const.e**2/(4*const.pi*const.eps0)
@@ -31,7 +25,9 @@ do for [i = 0:10] {
     energies = append(energies, 100keV*10**(i/5))
 }
 
-check(len(energies) == 11 && abs(energies[11]/10MeV - 1) < 1e-12 && energies[6] == energies[6:6][1], "list of energies is wrong: " . join(energies))
+assert(len(energies) == 11, join(energies))
+assert(abs(energies[11]/10MeV - 1) < 1e-12, join(energies))
+assert(energies[6] == energies[6:6][1], join(energies))
 
 theta = det[1].theta
 K = kin_rbs("4He", "197Au", theta)
@@ -73,17 +69,22 @@ print "Ratio of simulated counts to the surface approximation:", min(ratios), "t
 
 # Tests
 n = len(energies)
-check(len(sim_counts) == n && len(theory) == n && len(ratios) == n && len(screenings) == n, "lists have different lengths")
+assert(len(sim_counts) == n)
+assert(len(theory) == n)
+assert(len(ratios) == n)
+assert(len(screenings) == n)
 do for [i = 1:n] {
-    check(abs(theory[i]*energies[i]**2/(theory[1]*energies[1]**2) - 1) < 1e-9, "surface approximation does not scale as 1/E**2 at " . energies[i])
-    check(ratios[i] >= 1 && ratios[i] < 1.1, sprintf("ratio %g at %s is not between 1 and 1.1", ratios[i], energies[i]))
-    check(screenings[i] < 1, "Andersen screening does not reduce the cross section at " . energies[i])
+    assert(abs(theory[i]*energies[i]**2/(theory[1]*energies[1]**2) - 1) < 1e-9, "at " . energies[i])
+    assert(ratios[i] >= 1, sprintf("ratio %g at %s", ratios[i], energies[i]))
+    assert(ratios[i] < 1.1, sprintf("ratio %g at %s", ratios[i], energies[i]))
+    assert(screenings[i] < 1, "at " . energies[i])
     if(i > 1) {
-        check(ratios[i] < ratios[i - 1], "ratio does not decrease with energy at " . energies[i])
-        check(screenings[i] > screenings[i - 1], "screening does not decrease with energy at " . energies[i])
-        check(sim_counts[i] < sim_counts[i - 1], "counts do not decrease with energy at " . energies[i])
+        assert(ratios[i] < ratios[i - 1], "at " . energies[i])
+        assert(screenings[i] > screenings[i - 1], "at " . energies[i])
+        assert(sim_counts[i] < sim_counts[i - 1], "at " . energies[i])
     }
 }
-check(abs(ratios[n] - 1) < 1e-3, "simulation and surface approximation differ at 10 MeV: ratio " . ratios[n])
-check(find(sim_counts, max(sim_counts)) == 1 && find(sim_counts, min(sim_counts)) == n, "highest counts are not at the lowest energy")
+assert(abs(ratios[n] - 1) < 1e-3, "ratio " . ratios[n])
+assert(find(sim_counts, max(sim_counts)) == 1)
+assert(find(sim_counts, min(sim_counts)) == n)
 print "All checks passed."

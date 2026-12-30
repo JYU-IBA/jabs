@@ -17,13 +17,13 @@ simulate
 test ref [100:600] 1e-3
 
 #Areal densities of profiles: concentration is linear between points
-if(abs(sample.areal["Ti"]/218.75tfu - 1) > 1e-12 || abs(sample.areal["O"]/375tfu - 1) > 1e-12 || abs(sample.areal["Si"]/20187.5tfu - 1) > 1e-12) {
-    exit error "areal densities of the profile (width) are wrong"
-}
+assert(abs(sample.areal["Ti"]/218.75tfu - 1) <= 1e-12)
+assert(abs(sample.areal["O"]/375tfu - 1) <= 1e-12)
+assert(abs(sample.areal["Si"]/20187.5tfu - 1) <= 1e-12)
 load sample "point_by_point_profile.txt"
-if(abs(sample.areal["Ti"]/218.75tfu - 1) > 1e-12 || abs(sample.areal["O"]/375tfu - 1) > 1e-12 || abs(sample.areal["Si"]/19187.5tfu - 1) > 1e-12) {
-    exit error "areal densities of the profile (depth) are wrong"
-}
+assert(abs(sample.areal["Ti"]/218.75tfu - 1) <= 1e-12)
+assert(abs(sample.areal["O"]/375tfu - 1) <= 1e-12)
+assert(abs(sample.areal["Si"]/19187.5tfu - 1) <= 1e-12)
 
 #Fit of a perturbed profile, uncertainty of areal density is the same as from the expression written by hand
 set fluence 1e14
@@ -37,7 +37,8 @@ add fit range [100:600]
 fit thick2,thick4,conc1_TiN,fluence
 Ti = 0.5*((fitvar.thick2-fitvar.thick1)*fitvar.conc1_TiN/2 + (fitvar.thick4-fitvar.thick3)*fitvar.conc4_TiN/2 + (fitvar.thick5-fitvar.thick4)*(fitvar.conc4_TiN + fitvar.conc5_TiN)/2 + (fitvar.thick6-fitvar.thick5)*fitvar.conc5_TiN/2)
 Ti_err = err(0.5*((fitvar.thick2-fitvar.thick1)*fitvar.conc1_TiN/2 + (fitvar.thick4-fitvar.thick3)*fitvar.conc4_TiN/2 + (fitvar.thick5-fitvar.thick4)*(fitvar.conc4_TiN + fitvar.conc5_TiN)/2 + (fitvar.thick6-fitvar.thick5)*fitvar.conc5_TiN/2))
-if(abs(sample.areal["Ti"]/218.75tfu - 1) > 1e-4 || abs(sample.areal["Ti"]/Ti - 1) > 1e-12 || abs(err(sample.areal["Ti"])/Ti_err - 1) > 1e-9 || Ti_err <= 0tfu) {
-    exit error "fit of the profile or its uncertainties are wrong"
-}
+assert(abs(sample.areal["Ti"]/218.75tfu - 1) <= 1e-4)
+assert(abs(sample.areal["Ti"]/Ti - 1) <= 1e-12)
+assert(abs(err(sample.areal["Ti"])/Ti_err - 1) <= 1e-9)
+assert(Ti_err > 0tfu)
 print "Ti", pm(sample.areal["Ti"], err(sample.areal["Ti"]))
