@@ -84,10 +84,13 @@ void fit_deriv_prepare_jspaces(const gsl_vector *x, fit_data *fit) {
         fit_variable *var = spc->var;
         double xj = gsl_vector_get(x, j);
         double delta = fit->h_df * GSL_MAX_DBL(fabs(fit_variable_value_from_x(var, xj)) / var->scale, 1.0);
+        if(fit->h_x && fit->h_x[j] > 0.0) {
+            delta = fit->h_x[j];
+        }
         if(fit->df_backward) {
             delta = -delta;
         }
-        double value = fit_variable_value_from_x(var, xj + delta);
+        double value = var->value_orig + (xj + delta) * var->scale; /* Not clamped */
         if(value > var->max || value < var->min) { /* Other direction at a limit */
             delta = -delta;
         }
@@ -1020,26 +1023,99 @@ static int fit_deriv_central(const gsl_vector *x, fit_data *fit, gsl_matrix *J) 
     return status;
 }
 
-static gsl_matrix *fit_jacobian_for_covariance(fit_data *fit, const gsl_vector *x, const double *weights) { /* Weighted Jacobian with central differences at the result, NULL on failure */
-    const size_t n = fit->f_iter->size;
-    gsl_matrix *J = gsl_matrix_alloc(n, x->size);
-    if(!J) {
-        return NULL;
+static void fit_covariance_free_variables(const fit_params *params, const gsl_matrix *J, gsl_matrix *covar) { /* Covariance of variables that are not at a limit, zero for others */
+    gsl_matrix_set_zero(covar);
+    size_t n_free = 0;
+    size_t *free_index = calloc(params->n_active, sizeof(size_t));
+    if(!free_index) {
+        return;
     }
+    for(size_t i = 0; i < params->n; i++) {
+        const fit_variable *var = &params->vars[i];
+        if(var->active && !var->at_limit) {
+            free_index[n_free++] = var->i_v;
+        }
+    }
+    if(n_free) {
+        gsl_matrix *J_free = gsl_matrix_alloc(J->size1, n_free);
+        gsl_matrix *c_free = gsl_matrix_alloc(n_free, n_free);
+        for(size_t k = 0; k < n_free; k++) {
+            gsl_vector_const_view col = gsl_matrix_const_column(J, free_index[k]);
+            gsl_matrix_set_col(J_free, k, &col.vector);
+        }
+        gsl_multifit_nlinear_covar(J_free, 0.0, c_free);
+        for(size_t k = 0; k < n_free; k++) {
+            for(size_t l = 0; l < n_free; l++) {
+                gsl_matrix_set(covar, free_index[k], free_index[l], gsl_matrix_get(c_free, k, l));
+            }
+        }
+        gsl_matrix_free(J_free);
+        gsl_matrix_free(c_free);
+    }
+    free(free_index);
+}
+
+static int fit_jacobian_central_weighted(fit_data *fit, const gsl_vector *x, const double *weights, gsl_matrix *J) {
     int status = fit_deriv_central(x, fit, J);
     fit->stats.n_spectra += fit->stats.n_spectra_iter;
     fit->stats.cputime_cumul += fit->stats.cputime_iter;
     fit->stats.n_spectra_iter = 0;
     fit->stats.cputime_iter = 0.0;
+    for(size_t i = 0; i < J->size1; i++) {
+        gsl_vector_view row = gsl_matrix_row(J, i);
+        gsl_vector_scale(&row.vector, weights[i] > 0.0 ? sqrt(weights[i]) : 0.0);
+    }
+    return status;
+}
+
+static gsl_matrix *fit_jacobian_for_covariance(fit_data *fit, const gsl_vector *x, const double *weights, double chisq_dof) { /* Weighted Jacobian with central differences at the result, difference steps a fraction of the uncertainties. NULL on failure. Variables at a limit must be set. */
+    const fit_params *params = fit->fit_params;
+    const size_t p = x->size;
+    gsl_matrix *J = gsl_matrix_alloc(fit->f_iter->size, p);
+    double *h = calloc(p, sizeof(double)); /* Zero: default step */
+    if(!J || !h) {
+        gsl_matrix_free(J);
+        free(h);
+        return NULL;
+    }
+    const double c = GSL_MAX_DBL(1.0, sqrt(chisq_dof));
+    int status = GSL_SUCCESS;
+    for(int i_jac = 0; i_jac < FIT_COV_JACOBIANS; i_jac++) {
+        fit->h_x = h;
+        status = fit_jacobian_central_weighted(fit, x, weights, J);
+        fit->h_x = NULL;
+        if(status != GSL_SUCCESS || i_jac == FIT_COV_JACOBIANS - 1) {
+            break;
+        }
+        fit_covariance_free_variables(params, J, fit->covar);
+        int again = FALSE;
+        for(size_t i = 0; i < params->n; i++) {
+            const fit_variable *var = &params->vars[i];
+            if(!var->active || var->at_limit) {
+                continue;
+            }
+            const size_t k = var->i_v;
+            const double xk = gsl_vector_get(x, k);
+            const double room = GSL_MIN_DBL(fit_variable_x_from_value(var, var->max) - xk, xk - fit_variable_x_from_value(var, var->min)); /* Both sides within limits */
+            const double h_default = fit->h_df * GSL_MAX_DBL(fabs(fit_variable_value_from_x(var, xk)) / var->scale, 1.0);
+            const double h_new = GSL_MAX_DBL(GSL_MIN_DBL(FIT_COV_STEP * c * sqrt(gsl_matrix_get(fit->covar, k, k)), 0.5 * room), h_default);
+            const double h_old = h[k] > 0.0 ? h[k] : h_default;
+            if(h_new > 2.0 * h_old || h_new < 0.5 * h_old) { /* Uncertainty does not match the step it was calculated with */
+                again = TRUE;
+            }
+            h[k] = h_new;
+        }
+        if(!again) {
+            break;
+        }
+        jabs_message(MSG_VERBOSE, "Jacobian for uncertainties is calculated again with difference steps of %g times the uncertainties.\n", FIT_COV_STEP);
+    }
+    free(h);
     if(status != GSL_SUCCESS) {
         fit->stats.error = FIT_ERROR_NONE; /* Fit itself was successful */
         jabs_message(MSG_WARNING, "Jacobian with central differences for uncertainties could not be calculated, Jacobian of the last iteration is used.\n");
         gsl_matrix_free(J);
         return NULL;
-    }
-    for(size_t i = 0; i < n; i++) {
-        gsl_vector_view row = gsl_matrix_row(J, i);
-        gsl_vector_scale(&row.vector, weights[i] > 0.0 ? sqrt(weights[i]) : 0.0);
     }
     return J;
 }
@@ -1133,38 +1209,6 @@ static int fit_error_from_lm(lm_status status, const fit_lm_context *ctx) {
             return FIT_ERROR_GENERIC;
     }
     return FIT_ERROR_GENERIC;
-}
-
-static void fit_covariance_free_variables(const fit_params *params, const gsl_matrix *J, gsl_matrix *covar) { /* Covariance of variables that are not at a limit, zero for others */
-    gsl_matrix_set_zero(covar);
-    size_t n_free = 0;
-    size_t *free_index = calloc(params->n_active, sizeof(size_t));
-    if(!free_index) {
-        return;
-    }
-    for(size_t i = 0; i < params->n; i++) {
-        const fit_variable *var = &params->vars[i];
-        if(var->active && !var->at_limit) {
-            free_index[n_free++] = var->i_v;
-        }
-    }
-    if(n_free) {
-        gsl_matrix *J_free = gsl_matrix_alloc(J->size1, n_free);
-        gsl_matrix *c_free = gsl_matrix_alloc(n_free, n_free);
-        for(size_t k = 0; k < n_free; k++) {
-            gsl_vector_const_view col = gsl_matrix_const_column(J, free_index[k]);
-            gsl_matrix_set_col(J_free, k, &col.vector);
-        }
-        gsl_multifit_nlinear_covar(J_free, 0.0, c_free);
-        for(size_t k = 0; k < n_free; k++) {
-            for(size_t l = 0; l < n_free; l++) {
-                gsl_matrix_set(covar, free_index[k], free_index[l], gsl_matrix_get(c_free, k, l));
-            }
-        }
-        gsl_matrix_free(J_free);
-        gsl_matrix_free(c_free);
-    }
-    free(free_index);
 }
 
 void fit_report_results(const fit_data *fit, const lm_workspace *w) {
@@ -1642,16 +1686,16 @@ int fit_do(fit_data *fit) {
             *(var->value) = var->value_orig;
         }
     } else { /* Do final calculations when fit was successful */
-        J_cov = fit_jacobian_for_covariance(fit, x, weights);
-        const gsl_matrix *J = J_cov ? J_cov : lm_jacobian(w); /* Weighted */
         const gsl_vector *f = lm_residual(w); /* Weighted */
         for(size_t i = 0; i < fit_params->n; i++) {
             fit_variable *var = &(fit_params->vars[i]);
             var->at_limit = var->active && lm_at_limit(w, var->i_v);
         }
-        fit_covariance_free_variables(fit_params, J, fit->covar);
         gsl_blas_ddot(f, f, &fit->stats.chisq);
         fit->stats.chisq_dof = fit->stats.chisq / fit->dof;
+        J_cov = fit_jacobian_for_covariance(fit, x, weights, fit->stats.chisq_dof);
+        const gsl_matrix *J = J_cov ? J_cov : lm_jacobian(w); /* Weighted */
+        fit_covariance_free_variables(fit_params, J, fit->covar);
 
         fit_parameters_update(fit_params, x, fit->covar, fit->stats.chisq_dof);
         if(sample_model_renormalize(fit->sm)) {

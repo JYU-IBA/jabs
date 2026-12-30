@@ -38,6 +38,8 @@ extern "C" {
 
 #define FIT_YIELD_SLOPE_SCALE (1e-4) /* Per tfu, yield changes by one in 10000 tfu */
 #define FIT_CORRELATION_WARNING (0.999) /* |correlation coefficient| above this is warned about */
+#define FIT_COV_STEP (0.5) /* Difference step of the Jacobian for uncertainties, relative to the uncertainty. Simulated spectra have small jumps, a derivative over a much smaller step can be far too large. */
+#define FIT_COV_JACOBIANS (3) /* Maximum number of Jacobians for uncertainties: each gives the uncertainty for the next step */
 #define FIT_POSITIVE_MIN (1e-6) /* Lower limit of variables that must be positive (resolution), in their units */
 #define FIT_SUCCESS_ROUGH (5)
 #define FIT_SUCCESS_STALLED (4)
@@ -133,6 +135,7 @@ typedef struct fit_data {
     gsl_vector *f_iter;
     double h_df;
     int df_backward; /* Jacobian with backward differences (fit_deriv_central()) */
+    const double *h_x; /* Difference steps (x units) of active variables for the Jacobian, NULL or zero for the default */
     jacobian_space *jspace;
     gsl_matrix *covar; /* Covariance matrix */
 } fit_data;
