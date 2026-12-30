@@ -85,3 +85,34 @@ if(sigma_rbs("4He", "197Au", 165deg, 2MeV) != sigma_rbs("4He", "197Au", 165deg, 
 }
 set cs_rbs auto
 set cs_erd auto
+
+# Functions with statements: locals, commands, return from a loop, call as a statement
+i = 100
+function au_signal(th) = {
+    set det theta th
+    simulate
+    i = counts(700, 1000, "sim")
+    return i
+}
+function first_over(limit) = {
+    do for [th = 150:170:10] {
+        if(au_signal(th*1deg) < limit) {
+            return th
+        }
+    }
+    return 0
+}
+v160 = au_signal(160deg) # Less than at 150 deg
+if(first_over(v160 + 1) != 160 || i != 100 || det[1].theta != 160deg) {
+    exit error "function with statements is wrong, i = " . i
+}
+n_set = 0
+function set_theta(th) = {
+    global n_set
+    n_set = n_set + 1
+    set det theta th
+}
+set_theta(165deg)
+if(n_set != 1 || det[1].theta != 165deg) {
+    exit error "function called as a statement is wrong"
+}

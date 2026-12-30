@@ -73,7 +73,11 @@ typedef enum {
     SCRIPT_STMT_BREAK,
     SCRIPT_STMT_CONTINUE,
     SCRIPT_STMT_EXIT,
-    SCRIPT_STMT_FUNCTION /* name(params) = expr */
+    SCRIPT_STMT_FUNCTION, /* name(params) = expr */
+    SCRIPT_STMT_FUNCTION_BLOCK, /* function name(params) = { stmts } */
+    SCRIPT_STMT_RETURN,
+    SCRIPT_STMT_GLOBAL,
+    SCRIPT_STMT_CALL /* name(args), value is not used */
 } script_stmt_kind;
 
 typedef struct script_stmt {
@@ -82,18 +86,18 @@ typedef struct script_stmt {
     script_arg *args; /* COMMAND */
     size_t n_args;
     script_expr *target; /* ASSIGN */
-    script_expr *value; /* ASSIGN, EVAL, EXIT (message), FUNCTION (body) */
+    script_expr *value; /* ASSIGN, EVAL, EXIT (message), FUNCTION (body), RETURN (may be NULL), CALL */
     script_expr *cond; /* IF, WHILE */
     struct script_stmt *then_s, *else_s; /* IF */
-    char *var; /* FOR, FUNCTION (name) */
+    char *var; /* FOR, FUNCTION, FUNCTION_BLOCK (name) */
     script_expr *start, *end, *step; /* FOR_RANGE (step may be NULL) */
     script_expr *list; /* FOR_IN */
-    struct script_stmt *body; /* WHILE, FOR */
+    struct script_stmt *body; /* WHILE, FOR, FUNCTION_BLOCK */
     struct script_stmt **stmts; /* BLOCK */
     size_t n_stmts;
     script_expr **exprs; /* PRINT */
     size_t n_exprs;
-    char **names; /* UNDEFINE, FUNCTION (parameters) */
+    char **names; /* UNDEFINE, GLOBAL, FUNCTION and FUNCTION_BLOCK (parameters) */
     size_t n_names;
     int exit_error; /* EXIT */
 } script_stmt;
@@ -124,6 +128,7 @@ script_expr *script_expr_new(script_expr_kind kind, script_loc loc);
 void script_expr_free(script_expr *e);
 script_expr *script_expr_clone(const script_expr *e);
 script_stmt *script_stmt_new(script_stmt_kind kind, script_loc loc);
+script_stmt *script_stmt_clone(const script_stmt *s);
 void script_stmt_free(script_stmt *s);
 void script_program_free(script_program *p);
 const char *script_stmt_kind_name(script_stmt_kind kind);

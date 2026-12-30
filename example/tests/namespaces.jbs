@@ -56,6 +56,19 @@ if(result(conc(2, "O"), "%") ne pm(100*conc(2, "O"), 100*err(conc(2, "O"))) . " 
 }
 print "Au", result(sample.areal["Au"]), "O/Si", result(ratio("O", "Si")), "O", result(conc(2, "O"), "%")
 
+# Functions with statements work in result() and err() if they have no side effects, locals are computed again at each evaluation
+function ratio_s(a, b) = {
+    ca = sample.layer[2].conc[a]
+    cb = sample.layer[2].conc[b]
+    if(cb == 0) {
+        return 0
+    }
+    return ca/cb
+}
+if(result(ratio_s("O", "Si")) ne result(ratio("O", "Si")) || err(ratio_s("O", "Si")) != err(ratio("O", "Si"))) {
+    exit error "result() or err() of a function with statements is wrong"
+}
+
 # Fit variables can be written when strict mode is off, concentrations are renormalized
 set strict false
 fitvar.thick1 = 40tfu

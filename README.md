@@ -69,7 +69,7 @@ do for [th = 150:170:10] {
 }
 ```
 
-User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) are evaluated each time they are called. Results of a fit can be printed with uncertainties propagated from the covariances of the fit, e.g. `print result(sample.areal["Au"])` or `print result(OSi())`. See `help syntax`. Other scripts may be loaded, which in turn may load other scripts. Scripts are checked for errors before they are run, `jabs --check script.jbs` checks a script without running it. Interactive mode and the GUI have tab completion.
+User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) are evaluated each time they are called. Functions with statements (`function scan(t1, t2) = { ... }`) can run commands, use flow control and local variables (`global x` writes a global variable) and `return` a value. Functions are always called as `f(x)`, without a space before the parenthesis. Results of a fit can be printed with uncertainties propagated from the covariances of the fit, e.g. `print result(sample.areal["Au"])` or `print result(OSi())`. Functions used in `result()` and `err()` must not have side effects (commands, assignments to global variables). See `help syntax`. Other scripts may be loaded, which in turn may load other scripts. Scripts are checked for errors before they are run, `jabs --check script.jbs` checks a script without running it. Interactive mode and the GUI have tab completion.
 
 ## Features
 ### Implemented

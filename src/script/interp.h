@@ -29,6 +29,7 @@ typedef enum {
     SCRIPT_EXEC_OK = 0,
     SCRIPT_EXEC_BREAK = 1,
     SCRIPT_EXEC_CONTINUE = 2,
+    SCRIPT_EXEC_RETURN = 3, /* Inside a function */
     SCRIPT_EXEC_ERROR = -1, /* Already reported */
     SCRIPT_EXEC_EXIT = -3,
     SCRIPT_EXEC_EXIT_ERROR = -6
@@ -81,7 +82,7 @@ int script_interp_var_set(script_interp *in, const char *name, const script_valu
 int script_interp_var_unset(script_interp *in, const char *name);
 void script_interp_vars_clear(script_interp *in); /* Also user functions */
 int script_interp_function_unset(script_interp *in, const char *name);
-size_t script_interp_function_list(const script_interp *in, const char ***texts); /* Definitions as written, caller frees the array only */
+size_t script_interp_function_list(const script_interp *in, const char ***texts, int **pure); /* Definitions as written (blocks: first line), whether usable in err(). Caller frees the arrays only */
 size_t script_interp_var_names(const script_interp *in, const char ***names); /* Caller frees the array only */
 int script_interp_register_function(script_interp *in, const char *name, int n_min, int n_max, script_builtin_fn fn, const char *usage, const char *help); /* usage and help are static strings */
 
@@ -107,6 +108,7 @@ int script_interp_error_line(const script_interp *in); /* First error of the las
 typedef struct script_names script_names;
 script_names *script_names_new(void);
 void script_names_add_program(script_names *n, const script_program *prog);
+script_names *script_names_for_function(const script_names *n, const script_stmt *function); /* Copy with the parameters of function name(...) = { } */
 void script_names_set_dynamic(script_names *n);
 int script_names_dynamic(const script_names *n);
 size_t script_names_list(const script_names *n, const char * const **names);

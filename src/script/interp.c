@@ -39,19 +39,29 @@ typedef struct func_entry {
     struct func_entry *next;
 } func_entry;
 
-typedef struct user_func { /* name(params) = body */
+typedef struct user_func { /* name(params) = body or function name(params) = { block } */
     char *name;
     char **params;
     size_t n_params;
     script_expr *body; /* Copy, programs may be freed */
+    script_stmt *block; /* Copy, NULL for expression functions */
+    script_program *src; /* Text and file of the block (no body), for messages and echo */
+    char **globals; /* Names declared global in the block */
+    size_t n_globals;
+    char **locals; /* Names assigned in the block (not parameters or globals) */
+    size_t n_locals;
     char *filename; /* Where it was defined, for errors */
-    char *text; /* Definition as written */
+    char *text; /* Definition as written (blocks: first line) */
+    int calls; /* In progress */
+    int removed; /* Undefined or redefined during a call, freed after it */
     struct user_func *next;
 } user_func;
 
 typedef struct call_frame {
     const user_func *f;
-    const script_value *args;
+    script_value *args;
+    var_entry *locals;
+    script_value ret; /* return in a block */
 } call_frame;
 
 struct script_interp {
@@ -59,7 +69,9 @@ struct script_interp {
     var_entry *vars[VAR_BUCKETS];
     func_entry *funcs;
     user_func *ufuncs;
-    const call_frame *frame; /* Innermost call of a user function */
+    call_frame *frame; /* Innermost call of a user function */
+    int pure_only; /* err() is evaluating: no side effects, no output */
+    script_exec_status pending_exit; /* exit in a function, ends the calling statement */
     unsigned long ns_reads; /* Namespace values (or variables computed from them) read */
     const script_program *prog; /* Currently running */
     const script_stmt *stmt; /* Currently running */
@@ -206,17 +218,150 @@ int script_interp_var_unset(script_interp *in, const char *name) {
     return -1;
 }
 
+static int strs_has(char *const *v, size_t n, const char *s);
+
+static void vars_free(var_entry *v) {
+    while(v) {
+        var_entry *next = v->next;
+        free(v->name);
+        script_value_free(&v->value);
+        free(v);
+        v = next;
+    }
+}
+
+static int frame_is_global(const call_frame *fr, const char *name) {
+    return !fr || strs_has(fr->f->globals, fr->f->n_globals, name);
+}
+
+static script_value *frame_var(call_frame *fr, const char *name) { /* Parameter or local variable */
+    if(frame_is_global(fr, name)) {
+        return NULL;
+    }
+    for(size_t i = 0; i < fr->f->n_params; i++) {
+        if(strcmp(fr->f->params[i], name) == 0) {
+            return &fr->args[i];
+        }
+    }
+    for(var_entry *v = fr->locals; v; v = v->next) {
+        if(strcmp(v->name, name) == 0) {
+            return &v->value;
+        }
+    }
+    return NULL;
+}
+
+static const script_value *var_lookup(script_interp *in, const char *name, int *from_ns) { /* Parameters and locals hide globals */
+    const script_value *v = frame_var(in->frame, name);
+    if(v) {
+        *from_ns = 0;
+        return v;
+    }
+    const var_entry *ve = var_find(in, name);
+    *from_ns = ve ? ve->from_ns : 0;
+    return ve ? &ve->value : NULL;
+}
+
+static int var_assign(script_interp *in, const char *name, const script_value *value, int from_ns, script_loc loc) {
+    call_frame *fr = in->frame;
+    if(!frame_is_global(fr, name)) {
+        script_value *v = frame_var(fr, name);
+        if(v) {
+            script_value tmp = script_value_copy(value);
+            script_value_free(v);
+            *v = tmp;
+            return 0;
+        }
+        var_entry *e = calloc(1, sizeof(var_entry));
+        e->name = str_dup(name);
+        e->value = script_value_copy(value);
+        e->next = fr->locals;
+        fr->locals = e;
+        return 0;
+    }
+    if(in->pure_only) {
+        script_interp_error(in, loc, "global variable \"%s\" can not be changed while err() evaluates", name);
+        return -1;
+    }
+    if(script_interp_var_set(in, name, value)) {
+        script_interp_error(in, loc, "invalid variable name \"%s\"", name);
+        return -1;
+    }
+    var_find(in, name)->from_ns = from_ns;
+    return 0;
+}
+
+static int var_undefine(script_interp *in, const char *name, script_loc loc) {
+    call_frame *fr = in->frame;
+    if(!frame_is_global(fr, name)) {
+        if(strs_has(fr->f->params, fr->f->n_params, name)) {
+            script_interp_error(in, loc, "parameter \"%s\" can not be undefined", name);
+            return -1;
+        }
+        for(var_entry **pv = &fr->locals; *pv; pv = &(*pv)->next) {
+            if(strcmp((*pv)->name, name) == 0) {
+                var_entry *v = *pv;
+                *pv = v->next;
+                v->next = NULL;
+                vars_free(v);
+                break;
+            }
+        }
+        return 0;
+    }
+    if(in->pure_only) {
+        script_interp_error(in, loc, "\"%s\" can not be undefined while err() evaluates", name);
+        return -1;
+    }
+    script_interp_var_unset(in, name);
+    script_interp_function_unset(in, name);
+    return 0;
+}
+
+static void strs_free(char **v, size_t n) {
+    for(size_t i = 0; i < n; i++) {
+        free(v[i]);
+    }
+    free(v);
+}
+
+static int strs_has(char *const *v, size_t n, const char *s) {
+    for(size_t i = 0; i < n; i++) {
+        if(strcmp(v[i], s) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void strs_add(char ***v, size_t *n, const char *s) {
+    if(!strs_has(*v, *n, s)) {
+        *v = realloc(*v, sizeof(char *) * (*n + 1));
+        (*v)[(*n)++] = str_dup(s);
+    }
+}
+
 static void user_func_free(user_func *f) {
     free(f->name);
-    for(size_t i = 0; i < f->n_params; i++) {
-        free(f->params[i]);
-    }
-    free(f->params);
+    strs_free(f->params, f->n_params);
     script_expr_free(f->body);
+    script_stmt_free(f->block);
+    script_program_free(f->src);
+    strs_free(f->globals, f->n_globals);
+    strs_free(f->locals, f->n_locals);
     free(f->filename);
     free(f->text);
     free(f);
 }
+
+static void user_func_remove(user_func *f) { /* Already unlinked */
+    if(f->calls) {
+        f->removed = 1;
+    } else {
+        user_func_free(f);
+    }
+}
+
 
 static user_func *user_func_find(const script_interp *in, const char *name) {
     for(user_func *f = in->ufuncs; f; f = f->next) {
@@ -236,22 +381,27 @@ int script_interp_function_unset(script_interp *in, const char *name) {
         if(strcmp((*pf)->name, name) == 0) {
             user_func *f = *pf;
             *pf = f->next;
-            user_func_free(f);
+            user_func_remove(f);
             return 0;
         }
     }
     return -1;
 }
 
-size_t script_interp_function_list(const script_interp *in, const char ***texts) {
+static int user_func_impure(const script_interp *in, const user_func *f, char *msg);
+
+size_t script_interp_function_list(const script_interp *in, const char ***texts, int **pure) {
     size_t n = 0;
     for(const user_func *f = in->ufuncs; f; f = f->next) {
         n++;
     }
     *texts = calloc(n ? n : 1, sizeof(char *));
+    *pure = calloc(n ? n : 1, sizeof(int));
     size_t i = n;
     for(const user_func *f = in->ufuncs; f; f = f->next) { /* In the order of definition */
-        (*texts)[--i] = f->text;
+        i--;
+        (*texts)[i] = f->text;
+        (*pure)[i] = !user_func_impure(in, f, NULL);
     }
     return n;
 }
@@ -259,18 +409,11 @@ size_t script_interp_function_list(const script_interp *in, const char ***texts)
 void script_interp_vars_clear(script_interp *in) {
     while(in->ufuncs) {
         user_func *next = in->ufuncs->next;
-        user_func_free(in->ufuncs);
+        user_func_remove(in->ufuncs);
         in->ufuncs = next;
     }
     for(int i = 0; i < VAR_BUCKETS; i++) {
-        var_entry *v = in->vars[i];
-        while(v) {
-            var_entry *next = v->next;
-            free(v->name);
-            script_value_free(&v->value);
-            free(v);
-            v = next;
-        }
+        vars_free(in->vars[i]);
         in->vars[i] = NULL;
     }
 }
@@ -579,7 +722,8 @@ static int fn_exists(script_interp *in, const script_value *a, size_t n, script_
     if(a[0].type != SCRIPT_VALUE_STRING) {
         BERR("exists() takes a variable name as a string, e.g. exists(\"E\")");
     }
-    *out = script_value_dimensionless(script_interp_var_get(in, a[0].str) != NULL);
+    int from_ns;
+    *out = script_value_dimensionless(var_lookup(in, a[0].str, &from_ns) != NULL);
     return 0;
 }
 
@@ -880,7 +1024,8 @@ size_t script_interp_functions(const script_interp *in, script_function_info **o
         info[i++] = (script_function_info) {.name = f->name, .usage = f->usage ? f->usage : f->name, .help = f->help ? f->help : ""};
     }
     for(const user_func *f = in->ufuncs; f; f = f->next) {
-        info[i++] = (script_function_info) {.name = f->name, .usage = f->text, .help = "User function", .user = 1};
+        info[i++] = (script_function_info) {.name = f->name, .usage = f->text,
+                                            .help = user_func_impure(in, f, NULL) ? "User function, not pure (has side effects, can not be used in err() or result())" : "User function", .user = 1};
     }
     qsort(info, n, sizeof(script_function_info), cmp_function_info);
     *out = info;
@@ -1092,15 +1237,69 @@ static int eval_index(script_interp *in, const script_expr *e, script_value *out
 
 static const user_func *user_func_find_const(const script_interp *in, const char *name);
 
-static const char *constant_from_ns(const script_interp *in, const script_expr *e, const user_func *f, int depth) { /* Variable in e computed from namespace values, also in called functions (f: params of e) */
+typedef int (*expr_visit_fn)(const script_expr *e, void *data);
+
+static int stmt_exprs(const script_stmt *s, expr_visit_fn fn, void *data) { /* Expressions of s and nested statements, stops at nonzero */
+    if(!s) {
+        return 0;
+    }
+    const script_expr *own[] = {s->target && s->target->kind != SCRIPT_EXPR_VAR ? s->target : NULL, s->value, s->cond, s->start, s->end, s->step, s->list};
+    for(size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        int r = own[i] ? fn(own[i], data) : 0;
+        if(r) {
+            return r;
+        }
+    }
+    for(size_t i = 0; i < s->n_exprs; i++) {
+        int r = fn(s->exprs[i], data);
+        if(r) {
+            return r;
+        }
+    }
+    for(size_t i = 0; i < s->n_args; i++) {
+        int r = s->args[i].expr ? fn(s->args[i].expr, data) : 0;
+        if(r) {
+            return r;
+        }
+    }
+    int r;
+    if((r = stmt_exprs(s->then_s, fn, data)) || (r = stmt_exprs(s->else_s, fn, data)) || (r = stmt_exprs(s->body, fn, data))) {
+        return r;
+    }
+    for(size_t i = 0; i < s->n_stmts; i++) {
+        if((r = stmt_exprs(s->stmts[i], fn, data))) {
+            return r;
+        }
+    }
+    return 0;
+}
+
+static int func_has_own(const user_func *f, const char *name) { /* Parameter or local of f */
+    return f && (strs_has(f->params, f->n_params, name) || strs_has(f->locals, f->n_locals, name));
+}
+
+typedef struct constant_search {
+    const script_interp *in;
+    const user_func *f;
+    int depth;
+    const char *found;
+} constant_search;
+
+static const char *constant_from_ns(const script_interp *in, const script_expr *e, const user_func *f, int depth);
+
+static int constant_visit(const script_expr *e, void *data) {
+    constant_search *cs = data;
+    cs->found = constant_from_ns(cs->in, e, cs->f, cs->depth);
+    return cs->found != NULL;
+}
+
+static const char *constant_from_ns(const script_interp *in, const script_expr *e, const user_func *f, int depth) { /* Variable in e computed from namespace values, also in called functions (f: params and locals of e) */
     if(!e || depth > 32) {
         return NULL;
     }
     if(e->kind == SCRIPT_EXPR_VAR) {
-        for(size_t i = 0; f && i < f->n_params; i++) {
-            if(strcmp(f->params[i], e->name) == 0) {
-                return NULL;
-            }
+        if(func_has_own(f, e->name)) {
+            return NULL;
         }
         const var_entry *v = var_find(in, e->name);
         return v && v->from_ns ? v->name : NULL;
@@ -1115,14 +1314,166 @@ static const char *constant_from_ns(const script_interp *in, const script_expr *
         }
     }
     const user_func *called = e->kind == SCRIPT_EXPR_CALL ? user_func_find_const(in, e->name) : NULL;
-    return called ? constant_from_ns(in, called->body, called, depth + 1) : NULL;
+    if(!called) {
+        return NULL;
+    }
+    if(!called->block) {
+        return constant_from_ns(in, called->body, called, depth + 1);
+    }
+    constant_search cs = {.in = in, .f = called, .depth = depth + 1};
+    stmt_exprs(called->block, constant_visit, &cs);
+    return cs.found;
 }
 
-static int eval_uncertainty(script_interp *in, const script_expr *e, script_value *out) { /* err(expr): expr is evaluated by the host, many times */
-    if(e->n_args != 1) {
-        script_interp_error(in, e->loc, "function err takes 1 argument, %zu given", e->n_args);
+/* Purity: err() evaluates its expression many times, functions it calls must not have side effects */
+
+typedef struct purity {
+    const script_interp *in;
+    const user_func **visited;
+    size_t n_visited;
+    char msg[SCRIPT_ERR_LEN];
+} purity;
+
+static int impure_expr(purity *pu, const script_expr *e, const user_func *owner, script_loc owner_loc);
+
+static void purity_where(const user_func *f, script_loc loc, char *buf, size_t n) {
+    if(f->filename) {
+        snprintf(buf, n, "%s:%i", f->filename, loc.line);
+    } else {
+        snprintf(buf, n, "line %i", loc.line);
+    }
+}
+
+static int impure_found(purity *pu, const user_func *f, script_loc loc, const char *what, const char *name) {
+    char where[SCRIPT_ERR_LEN];
+    purity_where(f, loc, where, sizeof(where));
+    char w[SCRIPT_ERR_LEN];
+    snprintf(w, sizeof(w), what, name ? name : "");
+    snprintf(pu->msg, sizeof(pu->msg), "function %s is not pure: %s at %s", f->name, w, where);
+    return 1;
+}
+
+static int impure_stmt(purity *pu, const user_func *f, const script_stmt *s) {
+    if(!s) {
+        return 0;
+    }
+    int global_var = s->var && strs_has(f->globals, f->n_globals, s->var);
+    switch(s->kind) {
+        case SCRIPT_STMT_COMMAND:
+            return impure_found(pu, f, s->loc, "command \"%s\"", s->n_args ? s->args[0].text : "");
+        case SCRIPT_STMT_ASSIGN:
+            if(s->target->kind == SCRIPT_EXPR_VAR) {
+                if(strs_has(f->globals, f->n_globals, s->target->name)) {
+                    return impure_found(pu, f, s->loc, "assignment to global variable \"%s\"", s->target->name);
+                }
+            } else {
+                const script_expr *root = path_root(s->target);
+                return impure_found(pu, f, s->loc, "assignment to a member of \"%s\"", root && root->kind == SCRIPT_EXPR_VAR ? root->name : "?");
+            }
+            break;
+        case SCRIPT_STMT_FOR_RANGE:
+        case SCRIPT_STMT_FOR_IN:
+            if(global_var) {
+                return impure_found(pu, f, s->loc, "loop variable \"%s\" is global", s->var);
+            }
+            break;
+        case SCRIPT_STMT_UNDEFINE:
+            for(size_t i = 0; i < s->n_names; i++) {
+                if(strs_has(f->globals, f->n_globals, s->names[i])) {
+                    return impure_found(pu, f, s->loc, "undefine of global \"%s\"", s->names[i]);
+                }
+            }
+            break;
+        case SCRIPT_STMT_EVAL:
+            return impure_found(pu, f, s->loc, "eval%s", NULL);
+        case SCRIPT_STMT_EXIT:
+            return impure_found(pu, f, s->loc, "exit%s", NULL);
+        default:
+            break;
+    }
+    const script_expr *own[] = {s->target && s->target->kind != SCRIPT_EXPR_VAR ? s->target : NULL, s->value, s->cond, s->start, s->end, s->step, s->list};
+    for(size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
+        if(impure_expr(pu, own[i], f, s->loc)) {
+            return 1;
+        }
+    }
+    for(size_t i = 0; i < s->n_exprs; i++) {
+        if(impure_expr(pu, s->exprs[i], f, s->loc)) {
+            return 1;
+        }
+    }
+    if(impure_stmt(pu, f, s->then_s) || impure_stmt(pu, f, s->else_s) || impure_stmt(pu, f, s->body)) {
+        return 1;
+    }
+    for(size_t i = 0; i < s->n_stmts; i++) {
+        if(impure_stmt(pu, f, s->stmts[i])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int impure_func(purity *pu, const user_func *f) {
+    for(size_t i = 0; i < pu->n_visited; i++) {
+        if(pu->visited[i] == f) { /* Being checked (recursion) or already found pure */
+            return 0;
+        }
+    }
+    pu->visited = realloc(pu->visited, sizeof(user_func *) * (pu->n_visited + 1));
+    pu->visited[pu->n_visited++] = f;
+    if(f->block) {
+        return impure_stmt(pu, f, f->block);
+    }
+    return impure_expr(pu, f->body, f, f->body ? f->body->loc : (script_loc){0, 0, 0, 0});
+}
+
+static int impure_expr(purity *pu, const script_expr *e, const user_func *owner, script_loc owner_loc) { /* owner: function whose body e is, NULL at the call of err() */
+    if(!e) {
+        return 0;
+    }
+    if(impure_expr(pu, e->a, owner, owner_loc) || impure_expr(pu, e->b, owner, owner_loc) || impure_expr(pu, e->c, owner, owner_loc)) {
+        return 1;
+    }
+    for(size_t i = 0; i < e->n_args; i++) {
+        if(impure_expr(pu, e->args[i], owner, owner_loc)) {
+            return 1;
+        }
+    }
+    const user_func *g = e->kind == SCRIPT_EXPR_CALL ? user_func_find_const(pu->in, e->name) : NULL;
+    if(g && impure_func(pu, g)) {
+        if(owner) {
+            char where[SCRIPT_ERR_LEN];
+            purity_where(owner, owner->block ? owner_loc : e->loc, where, sizeof(where));
+            size_t l = strlen(pu->msg);
+            snprintf(pu->msg + l, sizeof(pu->msg) - l, " (called from %s at %s)", owner->name, where);
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static int user_func_impure(const script_interp *in, const user_func *f, char *msg) { /* msg: SCRIPT_ERR_LEN or NULL */
+    purity pu = {.in = in};
+    int r = impure_func(&pu, f);
+    free(pu.visited);
+    if(msg) {
+        snprintf(msg, SCRIPT_ERR_LEN, "%s", pu.msg);
+    }
+    return r;
+}
+
+static int check_pure(script_interp *in, const script_expr *e, script_loc loc, const char *caller) { /* Before err() or result() evaluates anything */
+    purity pu = {.in = in};
+    int r = impure_expr(&pu, e, NULL, loc);
+    free(pu.visited);
+    if(r) {
+        script_interp_error(in, loc, "%s: %s. Functions used in err() and result() must not have side effects", caller, pu.msg);
         return -1;
     }
+    return 0;
+}
+
+static int uncertainty_of(script_interp *in, const script_expr *e, script_value *out) { /* err(expr), purity checked */
     if(!in->host.uncertainty) {
         script_interp_error(in, e->loc, "err() is not available");
         return -1;
@@ -1133,13 +1484,28 @@ static int eval_uncertainty(script_interp *in, const script_expr *e, script_valu
     }
     char err[SCRIPT_ERR_LEN] = "";
     *out = script_value_none();
-    if(in->host.uncertainty(in->host.ctx, in, e->args[0], out, err)) {
+    in->pure_only++;
+    int r = in->host.uncertainty(in->host.ctx, in, e->args[0], out, err);
+    in->pure_only--;
+    if(r) {
         if(err[0]) {
             script_interp_error(in, e->loc, "err: %s", err);
         }
         return -1;
     }
     return 0;
+}
+
+static int eval_uncertainty(script_interp *in, const script_expr *e, script_value *out) { /* err(expr): expr is evaluated by the host, many times */
+    *out = script_value_none();
+    if(e->n_args != 1) {
+        script_interp_error(in, e->loc, "function err takes 1 argument, %zu given", e->n_args);
+        return -1;
+    }
+    if(check_pure(in, e->args[0], e->loc, "err")) {
+        return -1;
+    }
+    return uncertainty_of(in, e, out);
 }
 
 static int is_builtin_function(const script_interp *in, const char *name) {
@@ -1165,13 +1531,16 @@ static int eval_result(script_interp *in, const script_expr *e, script_value *ou
         script_interp_error(in, e->loc, "wrong number of arguments (%zu) for function result", e->n_args);
         return -1;
     }
+    if(check_pure(in, e->args[0], e->loc, "result")) {
+        return -1;
+    }
     script_value x, dx, unit = script_value_none();
     if(eval(in, e->args[0], &x)) {
         return -1;
     }
     script_expr err_call = *e; /* err() of the same expression */
     err_call.n_args = 1;
-    if(eval_uncertainty(in, &err_call, &dx)) {
+    if(uncertainty_of(in, &err_call, &dx)) {
         script_value_free(&x);
         return -1;
     }
@@ -1187,9 +1556,30 @@ static int eval_result(script_interp *in, const script_expr *e, script_value *ou
     return r;
 }
 
-static int eval_user_call(script_interp *in, const script_expr *e, const user_func *f, script_value *out) {
+static script_exec_status exec(script_interp *in, const script_stmt *s);
+
+static script_exec_status exec_block_call(script_interp *in, const user_func *f) { /* Frame is set */
+    const script_program *prog_old = in->prog;
+    const script_stmt *stmt_old = in->stmt;
+    int loop_depth_old = in->loop_depth;
+    in->prog = f->src;
+    in->loop_depth = 0; /* break and continue do not leave the function */
+    script_exec_status st = exec(in, f->block);
+    in->loop_depth = loop_depth_old;
+    in->prog = prog_old;
+    in->stmt = stmt_old;
+    return st;
+}
+
+static int eval_user_call(script_interp *in, const script_expr *e, user_func *f, script_value *out, int value_needed) {
+    *out = script_value_none();
     if(e->n_args != f->n_params) {
         script_interp_error(in, e->loc, "function %s takes %zu argument%s, %zu given", f->name, f->n_params, f->n_params == 1 ? "" : "s", e->n_args);
+        return -1;
+    }
+    if(f->block && ++in->eval_depth > EVAL_DEPTH_MAX) { /* Calls from statements are not counted by eval() */
+        in->eval_depth--;
+        script_interp_error(in, e->loc, "function calls nested too deeply");
         return -1;
     }
     script_value *args = calloc(f->n_params ? f->n_params : 1, sizeof(script_value));
@@ -1198,21 +1588,49 @@ static int eval_user_call(script_interp *in, const script_expr *e, const user_fu
         r = eval(in, e->args[i], &args[i]);
     }
     if(!r) {
-        call_frame frame = {.f = f, .args = args};
-        const call_frame *outer = in->frame;
+        call_frame frame = {.f = f, .args = args, .ret = script_value_none()};
+        call_frame *outer = in->frame;
         in->frame = &frame;
-        r = eval(in, f->body, out);
+        f->calls++;
+        script_exec_status st = SCRIPT_EXEC_OK;
+        if(f->block) {
+            st = exec_block_call(in, f);
+            r = (st == SCRIPT_EXEC_OK || st == SCRIPT_EXEC_RETURN) ? 0 : -1;
+        } else {
+            r = eval(in, f->body, out);
+        }
+        f->calls--;
         in->frame = outer;
-        if(r && !outer) { /* Once, at the outermost call */
+        vars_free(frame.locals);
+        if(f->block) {
+            if(st == SCRIPT_EXEC_EXIT || st == SCRIPT_EXEC_EXIT_ERROR) {
+                in->pending_exit = st;
+            } else if(!r && value_needed && frame.ret.type == SCRIPT_VALUE_NONE) {
+                script_interp_error(in, e->loc, "function %s did not return a value", f->name);
+                r = -1;
+            }
+            if(!r) {
+                *out = frame.ret;
+                frame.ret = script_value_none();
+            }
+            script_value_free(&frame.ret);
+        }
+        if(r && !outer && in->pending_exit != SCRIPT_EXEC_EXIT) { /* Once, at the outermost call */
             script_diag *d = NULL;
             script_diag_add(&d, SCRIPT_DIAG_NOTE, in->prog ? in->prog->filename : NULL, e->loc, "in function %s called here", f->name);
             script_interp_report(in, d);
         }
     }
-    for(size_t i = 0; i < f->n_params; i++) {
+    for(size_t i = 0; i < e->n_args; i++) {
         script_value_free(&args[i]);
     }
     free(args);
+    if(f->block) {
+        in->eval_depth--;
+    }
+    if(f->removed && !f->calls) {
+        user_func_free(f);
+    }
     return r;
 }
 
@@ -1223,9 +1641,9 @@ static int eval_call(script_interp *in, const script_expr *e, script_value *out)
     if(strcmp(e->name, "result") == 0) {
         return eval_result(in, e, out);
     }
-    const user_func *uf = user_func_find(in, e->name);
+    user_func *uf = user_func_find(in, e->name);
     if(uf) {
-        return eval_user_call(in, e, uf, out);
+        return eval_user_call(in, e, uf, out, 1);
     }
     script_builtin_fn fn = NULL;
     int n_min = 0, n_max = 0;
@@ -1299,20 +1717,9 @@ static int eval(script_interp *in, const script_expr *e, script_value *out) {
             *out = script_value_copy(&e->val);
             break;
         case SCRIPT_EXPR_VAR: {
-            const script_value *v = NULL;
-            for(size_t i = 0; in->frame && i < in->frame->f->n_params; i++) { /* Parameters hide variables */
-                if(strcmp(in->frame->f->params[i], e->name) == 0) {
-                    v = &in->frame->args[i];
-                    break;
-                }
-            }
-            if(!v) {
-                const var_entry *ve = var_find(in, e->name);
-                if(ve) {
-                    v = &ve->value;
-                    in->ns_reads += ve->from_ns;
-                }
-            }
+            int from_ns;
+            const script_value *v = var_lookup(in, e->name, &from_ns);
+            in->ns_reads += from_ns;
             if(v) {
                 *out = script_value_copy(v);
             } else if(is_ns_root(in, e->name)) {
@@ -1331,7 +1738,8 @@ static int eval(script_interp *in, const script_expr *e, script_value *out) {
         }
         case SCRIPT_EXPR_MEMBER: {
             const script_expr *root = path_root(e);
-            if(!root || root->kind != SCRIPT_EXPR_VAR || script_interp_var_get(in, root->name) || !is_ns_root(in, root->name)) {
+            int from_ns;
+            if(!root || root->kind != SCRIPT_EXPR_VAR || var_lookup(in, root->name, &from_ns) || !is_ns_root(in, root->name)) {
                 script_interp_error(in, e->loc, "\"%s\" is not a namespace", (root && root->kind == SCRIPT_EXPR_VAR) ? root->name : "expression");
                 r = -1;
             } else {
@@ -1471,8 +1879,6 @@ int script_interp_eval_word(script_interp *in, const char *text, script_value *o
     return r;
 }
 
-static script_exec_status exec(script_interp *in, const script_stmt *s);
-
 static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
     script_value v;
     unsigned long ns_reads = in->ns_reads;
@@ -1486,16 +1892,16 @@ static script_exec_status exec_assign(script_interp *in, const script_stmt *s) {
         if(is_ns_root(in, t->name)) {
             script_interp_error(in, t->loc, "\"%s\" is a reserved name (namespace) and can not be assigned to", t->name);
             st = SCRIPT_EXEC_ERROR;
-        } else if(script_interp_var_set(in, t->name, &v)) {
-            script_interp_error(in, t->loc, "invalid variable name \"%s\"", t->name);
+        } else if(var_assign(in, t->name, &v, from_ns, t->loc)) {
             st = SCRIPT_EXEC_ERROR;
-        } else {
-            var_find(in, t->name)->from_ns = from_ns;
         }
     } else {
         const script_expr *root = path_root(t);
         if(!root || root->kind != SCRIPT_EXPR_VAR || !is_ns_root(in, root->name) || !in->host.ns_set) {
             script_interp_error(in, t->loc, "can not assign to this (only variables and namespace members can be assigned to)");
+            st = SCRIPT_EXEC_ERROR;
+        } else if(in->pure_only) {
+            script_interp_error(in, t->loc, "\"%s\" can not be changed while err() evaluates", root->name);
             st = SCRIPT_EXEC_ERROR;
         } else {
             script_path_segment *path;
@@ -1613,7 +2019,9 @@ static script_exec_status exec_for_range(script_interp *in, const script_stmt *s
             return SCRIPT_EXEC_ERROR;
         }
         script_value v = script_value_number(qs.value + (double)i * qstep.value, qs.dim);
-        script_interp_var_set(in, s->var, &v);
+        if(var_assign(in, s->var, &v, 0, s->loc)) {
+            return SCRIPT_EXEC_ERROR;
+        }
         int stop;
         script_exec_status st = exec_loop_body(in, s->body, &stop);
         if(stop) {
@@ -1640,8 +2048,12 @@ static script_exec_status exec_for_in(script_interp *in, const script_stmt *s) {
             break;
         }
         script_value v = script_value_string(words[i]);
-        script_interp_var_set(in, s->var, &v);
+        int r = var_assign(in, s->var, &v, 0, s->loc);
         script_value_free(&v);
+        if(r) {
+            result = SCRIPT_EXEC_ERROR;
+            break;
+        }
         int stop;
         script_exec_status st = exec_loop_body(in, s->body, &stop);
         if(stop) {
@@ -1671,13 +2083,33 @@ static script_exec_status exec_print(script_interp *in, const script_stmt *s) {
         free(str);
     }
     sb_append(&b, "\n", 1);
-    if(in->host.output) {
+    if(in->pure_only) { /* err() evaluates many times */
+    } else if(in->host.output) {
         in->host.output(in->host.ctx, b.s);
     } else {
         fputs(b.s, stdout);
     }
     free(b.s);
     return SCRIPT_EXEC_OK;
+}
+
+static void block_names_cb(const script_stmt *s, void *data) { /* Globals and locals of a function block */
+    user_func *f = data;
+    if(s->kind == SCRIPT_STMT_GLOBAL) {
+        for(size_t i = 0; i < s->n_names; i++) {
+            strs_add(&f->globals, &f->n_globals, s->names[i]);
+        }
+        return;
+    }
+    const char *name = NULL;
+    if(s->kind == SCRIPT_STMT_ASSIGN && s->target->kind == SCRIPT_EXPR_VAR) {
+        name = s->target->name;
+    } else if(s->kind == SCRIPT_STMT_FOR_RANGE || s->kind == SCRIPT_STMT_FOR_IN) {
+        name = s->var;
+    }
+    if(name && !strs_has(f->params, f->n_params, name)) {
+        strs_add(&f->locals, &f->n_locals, name);
+    }
 }
 
 static script_exec_status exec_function_definition(script_interp *in, const script_stmt *s) {
@@ -1695,7 +2127,39 @@ static script_exec_status exec_function_definition(script_interp *in, const scri
     }
     f->body = script_expr_clone(s->value);
     f->filename = in->prog && in->prog->filename ? str_dup(in->prog->filename) : NULL;
-    if(in->prog && in->prog->text && s->loc.pos + s->loc.len <= in->prog->len) {
+    if(s->kind == SCRIPT_STMT_FUNCTION_BLOCK) {
+        f->block = script_stmt_clone(s->body);
+        f->src = calloc(1, sizeof(script_program));
+        f->src->filename = f->filename ? str_dup(f->filename) : NULL;
+        if(in->prog && in->prog->text) {
+            f->src->text = malloc(in->prog->len + 1);
+            memcpy(f->src->text, in->prog->text, in->prog->len);
+            f->src->text[in->prog->len] = '\0';
+            f->src->len = in->prog->len;
+        }
+        script_stmt_walk(f->block, block_names_cb, f);
+        for(size_t i = 0; i < f->n_globals; i++) { /* Globals are not locals, also if assigned before "global" */
+            for(size_t j = 0; j < f->n_locals; j++) {
+                if(strcmp(f->locals[j], f->globals[i]) == 0) {
+                    free(f->locals[j]);
+                    f->locals[j] = f->locals[--f->n_locals];
+                    break;
+                }
+            }
+        }
+        strbuf b = {0};
+        sb_append(&b, "function ", 9);
+        sb_append(&b, f->name, strlen(f->name));
+        sb_append(&b, "(", 1);
+        for(size_t i = 0; i < f->n_params; i++) {
+            if(i) {
+                sb_append(&b, ", ", 2);
+            }
+            sb_append(&b, f->params[i], strlen(f->params[i]));
+        }
+        sb_append(&b, ") = { ... }", 11);
+        f->text = b.s;
+    } else if(in->prog && in->prog->text && s->loc.pos + s->loc.len <= in->prog->len) {
         f->text = malloc(s->loc.len + 1);
         memcpy(f->text, in->prog->text + s->loc.pos, s->loc.len);
         f->text[s->loc.len] = '\0';
@@ -1707,16 +2171,41 @@ static script_exec_status exec_function_definition(script_interp *in, const scri
     return SCRIPT_EXEC_OK;
 }
 
+static script_exec_status exec_call_statement(script_interp *in, const script_stmt *s) {
+    const script_expr *e = s->value;
+    user_func *uf = user_func_find(in, e->name);
+    script_value v;
+    int r = uf ? eval_user_call(in, e, uf, &v, 0) : eval(in, e, &v);
+    script_value_free(&v);
+    return r ? SCRIPT_EXEC_ERROR : SCRIPT_EXEC_OK;
+}
+
+static script_exec_status side_effect_not_allowed(script_interp *in, const script_stmt *s, const char *what) {
+    script_interp_error(in, s->loc, "%s is not allowed while err() evaluates", what);
+    return SCRIPT_EXEC_ERROR;
+}
+
+static script_exec_status exec_stmt(script_interp *in, const script_stmt *s);
+
 static script_exec_status exec(script_interp *in, const script_stmt *s) {
+    script_exec_status st = exec_stmt(in, s);
+    if(st == SCRIPT_EXEC_ERROR && in->pending_exit) { /* exit in a function called by s */
+        st = in->pending_exit;
+        in->pending_exit = SCRIPT_EXEC_OK;
+    }
+    return st;
+}
+
+static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
     if(!s) {
         return SCRIPT_EXEC_OK;
     }
     if(s->kind != SCRIPT_STMT_BLOCK) {
         in->stmt = s;
-        if(in->depth == 1) {
+        if(in->depth == 1 && !in->frame) {
             in->top_stmt = s;
         }
-        if(in->host.on_statement) {
+        if(in->host.on_statement && !in->pure_only) {
             in->host.on_statement(in->host.ctx, in, s);
         }
         if(aborted(in, s)) {
@@ -1736,6 +2225,9 @@ static script_exec_status exec(script_interp *in, const script_stmt *s) {
             if(!in->host.command) {
                 script_interp_error(in, s->loc, "commands are not available");
                 return SCRIPT_EXEC_ERROR;
+            }
+            if(in->pure_only) {
+                return side_effect_not_allowed(in, s, "a command");
             }
             return in->host.command(in->host.ctx, in, s);
         case SCRIPT_STMT_ASSIGN:
@@ -1769,6 +2261,9 @@ static script_exec_status exec(script_interp *in, const script_stmt *s) {
         case SCRIPT_STMT_PRINT:
             return exec_print(in, s);
         case SCRIPT_STMT_EVAL: {
+            if(in->pure_only) {
+                return side_effect_not_allowed(in, s, "eval");
+            }
             script_value v;
             if(eval(in, s->value, &v)) {
                 return SCRIPT_EXEC_ERROR;
@@ -1783,12 +2278,31 @@ static script_exec_status exec(script_interp *in, const script_stmt *s) {
         }
         case SCRIPT_STMT_UNDEFINE:
             for(size_t i = 0; i < s->n_names; i++) {
-                script_interp_var_unset(in, s->names[i]);
-                script_interp_function_unset(in, s->names[i]);
+                if(var_undefine(in, s->names[i], s->loc)) {
+                    return SCRIPT_EXEC_ERROR;
+                }
             }
             return SCRIPT_EXEC_OK;
         case SCRIPT_STMT_FUNCTION:
+        case SCRIPT_STMT_FUNCTION_BLOCK:
+            if(in->pure_only) {
+                return side_effect_not_allowed(in, s, "a function definition");
+            }
             return exec_function_definition(in, s);
+        case SCRIPT_STMT_RETURN:
+            if(!in->frame || !in->frame->f->block) {
+                script_interp_error(in, s->loc, "\"return\" outside of a function");
+                return SCRIPT_EXEC_ERROR;
+            }
+            script_value_free(&in->frame->ret);
+            if(s->value && eval(in, s->value, &in->frame->ret)) {
+                return SCRIPT_EXEC_ERROR;
+            }
+            return SCRIPT_EXEC_RETURN;
+        case SCRIPT_STMT_GLOBAL: /* Declaration, see block_names_cb() */
+            return SCRIPT_EXEC_OK;
+        case SCRIPT_STMT_CALL:
+            return exec_call_statement(in, s);
         case SCRIPT_STMT_BREAK:
         case SCRIPT_STMT_CONTINUE:
             if(in->loop_depth == 0) {
@@ -1797,6 +2311,9 @@ static script_exec_status exec(script_interp *in, const script_stmt *s) {
             }
             return s->kind == SCRIPT_STMT_BREAK ? SCRIPT_EXEC_BREAK : SCRIPT_EXEC_CONTINUE;
         case SCRIPT_STMT_EXIT:
+            if(in->pure_only) {
+                return side_effect_not_allowed(in, s, "exit");
+            }
             if(s->exit_error) {
                 char *msg = NULL;
                 if(s->value) {
@@ -1826,10 +2343,13 @@ script_exec_status script_interp_run_program(script_interp *in, const script_pro
     const script_program *prog_old = in->prog;
     const script_stmt *stmt_old = in->stmt;
     int loop_depth_old = in->loop_depth;
+    call_frame *frame_old = in->frame;
     in->prog = prog;
     in->depth++;
     in->loop_depth = 0; /* break/continue do not cross program boundaries */
+    in->frame = NULL; /* Loaded scripts and eval run at the top level, also from a function */
     script_exec_status st = exec(in, prog->body);
+    in->frame = frame_old;
     if(st == SCRIPT_EXEC_BREAK || st == SCRIPT_EXEC_CONTINUE) {
         st = SCRIPT_EXEC_OK;
     }
@@ -1991,6 +2511,18 @@ void script_names_add_program(script_names *n, const script_program *prog) {
     }
 }
 
+script_names *script_names_for_function(const script_names *n, const script_stmt *function) {
+    script_names *out = script_names_new();
+    for(size_t i = 0; i < n->n; i++) {
+        names_add(out, n->names[i]);
+    }
+    for(size_t i = 0; i < function->n_names; i++) {
+        names_add(out, function->names[i]);
+    }
+    out->dynamic = n->dynamic;
+    return out;
+}
+
 void script_names_set_dynamic(script_names *n) {
     n->dynamic = 1;
 }
@@ -2057,6 +2589,12 @@ static void names_check_expr(names_check *nc, const script_expr *e) {
 
 static void names_check_cb(const script_stmt *s, void *data) {
     names_check *nc = data;
+    if(s->kind == SCRIPT_STMT_FUNCTION_BLOCK) {
+        if(is_builtin_function(nc->in, s->var)) {
+            script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, s->loc, "\"%s\" is a built-in function", s->var);
+        }
+        return;
+    }
     if(s->kind == SCRIPT_STMT_FUNCTION) { /* Parameters are known in the body */
         if(is_builtin_function(nc->in, s->var)) {
             script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, s->loc, "\"%s\" is a built-in function", s->var);

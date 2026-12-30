@@ -595,7 +595,7 @@ script_completion *script_complete(script_session *s, const char *text, size_t l
             if(!quote) {
                 set_start(&cc, word, cursor);
                 add_commands(&cc, s->commands);
-                for(const char **k = (const char *[]) {"if", "while", "do", "print", "eval", "undefine", "exit", NULL}; *k; k++) {
+                for(const char **k = (const char *[]) {"if", "while", "do", "print", "eval", "undefine", "exit", "function", "return", "global", NULL}; *k; k++) {
                     add(&cc, *k);
                 }
                 add_variables(&cc);

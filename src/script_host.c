@@ -195,8 +195,28 @@ static void check_stmt(const script_stmt *stmt, void *data) {
     free(roles);
 }
 
+static void check_walk(check_ctx *cc, const script_stmt *stmt) { /* Like script_stmt_walk(), parameters are known in function bodies */
+    if(!stmt) {
+        return;
+    }
+    check_stmt(stmt, cc);
+    if(stmt->kind == SCRIPT_STMT_FUNCTION_BLOCK) {
+        check_ctx fc = *cc;
+        fc.names = script_names_for_function(cc->names, stmt);
+        check_walk(&fc, stmt->body);
+        script_names_free(fc.names);
+        return;
+    }
+    check_walk(cc, stmt->then_s);
+    check_walk(cc, stmt->else_s);
+    check_walk(cc, stmt->body);
+    for(size_t i = 0; i < stmt->n_stmts; i++) {
+        check_walk(cc, stmt->stmts[i]);
+    }
+}
+
 static void check_program(check_ctx *cc) {
-    script_stmt_walk(cc->prog->body, check_stmt, cc);
+    check_walk(cc, cc->prog->body);
 }
 
 typedef struct names_ctx {
@@ -565,6 +585,18 @@ static void hl_stmt(const check_ctx *cc, const script_stmt *st, const script_arg
             break;
         case SCRIPT_STMT_FUNCTION:
             hl_add(h, st->loc.pos, strlen(st->var), SCRIPT_HL_FUNCTION);
+            hl_expr(h, st->value, NULL);
+            break;
+        case SCRIPT_STMT_FUNCTION_BLOCK: { /* function name(...) */
+            size_t pos = st->loc.pos + strlen("function");
+            while(h->text[pos] == ' ' || h->text[pos] == '\t') {
+                pos++;
+            }
+            hl_add(h, pos, strlen(st->var), SCRIPT_HL_FUNCTION);
+            break;
+        }
+        case SCRIPT_STMT_RETURN:
+        case SCRIPT_STMT_CALL:
             hl_expr(h, st->value, NULL);
             break;
         case SCRIPT_STMT_IF:

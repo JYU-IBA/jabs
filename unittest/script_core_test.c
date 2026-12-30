@@ -531,6 +531,126 @@ static void test_eval_word_and_names(void) {
     script_interp_free(in);
 }
 
+static int th_uncertainty_eval(void *ctx, script_interp *in, const script_expr *e, script_value *out, char *err) { /* Evaluates the expression several times, like err() */
+    (void)ctx; (void)err;
+    for(int i = 0; i < 3; i++) {
+        script_value v;
+        if(script_interp_eval(in, e, &v)) {
+            return -1;
+        }
+        script_value_free(&v);
+    }
+    *out = script_value_number(1.0 * KEV, script_dim_energy);
+    return 0;
+}
+
+static int count_str(const char *s, const char *sub) {
+    int n = 0;
+    for(const char *p = strstr(s, sub); p; p = strstr(p + 1, sub)) {
+        n++;
+    }
+    return n;
+}
+
+static void test_functions(void) {
+    test_host h;
+    memset(&h, 0, sizeof(h));
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty_eval};
+    script_interp *in = script_interp_new(&host);
+
+    /* Locals, loops and return */
+    CHECK(run(&h, in, "x = 10\nfunction f(n) = {\n  x = 1\n  do for [i = 1:n] {\n    x = x*i\n  }\n  return x\n}\nprint f(5), x, exists(\"i\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "120 10 0\n");
+    CHECK(run(&h, in, "count = 0\nfunction inc() = {\n  count = count + 100\n  global count\n  count = count + 1\n}\ninc()\ninc()\nprint count\n") == SCRIPT_EXEC_OK); /* "global" is for the whole function */
+    CHECK_STR(h.out, "202\n");
+    CHECK(run(&h, in, "function first(n) = {\n  do for [i = 1:10] {\n    do for [j = 1:10] {\n      if(i*j == n) { return i . \"x\" . j }\n    }\n  }\n  return \"none\"\n}\n"
+                      "function upto(n) = {\n  k = 0\n  while(1) {\n    k = k + 1\n    if(k >= n) { break }\n  }\n  return k\n}\n"
+                      "do for [m = 1:2] {\n  print first(6), upto(3), first(1000)\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1x6 3 none\n1x6 3 none\n");
+    CHECK(run(&h, in, "function fact(n) = {\n  if(n <= 1) { return 1 }\n  return n*fact(n - 1)\n}\nprint fact(10)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "3.6288e+06\n");
+    CHECK(run(&h, in, "function down(n) = {\n  down(n + 1)\n}\ndown(1)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "too deeply nested") != NULL);
+    CHECK(run(&h, in, "function brk() = {\n  break\n}\ndo for [i = 1:2] {\n  brk()\n}\n") == SCRIPT_EXEC_ERROR); /* Not the caller's loop */
+
+    /* Without a value, called as a statement */
+    CHECK(run(&h, in, "function hello(who) = {\n  print \"hello\", who\n  return\n  print \"not here\"\n}\nhello(\"you\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "hello you\n");
+    CHECK(run(&h, in, "x = hello(\"me\")\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "did not return a value") != NULL);
+    CHECK(run(&h, in, "nofunc(1)\n") == SCRIPT_EXEC_ERROR);
+
+    /* Commands, parameters can be assigned */
+    CHECK(run(&h, in, "function scan(a, b) = {\n  b = b + 10\n  do for [th = a:b:10] {\n    set det theta (th)\n  }\n}\nscan(150, 160)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.cmds, "set det theta <150>\nset det theta <160>\nset det theta <170>\n");
+
+    /* Redefinition, also of a function while it runs */
+    CHECK(run(&h, in, "sq(x) = x*x\nfunction sq(x) = {\n  return -x\n}\nprint sq(3)\nsq(x) = x*x\nprint sq(3)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "-3\n9\n");
+    CHECK(run(&h, in, "function self() = {\n  global self\n  undefine self\n  return 5\n}\nprint self()\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "5\n");
+    CHECK(run(&h, in, "print self()\n") == SCRIPT_EXEC_ERROR);
+
+    /* exit in a function stops the script */
+    CHECK(run(&h, in, "function stop() = {\n  exit\n}\nstop()\nprint 1\n") == SCRIPT_EXEC_EXIT);
+    CHECK_STR(h.out, "");
+    CHECK(h.diags[0] == '\0');
+    CHECK(run(&h, in, "function bad() = {\n  exit error \"bad\"\n}\ndo for [i = 1:2] {\n  x = bad()\n}\nprint 1\n") == SCRIPT_EXEC_EXIT_ERROR);
+    CHECK_STR(h.out, "");
+
+    /* Loaded scripts run at the top level */
+    FILE *file = fopen("function_load_test.jbs", "w");
+    if(file) {
+        fputs("loaded = 7\n", file);
+        fclose(file);
+        CHECK(run(&h, in, "function ld() = {\n  load function_load_test.jbs\n  return exists(\"loaded\")\n}\nprint ld(), loaded\n") == SCRIPT_EXEC_OK);
+        CHECK_STR(h.out, "1 7\n"); /* Global */
+        remove("function_load_test.jbs");
+    }
+
+    /* err() and result() need pure functions */
+    h.sim_energy = 2000.0 * KEV;
+    CHECK(run(&h, in, "function e2() = {\n  e = sim.energy\n  print \"e2\"\n  return 2*e\n}\nprint result(e2())\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "e2\n4000.0 +/- 1.0 keV\n"); /* Printed once, local e is not a constant */
+    CHECK(h.diags[0] == '\0');
+    CHECK(run(&h, in, "function r(n) = {\n  if(n <= 0) { return sim.energy }\n  return r(n - 1)\n}\nprint err(r(3))\n") == SCRIPT_EXEC_OK);
+    CHECK(run(&h, in, "n_calls = 0\nfunction side() = {\n  global n_calls\n  n_calls = n_calls + 1\n  return sim.energy\n}\nprint result(side())\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "function side is not pure: assignment to global variable \"n_calls\" at test:4") != NULL);
+    CHECK(run(&h, in, "print n_calls\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "0\n"); /* Did not run */
+    CHECK(run(&h, in, "function cmd() = {\n  set energy 1MeV\n  return sim.energy\n}\nwrap(x) = x*cmd()\nprint err(wrap(2))\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "function cmd is not pure: command \"set\" at test:2 (called from wrap at test:5)") != NULL);
+    CHECK_STR(h.cmds, "");
+    CHECK(run(&h, in, "function nsw() = {\n  sim.energy = 1MeV\n  return 1\n}\nprint err(nsw())\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "assignment to a member of \"sim\"") != NULL);
+    const char **texts;
+    int *pure;
+    size_t n = script_interp_function_list(in, &texts, &pure);
+    int n_impure = 0;
+    for(size_t i = 0; i < n; i++) {
+        if(strcmp(texts[i], "function e2() = { ... }") == 0) {
+            CHECK(pure[i]);
+        }
+        n_impure += !pure[i];
+    }
+    CHECK(n_impure == 9); /* inc scan stop bad ld side cmd wrap nsw */
+    free(texts);
+    free(pure);
+
+    /* Syntax */
+    const char *bad[] = {"return 1\n", "global x\n", "function f() = {\n  g() = 1\n}\n", "function f() = {\n  function g() = {\n  }\n}\n", "function f(a) = {\n  global a\n}\n", "function f() = 1\n", "function f() {\n}\n", "function if() = {\n}\n"};
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run(&h, in, bad[i]) == SCRIPT_EXEC_ERROR);
+    }
+    CHECK(run(&h, in, "function sqrt(x) = {\n  return x\n}\n") == SCRIPT_EXEC_ERROR);
+    const char *spaced[] = {"print sqrt (4)\n", "sq2 (x) = x*x\n", "function sq3 (x) = {\n  return x\n}\n"}; /* Always f(x) */
+    for(size_t i = 0; i < sizeof(spaced) / sizeof(spaced[0]); i++) {
+        CHECK(run(&h, in, spaced[i]) == SCRIPT_EXEC_ERROR);
+        CHECK(strstr(h.diags, "no space is allowed before \"(\"") != NULL);
+    }
+    script_interp_free(in);
+}
+
 int main(void) {
     test_units();
     test_exact();
@@ -540,6 +660,7 @@ int main(void) {
     test_interp();
     test_err_constant_warning();
     test_parser_incomplete();
+    test_functions();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
     return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

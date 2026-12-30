@@ -26,9 +26,11 @@ typedef struct parser {
     int incomplete;
     int failed; /* Suppresses cascading errors until recovery */
     int depth;
+    int in_function; /* Body of function name(...) = { } */
+    const script_stmt *function; /* Its definition (parameters) */
 } parser;
 
-static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", NULL};
+static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", NULL};
 
 int script_is_keyword(const char *name, size_t len) {
     for(const char **k = keywords; *k; k++) {
@@ -53,6 +55,12 @@ static void error_at(parser *p, script_loc loc, const char *fmt, const char *a) 
     p->failed = 1;
     script_diag_add(p->diags, SCRIPT_DIAG_ERROR, p->filename, loc, fmt, a ? a : "");
 }
+
+static int paren_spaced(const script_token *name, const script_token *paren) { /* Calls and definitions are written f(x), not f (x) */
+    return paren->loc.pos != name->loc.pos + name->loc.len;
+}
+
+static void error_paren_spaced(parser *p, const script_token *paren);
 
 static void peek(parser *p, script_token *tok) { /* String value is not kept, use take() for that */
     script_lexer save = p->lx;
@@ -85,6 +93,10 @@ static const char *tok_describe(const parser *p, const script_token *t, char *bu
     buf[l + 1] = '"';
     buf[l + 2] = '\0';
     return buf;
+}
+
+static void error_paren_spaced(parser *p, const script_token *paren) {
+    error_at(p, paren->loc, "no space is allowed before \"(\" of a function%s", NULL);
 }
 
 static void error_unexpected(parser *p, const script_token *t, const char *expected) {
@@ -189,6 +201,10 @@ static script_expr *parse_primary(parser *p) {
                 return NULL;
             }
             if(t2.type == SCRIPT_TOK_LPAREN) {
+                if(paren_spaced(&t, &t2)) {
+                    error_paren_spaced(p, &t2);
+                    return NULL;
+                }
                 skip(p);
                 e = script_expr_new(SCRIPT_EXPR_CALL, t.loc);
                 e->name = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
@@ -557,52 +573,61 @@ static int is_function_definition(parser *p) { /* Lookahead: ident ( ... ) = */
     return result;
 }
 
-static parse_status parse_function_definition(parser *p, const script_token *name_tok, script_stmt **out) {
-    script_stmt *s = script_stmt_new(SCRIPT_STMT_FUNCTION, name_tok->loc);
-    s->var = substr_dup(p->lx.text + name_tok->loc.pos, name_tok->loc.len);
-    skip(p); /* Name */
-    skip(p); /* ( */
+static int parse_params(parser *p, script_stmt *s) { /* After "(", up to and including ")" */
     script_token t;
     peek(p, &t);
     if(t.type == SCRIPT_TOK_RPAREN) {
         skip(p);
-    } else {
-        while(1) {
-            take(p, &t);
-            if(t.type != SCRIPT_TOK_IDENT) {
-                error_unexpected(p, &t, "a parameter name");
-                script_token_free(&t);
-                script_stmt_free(s);
-                return PARSE_ERROR;
-            }
-            char *param = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
-            for(size_t i = 0; i < s->n_names; i++) {
-                if(strcmp(s->names[i], param) == 0) {
-                    error_at(p, t.loc, "parameter \"%s\" is given twice", param);
-                    free(param);
-                    script_token_free(&t);
-                    script_stmt_free(s);
-                    return PARSE_ERROR;
-                }
-            }
-            script_token_free(&t);
-            s->names = realloc(s->names, sizeof(char *) * (s->n_names + 1));
-            s->names[s->n_names++] = param;
-            take(p, &t);
-            if(t.type == SCRIPT_TOK_RPAREN) {
-                script_token_free(&t);
-                break;
-            }
-            if(t.type != SCRIPT_TOK_COMMA) {
-                error_unexpected(p, &t, "\",\" or \")\"");
-                script_token_free(&t);
-                script_stmt_free(s);
-                return PARSE_ERROR;
-            }
-            script_token_free(&t);
-        }
+        return 0;
     }
-    if(expect(p, SCRIPT_TOK_ASSIGN, "\"=\"")) {
+    while(1) {
+        take(p, &t);
+        if(t.type != SCRIPT_TOK_IDENT || script_is_keyword(p->lx.text + t.loc.pos, t.loc.len)) {
+            error_unexpected(p, &t, "a parameter name");
+            script_token_free(&t);
+            return -1;
+        }
+        char *param = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
+        for(size_t i = 0; i < s->n_names; i++) {
+            if(strcmp(s->names[i], param) == 0) {
+                error_at(p, t.loc, "parameter \"%s\" is given twice", param);
+                free(param);
+                script_token_free(&t);
+                return -1;
+            }
+        }
+        script_token_free(&t);
+        s->names = realloc(s->names, sizeof(char *) * (s->n_names + 1));
+        s->names[s->n_names++] = param;
+        take(p, &t);
+        if(t.type == SCRIPT_TOK_RPAREN) {
+            script_token_free(&t);
+            return 0;
+        }
+        if(t.type != SCRIPT_TOK_COMMA) {
+            error_unexpected(p, &t, "\",\" or \")\"");
+            script_token_free(&t);
+            return -1;
+        }
+        script_token_free(&t);
+    }
+}
+
+static parse_status parse_function_definition(parser *p, const script_token *name_tok, script_stmt **out) {
+    if(p->in_function) {
+        error_at(p, name_tok->loc, "functions can not be defined inside a function%s", NULL);
+        return PARSE_ERROR;
+    }
+    skip(p); /* Name */
+    script_token paren;
+    take(p, &paren);
+    if(paren_spaced(name_tok, &paren)) {
+        error_paren_spaced(p, &paren);
+        return PARSE_ERROR;
+    }
+    script_stmt *s = script_stmt_new(SCRIPT_STMT_FUNCTION, name_tok->loc);
+    s->var = substr_dup(p->lx.text + name_tok->loc.pos, name_tok->loc.len);
+    if(parse_params(p, s) || expect(p, SCRIPT_TOK_ASSIGN, "\"=\"")) {
         script_stmt_free(s);
         return PARSE_ERROR;
     }
@@ -895,6 +920,65 @@ static parse_status parse_do_for(parser *p, script_token *kw, script_stmt **out)
     return PARSE_OK;
 }
 
+static parse_status parse_function_block(parser *p, const script_token *kw, script_stmt **out) { /* function name(params) = { stmts } */
+    if(p->in_function) {
+        error_at(p, kw->loc, "functions can not be defined inside a function%s", NULL);
+        return PARSE_ERROR;
+    }
+    script_token t;
+    take(p, &t);
+    if(t.type != SCRIPT_TOK_IDENT || script_is_keyword(p->lx.text + t.loc.pos, t.loc.len)) {
+        error_unexpected(p, &t, "a function name");
+        script_token_free(&t);
+        return PARSE_ERROR;
+    }
+    script_stmt *s = script_stmt_new(SCRIPT_STMT_FUNCTION_BLOCK, kw->loc);
+    s->var = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
+    script_token paren;
+    peek(p, &paren);
+    if(paren.type == SCRIPT_TOK_LPAREN && paren_spaced(&t, &paren)) {
+        error_paren_spaced(p, &paren);
+        script_token_free(&t);
+        script_stmt_free(s);
+        return PARSE_ERROR;
+    }
+    script_token_free(&t);
+    if(expect(p, SCRIPT_TOK_LPAREN, "\"(\"") || parse_params(p, s) || expect(p, SCRIPT_TOK_ASSIGN, "\"=\"")) {
+        script_stmt_free(s);
+        return PARSE_ERROR;
+    }
+    take(p, &t);
+    if(t.type != SCRIPT_TOK_LBRACE) {
+        error_unexpected(p, &t, "\"{\"");
+        script_token_free(&t);
+        script_stmt_free(s);
+        return PARSE_ERROR;
+    }
+    p->in_function++;
+    p->function = s;
+    s->body = parse_block_body(p, t.loc, 1);
+    p->function = NULL;
+    p->in_function--;
+    if(!s->body) {
+        script_stmt_free(s);
+        return PARSE_ERROR;
+    }
+    s->loc = loc_span(s->loc, s->body->loc);
+    *out = s;
+    return PARSE_OK;
+}
+
+static int is_call_statement(parser *p, const script_token *name_tok) { /* name( without space, e.g. scan(150, 170) */
+    script_lexer save = p->lx;
+    script_token t;
+    skip(p);
+    take(p, &t);
+    int result = (t.type == SCRIPT_TOK_LPAREN && t.loc.pos == name_tok->loc.pos + name_tok->loc.len);
+    script_token_free(&t);
+    p->lx = save;
+    return result;
+}
+
 static parse_status parse_statement(parser *p, script_stmt **out) {
     *out = NULL;
     script_token t;
@@ -932,6 +1016,22 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
             }
             s->value = parse_expr(p);
             if(!s->value) {
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            s->loc = loc_span(s->loc, s->value->loc);
+            *out = s;
+            return PARSE_OK;
+        }
+        if(is_call_statement(p, &t)) {
+            script_stmt *s = script_stmt_new(SCRIPT_STMT_CALL, t.loc);
+            s->value = parse_postfix(p);
+            if(!s->value) {
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            if(s->value->kind != SCRIPT_EXPR_CALL) {
+                error_at(p, s->value->loc, "expected a function call%s", NULL);
                 script_stmt_free(s);
                 return PARSE_ERROR;
             }
@@ -1049,6 +1149,69 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
             }
         }
         script_token_free(&t2);
+        *out = s;
+        return PARSE_OK;
+    }
+    if(KW("function")) {
+        return parse_function_block(p, &t, out);
+    }
+    if(KW("return")) {
+        if(!p->in_function) {
+            error_at(p, t.loc, "\"return\" outside of a function%s", NULL);
+            return PARSE_ERROR;
+        }
+        script_stmt *s = script_stmt_new(SCRIPT_STMT_RETURN, t.loc);
+        script_token t2;
+        peek(p, &t2);
+        if(!is_end_of_statement(&t2)) {
+            s->value = parse_expr(p);
+            if(!s->value) {
+                script_token_free(&t2);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            s->loc = loc_span(s->loc, s->value->loc);
+        }
+        script_token_free(&t2);
+        *out = s;
+        return PARSE_OK;
+    }
+    if(KW("global")) {
+        if(!p->in_function) {
+            error_at(p, t.loc, "\"global\" outside of a function%s", NULL);
+            return PARSE_ERROR;
+        }
+        script_stmt *s = script_stmt_new(SCRIPT_STMT_GLOBAL, t.loc);
+        while(1) {
+            script_token t2;
+            take(p, &t2);
+            if(t2.type != SCRIPT_TOK_IDENT || script_is_keyword(p->lx.text + t2.loc.pos, t2.loc.len)) {
+                error_unexpected(p, &t2, "a variable name");
+                script_token_free(&t2);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            char *name = substr_dup(p->lx.text + t2.loc.pos, t2.loc.len);
+            for(size_t i = 0; p->function && i < p->function->n_names; i++) {
+                if(strcmp(p->function->names[i], name) == 0) {
+                    error_at(p, t2.loc, "\"%s\" is a parameter, it can not be global", name);
+                    free(name);
+                    script_token_free(&t2);
+                    script_stmt_free(s);
+                    return PARSE_ERROR;
+                }
+            }
+            s->names = realloc(s->names, sizeof(char *) * (s->n_names + 1));
+            s->names[s->n_names++] = name;
+            s->loc = loc_span(s->loc, t2.loc);
+            script_token_free(&t2);
+            peek(p, &t2);
+            if(t2.type != SCRIPT_TOK_COMMA) {
+                script_token_free(&t2);
+                break;
+            }
+            skip(p);
+        }
         *out = s;
         return PARSE_OK;
     }

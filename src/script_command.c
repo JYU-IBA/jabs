@@ -766,11 +766,13 @@ script_command_status script_show_user(script_session *s, script_args *a) {
     }
     free(names);
     const char **texts;
-    size_t n_func = script_interp_function_list(s->interp, &texts);
+    int *pure;
+    size_t n_func = script_interp_function_list(s->interp, &texts, &pure);
     for(size_t i = 0; i < n_func; i++) {
-        jabs_message(MSG_INFO, "%s\n", texts[i]);
+        jabs_message(MSG_INFO, "%s%s\n", texts[i], pure[i] ? "" : "    (not pure: can not be used in err() or result())");
     }
     free(texts);
+    free(pure);
     if(n == 0 && n_func == 0) {
         jabs_message(MSG_INFO, "No user defined variables or functions.\n");
     }
@@ -1889,9 +1891,16 @@ static const struct help_topic topics[] = {
              "unless given), e.g. print 2MeV*kin_rbs(\"4He\", \"197Au\", 165deg). Cross sections: sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV\n"
              "[, \"model\"]), sigma_erd(...).\n"
              "Spectra: counts(low, high [, \"exp\"|\"sim\"|\"ref\"] [, detector]) (channels or energies, like roi), channel(E), energy(ch).\n"
-             "User functions:\n"
-             "  sq(x) = x*x                      Evaluated at each call, may use variables and namespaces (\"show user\").\n"
+             "User functions (\"show user\" lists them), always called as f(x), no space before \"(\":\n"
+             "  sq(x) = x*x                      An expression, evaluated at each call, may use variables and namespaces.\n"
              "  OSi() = sample.layer[2].conc[\"O\"]/sample.layer[2].conc[\"Si\"]\n"
+             "  function scan(t1, t2) = {         Statements: commands, flow control, local variables.\n"
+             "      do for [th = t1:t2:5] { set det theta th*1deg; simulate }\n"
+             "      return fit.chisq             Value of the call. \"return\" alone or the end of the function: no value.\n"
+             "  }\n"
+             "  scan(150, 170)                   A call as a statement, its value (if any) is not used.\n"
+             "Variables assigned in a function (also loop variables) are local, \"global n\" in the function writes\n"
+             "the global variable n instead. Loaded scripts and eval run at the top level.\n"
              "\n"
              "Flow control:\n"
              "  if (x > 1) { ... } else { ... }\n"
@@ -1917,7 +1926,8 @@ static const struct help_topic topics[] = {
              "fit variables). result(expression [, \"unit\"]) is pm(expression, err(expression)), e.g. result(OSi()),\n"
              "result(sample.areal[\"Au\"]) or result(sample.layer[2].conc[\"O\"], \"%\"). Give err() and result() an\n"
              "expression or a function, not a variable: variables are constants (a variable computed from simulation,\n"
-             "fit or sample values gives a warning).\n"
+             "fit or sample values gives a warning). err() and result() evaluate the expression many times, functions in it\n"
+             "must not have side effects (commands, assignments to global variables or namespaces, eval, exit).\n"
              "Simulation, detectors and fit variables can be written (e.g. fitvar.thick1 = 30tfu) after \"set strict false\".\n"
              "\n"
              "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},
@@ -1946,7 +1956,7 @@ script_command_status script_help(script_session *s, script_args *a) {
             w = GSL_MAX(w, strlen(funcs[i].usage));
         }
         w = GSL_MIN(w, 40);
-        jabs_message(MSG_INFO, "Functions (\"help <function>\" shows one, user functions are defined like f(x) = x*x):\n");
+        jabs_message(MSG_INFO, "Functions (\"help <function>\" shows one, user functions are defined like f(x) = x*x or function f(x) = { ... }, see \"help syntax\"):\n");
         for(size_t i = 0; i < n_funcs; i++) {
             const char *help = funcs[i].help;
             const char *end = help;

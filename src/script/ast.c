@@ -71,6 +71,62 @@ script_stmt *script_stmt_new(script_stmt_kind kind, script_loc loc) {
     return s;
 }
 
+static char **strs_clone(char **v, size_t n) {
+    if(!n) {
+        return NULL;
+    }
+    char **c = malloc(sizeof(char *) * n);
+    for(size_t i = 0; i < n; i++) {
+        c[i] = strdup(v[i]);
+    }
+    return c;
+}
+
+script_stmt *script_stmt_clone(const script_stmt *s) {
+    if(!s) {
+        return NULL;
+    }
+    script_stmt *c = script_stmt_new(s->kind, s->loc);
+    if(s->n_args) {
+        c->args = calloc(s->n_args, sizeof(script_arg));
+        for(size_t i = 0; i < s->n_args; i++) {
+            c->args[i] = s->args[i];
+            c->args[i].text = s->args[i].text ? strdup(s->args[i].text) : NULL;
+            c->args[i].expr = script_expr_clone(s->args[i].expr);
+        }
+        c->n_args = s->n_args;
+    }
+    c->target = script_expr_clone(s->target);
+    c->value = script_expr_clone(s->value);
+    c->cond = script_expr_clone(s->cond);
+    c->then_s = script_stmt_clone(s->then_s);
+    c->else_s = script_stmt_clone(s->else_s);
+    c->var = s->var ? strdup(s->var) : NULL;
+    c->start = script_expr_clone(s->start);
+    c->end = script_expr_clone(s->end);
+    c->step = script_expr_clone(s->step);
+    c->list = script_expr_clone(s->list);
+    c->body = script_stmt_clone(s->body);
+    if(s->n_stmts) {
+        c->stmts = malloc(sizeof(script_stmt *) * s->n_stmts);
+        for(size_t i = 0; i < s->n_stmts; i++) {
+            c->stmts[i] = script_stmt_clone(s->stmts[i]);
+        }
+        c->n_stmts = s->n_stmts;
+    }
+    if(s->n_exprs) {
+        c->exprs = malloc(sizeof(script_expr *) * s->n_exprs);
+        for(size_t i = 0; i < s->n_exprs; i++) {
+            c->exprs[i] = script_expr_clone(s->exprs[i]);
+        }
+        c->n_exprs = s->n_exprs;
+    }
+    c->names = strs_clone(s->names, s->n_names);
+    c->n_names = s->n_names;
+    c->exit_error = s->exit_error;
+    return c;
+}
+
 void script_stmt_free(script_stmt *s) {
     if(!s) {
         return;
@@ -129,6 +185,10 @@ const char *script_stmt_kind_name(script_stmt_kind kind) {
         case SCRIPT_STMT_EVAL: return "eval";
         case SCRIPT_STMT_UNDEFINE: return "undefine";
         case SCRIPT_STMT_FUNCTION: return "function definition";
+        case SCRIPT_STMT_FUNCTION_BLOCK: return "function definition";
+        case SCRIPT_STMT_RETURN: return "return";
+        case SCRIPT_STMT_GLOBAL: return "global";
+        case SCRIPT_STMT_CALL: return "function call";
         case SCRIPT_STMT_BREAK: return "break";
         case SCRIPT_STMT_CONTINUE: return "continue";
         case SCRIPT_STMT_EXIT: return "exit";
