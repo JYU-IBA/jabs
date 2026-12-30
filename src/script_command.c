@@ -1884,7 +1884,7 @@ script_command_status script_help(script_session *s, script_args *a) {
              "  fit.chisq, fit.vars                          Fit results, variables of the last fit (separated by spaces)\n"
              "  fit.covar[a][b], fit.corr[a][b]              Covariance, correlation (a and b: e.g. \"thick1\" or 2 in fit.vars)\n"
              "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"], sample.layer[1].areal[\"Si\"],\n"
-             "  sample.areal[\"Au\"] (sum of layers)\n"
+             "  sample.areal[\"Au\"] (sum of layers, also for depth profiles: concentration is linear between points)\n"
              "err(expression) is the uncertainty of the expression from the last fit (propagated using covariances of the\n"
              "fit variables), e.g. print pm(sample.areal[\"Au\"], err(sample.areal[\"Au\"])). Give err() the expression,\n"
              "not a variable: variables are constants.\n"

@@ -67,7 +67,7 @@ typedef struct script_argdef {
     script_argtype type;
     int id;
     const char *name;
-    char unit;
+    char unit; /* JIBAL unit type, or '*' (any), 'r' (energy or time), 'k' (per energy, a number is per keV) */
     int flags;
     const jibal_option *options; /* OPTION */
     const struct script_keydef *keys; /* KEYED */

@@ -627,7 +627,7 @@ fit_params *fit_params_all(fit_data *fit) {
         }
         if(det->tail.flat > 0.0) {
             snprintf(param_name, param_name_max_len, "%stail_flat", det_name);
-            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.flat, param_name, "1/keV", 1.0, i_det);
+            fit_params_add_parameter(params, FIT_VARIABLE_DETECTOR, &det->tail.flat, param_name, "1/keV", 1.0 / C_KEV, i_det);
         }
 
         for(int Z = JIBAL_ANY_Z; Z <= det->cal_Z_max; Z++) {

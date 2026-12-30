@@ -272,6 +272,7 @@ static const char *def_name(const script_argdef *d) {
                 case 'Q': return "charge";
                 case 'M': return "mass";
                 case 'r': return "energy or time";
+                case 'k': return "per energy (number: per keV)";
                 default: return "value";
             }
         case SCRIPT_ARGT_NUMBER: return "number";
@@ -521,7 +522,10 @@ static int take_optional(const binder *b, const script_argdef *d, const script_a
         if(match(b, d, a)) {
             return 1;
         }
-        if(!is_word(a) || a->text[0] == '[' || (rest->type != SCRIPT_ARGT_END && match(b, rest, a))) {
+        if(!(is_word(a) || a->kind == SCRIPT_ARG_STRING) || (is_word(a) && a->text[0] == '[')) {
+            return 0;
+        }
+        if(rest->type != SCRIPT_ARGT_END && rest->type != SCRIPT_ARGT_FILE && match(b, rest, a)) { /* A file is never a bare word, and there is room for it (checked above) */
             return 0;
         }
         if(rest->type == SCRIPT_ARGT_KEYED) { /* Name, e.g. "set detector mydet theta 160deg" */
@@ -796,6 +800,13 @@ static int check_dim(binder *b, const script_argval *v, script_quantity q) {
                     return -1;
                 }
                 return 0;
+            } else if(d->unit == 'k') {
+                script_dim per_energy = script_dim_div(script_dim_none, script_dim_energy);
+                if(!script_dim_equal(q.dim, per_energy)) {
+                    dim_text(q.dim, d1, sizeof(d1));
+                    report(b, SCRIPT_DIAG_ERROR, v->src, "%s: expected a number (per keV) or per energy (e.g. 3e-6/keV), got %s (\"%s\")", what, d1, v->src->text);
+                    return -1;
+                }
             } else {
                 int any;
                 script_dim expected = script_dim_from_jibal_unit_type(d->unit, &any);
@@ -940,7 +951,7 @@ static int resolve_quantity(binder *b, script_argval *v) {
             v->z = (size_t)q.value;
             break;
         case SCRIPT_ARGT_QUANTITY:
-            if(!b->ctx->check && v->def->unit != '*' && v->def->unit != 'r' && jabs_unit_sanity_check(q.value, v->def->unit) < 0) {
+            if(!b->ctx->check && v->def->unit != '*' && v->def->unit != 'r' && v->def->unit != 'k' && jabs_unit_sanity_check(q.value, v->def->unit) < 0) {
                 report(b, SCRIPT_DIAG_ERROR, a, "%s: value \"%s\" is rejected", value_name(v), a->text);
                 return -1;
             }

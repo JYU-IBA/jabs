@@ -255,7 +255,7 @@ int detector_print(const jibal *jibal, const detector *det) {
     if(tail_params_active(&det->tail)) {
         jabs_message(MSG_INFO, "tail_fraction = %g\n", det->tail.fraction);
         jabs_message(MSG_INFO, "tail_length = %g keV\n", det->tail.length / C_KEV);
-        jabs_message(MSG_INFO, "tail_flat = %g / keV\n", det->tail.flat);
+        jabs_message(MSG_INFO, "tail_flat = %g / keV\n", det->tail.flat * C_KEV);
         jabs_message(MSG_INFO, "tail counts are added to the simulated spectrum (not taken from the peaks)\n");
     }
     if(det->pileup_shaper != PILEUP_SHAPER_NONE) {
@@ -352,7 +352,7 @@ DET_VALUE(det_pileup_pair_resolution_args, SCRIPT_ARGT_QUANTITY, DET_ARG_PILEUP_
 DET_VALUE(det_pileup_reject_args, SCRIPT_ARGT_BOOL, DET_ARG_PILEUP_REJECT, 0);
 DET_VALUE(det_tail_fraction_args, SCRIPT_ARGT_QUANTITY, DET_ARG_TAIL_FRACTION, '*');
 DET_VALUE(det_tail_length_args, SCRIPT_ARGT_QUANTITY, DET_ARG_TAIL_LENGTH, JIBAL_UNIT_TYPE_ENERGY);
-DET_VALUE(det_tail_flat_args, SCRIPT_ARGT_QUANTITY, DET_ARG_TAIL_FLAT, '*');
+DET_VALUE(det_tail_flat_args, SCRIPT_ARGT_QUANTITY, DET_ARG_TAIL_FLAT, 'k');
 
 DET_VALUE(calib_slope_args, SCRIPT_ARGT_QUANTITY, DET_ARG_CALIB_SLOPE, JIBAL_UNIT_TYPE_ENERGY);
 DET_VALUE(calib_offset_args, SCRIPT_ARGT_QUANTITY, DET_ARG_CALIB_OFFSET, JIBAL_UNIT_TYPE_ENERGY);
@@ -603,7 +603,9 @@ int detector_set_from_argvals(const jibal *jibal, detector *det, script_argval *
             case DET_ARG_PILEUP_PAIR_RESOLUTION: value = &det->pileup_pair_resolution; break;
             case DET_ARG_TAIL_FRACTION: value = &det->tail.fraction; break;
             case DET_ARG_TAIL_LENGTH: value = &det->tail.length; break;
-            case DET_ARG_TAIL_FLAT: value = &det->tail.flat; break;
+            case DET_ARG_TAIL_FLAT:
+                det->tail.flat = script_dim_is_none(a->q.dim) ? a->q.value / C_KEV : a->q.value; /* Stored per J */
+                break;
             default:
                 jabs_message(MSG_ERROR, "Internal error: unhandled detector argument %i.\n", a->id);
                 return -1;

@@ -64,3 +64,19 @@ merge sample elements
 if(sample.n_layers != 3 || sample.layer[1].conc["Si"] != 1 || abs(sample.layer[2].conc["Si"] - 1.0/3.0) > 1e-12 || sample.layer[3].conc["O"] != 0) {
     exit error "merge sample elements failed"
 }
+
+# Detector by name before a file name, also quoted
+set det 1 name A
+load exp A "../experimental.dat"
+load exp "A" "../experimental.dat"
+add fit range A [200:449]
+
+# tail_flat: a number is per keV, stored and read as per energy
+set det tail_flat 3e-5
+if(abs(fitvar.det1_tail_flat/(3e-5/1keV) - 1) > 1e-12) {
+    exit error "tail_flat is " . fitvar.det1_tail_flat
+}
+set det tail_flat 0.03/MeV
+if(abs(fitvar.det1_tail_flat*1keV/3e-5 - 1) > 1e-12) {
+    exit error "tail_flat is " . fitvar.det1_tail_flat
+}

@@ -25,7 +25,7 @@ int tail_params_active(const tail_params *p) {
 
 int tail_params_sanity_check(const tail_params *p) {
     if(p->fraction < 0.0 || p->flat < 0.0) {
-        jabs_message(MSG_ERROR, "Tail fraction (%g) and flat tail (%g / keV) can not be negative.\n", p->fraction, p->flat);
+        jabs_message(MSG_ERROR, "Tail fraction (%g) and flat tail (%g / keV) can not be negative.\n", p->fraction, p->flat * C_KEV);
         return EXIT_FAILURE;
     }
     if(p->length < 0.0 || (p->fraction > 0.0 && p->length == 0.0)) {
@@ -77,7 +77,7 @@ int tail_apply(jabs_histogram *h, const tail_params *p) {
     if(!t)
         return EXIT_FAILURE;
     tail_apply_exp(h, t, p->fraction, p->length);
-    tail_apply_flat(h, t, p->flat / C_KEV);
+    tail_apply_flat(h, t, p->flat);
     for(size_t i = 0; i < h->n; i++) {
         h->bin[i] += t[i];
     }

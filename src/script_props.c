@@ -433,7 +433,7 @@ static int is_fit_member(const script_path_segment *path, size_t n) {
 static const sample_model *layered_sample(script_session *s, char *err) {
     const sample_model *sm = s->fit->sm;
     if(sm && sm->type != SAMPLE_MODEL_LAYERED) {
-        SET_ERR("sample is not a layered sample (sample.layer works only with layers)");
+        SET_ERR("sample is a depth profile, sample.n_layers and sample.layer work only with layers (sample.areal works with both)");
         return NULL;
     }
     return sm;
@@ -457,6 +457,24 @@ static int layer_conc(const sample_model *sm, size_t i_range, const char *elem, 
     return found ? 0 : -1;
 }
 
+static int sample_areal(const sample_model *sm, const char *elem, double *areal) { /* -1 if elem is not in the sample */
+    double sum = 0.0, c, c_prev = 0.0;
+    for(size_t i = 0; i < sm->n_ranges; i++) {
+        if(layer_conc(sm, i, elem, &c)) {
+            return -1;
+        }
+        if(sm->type == SAMPLE_MODEL_LAYERED) {
+            sum += c * sm->ranges[i].x;
+        } else if(i) { /* Profiles: concentration is linear between points */
+            double width = sm->type == SAMPLE_MODEL_POINT_BY_POINT ? sm->ranges[i].x - sm->ranges[i - 1].x : sm->ranges[i].x;
+            sum += width * (c_prev + c) / 2.0;
+        }
+        c_prev = c;
+    }
+    *areal = sum;
+    return 0;
+}
+
 static const char *element_index(const script_path_segment *seg, const char *path, char *err) { /* conc["Si"] */
     if(seg->n_index != 1 || seg->index[0].type != SCRIPT_VALUE_STRING) {
         SET_ERR("%s needs an element, e.g. %s[\"Si\"]", seg->name, path);
@@ -466,6 +484,27 @@ static const char *element_index(const script_path_segment *seg, const char *pat
 }
 
 static int sample_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
+    if(no_index(&path[0], err)) {
+        return -1;
+    }
+    if(n == 2 && strcmp(path[1].name, "areal") == 0) {
+        const char *elem = element_index(&path[1], "sample.areal", err);
+        if(!elem) {
+            return -1;
+        }
+        const sample_model *sm = s->fit->sm;
+        if(!sm || !sm->n_ranges) {
+            SET_ERR("there is no sample");
+            return -1;
+        }
+        double areal;
+        if(sample_areal(sm, elem, &areal)) {
+            SET_ERR("there is no %s in the sample", elem);
+            return -1;
+        }
+        *out = script_value_number(areal, script_dim_areal_density);
+        return 0;
+    }
     char e[SCRIPT_ERR_LEN] = "";
     const sample_model *sm = layered_sample(s, e);
     if(e[0]) {
@@ -473,34 +512,11 @@ static int sample_get(script_session *s, const script_path_segment *path, size_t
         return -1;
     }
     size_t n_layers = sm ? sm->n_ranges : 0;
-    if(no_index(&path[0], err)) {
-        return -1;
-    }
     if(n == 2 && strcmp(path[1].name, "n_layers") == 0) {
         if(no_index(&path[1], err)) {
             return -1;
         }
         *out = script_value_dimensionless((double)n_layers);
-        return 0;
-    }
-    if(n == 2 && strcmp(path[1].name, "areal") == 0) { /* Sum of layers */
-        const char *elem = element_index(&path[1], "sample.areal", err);
-        if(!elem) {
-            return -1;
-        }
-        double areal = 0.0, conc;
-        for(size_t i = 0; i < n_layers; i++) {
-            if(layer_conc(sm, i, elem, &conc)) {
-                SET_ERR("there is no %s in the sample", elem);
-                return -1;
-            }
-            areal += conc * sm->ranges[i].x;
-        }
-        if(!n_layers) {
-            SET_ERR("there is no sample");
-            return -1;
-        }
-        *out = script_value_number(areal, script_dim_areal_density);
         return 0;
     }
     if(n < 2 || strcmp(path[1].name, "layer") != 0) {
@@ -937,9 +953,13 @@ void script_ns_print_members(script_session *s) {
         }
     }
     member_row(s, t, "fit.vars", "Variables of the last fit, see also fit.covar[a][b] and fit.corr[a][b] (e.g. a = \"thick1\" or 1)", 1);
-    member_row(s, t, "sample.n_layers", "Number of layers", 1);
-    const sample_model *sm = layered_sample(s, NULL);
-    for(size_t i = 0; sm && i < sm->n_ranges; i++) {
+    const sample_model *sm = s->fit->sm;
+    char layered_err[SCRIPT_ERR_LEN];
+    const sample_model *layered = layered_sample(s, layered_err);
+    if(layered || !sm) {
+        member_row(s, t, "sample.n_layers", "Number of layers", 1);
+    }
+    for(size_t i = 0; layered && i < sm->n_ranges; i++) {
         char path[64];
         snprintf(path, sizeof(path), "sample.layer[%zu].thickness", i + 1);
         member_row(s, t, path, "Layer thickness", 1);
