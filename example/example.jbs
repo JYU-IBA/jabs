@@ -61,7 +61,8 @@ show sample
 show sample profile
 show fit ranges
 
-#Uncertainties of results from the fit: err() takes an expression and propagates the covariances of the fitted variables (also through concentrations that were not fitted, e.g. Si). pm() formats value and uncertainty.
-print "There is", pm(sample.areal["Au"], err(sample.areal["Au"])), "of gold in the sample."
-print "O/Si ratio in SiO2 is", pm(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"], err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]))
+#Results with uncertainties from the fit: result() takes an expression and propagates the covariances of the fitted variables (also through concentrations that were not fitted, e.g. Si). err() gives just the uncertainty.
+print "There is", result(sample.areal["Au"]), "of gold in the sample."
+ratio(a, b) = sample.layer[2].conc[a]/sample.layer[2].conc[b] #User defined function, evaluated each time it is called
+print "O/Si ratio in SiO2 is", result(ratio("O", "Si")), "and oxygen concentration is", result(sample.layer[2].conc["O"], "%")
 #roi [1060:1092]

@@ -526,6 +526,96 @@ done:
     return result;
 }
 
+static int is_function_definition(parser *p) { /* Lookahead: ident ( ... ) = */
+    script_lexer save = p->lx;
+    script_token t;
+    int result = 0;
+    take(p, &t);
+    if(t.type == SCRIPT_TOK_IDENT) {
+        script_token_free(&t);
+        take(p, &t);
+        int depth = (t.type == SCRIPT_TOK_LPAREN);
+        while(depth > 0) {
+            script_token_free(&t);
+            take(p, &t);
+            if(t.type == SCRIPT_TOK_LPAREN) {
+                depth++;
+            } else if(t.type == SCRIPT_TOK_RPAREN) {
+                depth--;
+            } else if(t.type == SCRIPT_TOK_EOF || t.type == SCRIPT_TOK_NEWLINE || t.type == SCRIPT_TOK_ERROR) {
+                break;
+            }
+        }
+        if(depth == 0 && t.type == SCRIPT_TOK_RPAREN) {
+            script_token_free(&t);
+            take(p, &t);
+            result = (t.type == SCRIPT_TOK_ASSIGN);
+        }
+    }
+    script_token_free(&t);
+    p->lx = save;
+    return result;
+}
+
+static parse_status parse_function_definition(parser *p, const script_token *name_tok, script_stmt **out) {
+    script_stmt *s = script_stmt_new(SCRIPT_STMT_FUNCTION, name_tok->loc);
+    s->var = substr_dup(p->lx.text + name_tok->loc.pos, name_tok->loc.len);
+    skip(p); /* Name */
+    skip(p); /* ( */
+    script_token t;
+    peek(p, &t);
+    if(t.type == SCRIPT_TOK_RPAREN) {
+        skip(p);
+    } else {
+        while(1) {
+            take(p, &t);
+            if(t.type != SCRIPT_TOK_IDENT) {
+                error_unexpected(p, &t, "a parameter name");
+                script_token_free(&t);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            char *param = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
+            for(size_t i = 0; i < s->n_names; i++) {
+                if(strcmp(s->names[i], param) == 0) {
+                    error_at(p, t.loc, "parameter \"%s\" is given twice", param);
+                    free(param);
+                    script_token_free(&t);
+                    script_stmt_free(s);
+                    return PARSE_ERROR;
+                }
+            }
+            script_token_free(&t);
+            s->names = realloc(s->names, sizeof(char *) * (s->n_names + 1));
+            s->names[s->n_names++] = param;
+            take(p, &t);
+            if(t.type == SCRIPT_TOK_RPAREN) {
+                script_token_free(&t);
+                break;
+            }
+            if(t.type != SCRIPT_TOK_COMMA) {
+                error_unexpected(p, &t, "\",\" or \")\"");
+                script_token_free(&t);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            script_token_free(&t);
+        }
+    }
+    if(expect(p, SCRIPT_TOK_ASSIGN, "\"=\"")) {
+        script_stmt_free(s);
+        return PARSE_ERROR;
+    }
+    s->value = parse_expr(p);
+    if(!s->value) {
+        script_stmt_free(s);
+        return PARSE_ERROR;
+    }
+    s->loc = loc_span(s->loc, s->value->loc);
+    *out = s;
+    return PARSE_OK;
+}
+
 static size_t matching_paren_end(const char *s, size_t len) {
     int depth = 0;
     for(size_t i = 0; i < len; i++) {
@@ -830,6 +920,9 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
         }
     }
     if(!script_is_keyword(name, len)) {
+        if(is_function_definition(p)) {
+            return parse_function_definition(p, &t, out);
+        }
         if(is_assignment(p)) {
             script_stmt *s = script_stmt_new(SCRIPT_STMT_ASSIGN, t.loc);
             s->target = parse_postfix(p);

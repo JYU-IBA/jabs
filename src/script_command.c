@@ -762,10 +762,16 @@ script_command_status script_show_user(script_session *s, script_args *a) {
         }
         free(str);
     }
-    if(n == 0) {
-        jabs_message(MSG_INFO, "No user defined variables.\n");
-    }
     free(names);
+    const char **texts;
+    size_t n_func = script_interp_function_list(s->interp, &texts);
+    for(size_t i = 0; i < n_func; i++) {
+        jabs_message(MSG_INFO, "%s\n", texts[i]);
+    }
+    free(texts);
+    if(n == 0 && n_func == 0) {
+        jabs_message(MSG_INFO, "No user defined variables or functions.\n");
+    }
     return SCRIPT_COMMAND_SUCCESS;
 }
 
@@ -957,7 +963,7 @@ script_command *script_commands_create(script_session *s) {
     add(&c2->subcommands, "profile", "Show sample profile.", script_show_sample_profile, NULL);
     add(&c->subcommands, "simulation", "Show simulation.", script_show_simulation, NULL);
     add(&c->subcommands, "members", "Show namespace members (e.g. sim.energy) and their values.", script_show_members, NULL);
-    add(&c->subcommands, "user", "Show user defined variables.", script_show_user, NULL);
+    add(&c->subcommands, "user", "Show user defined variables and functions.", script_show_user, NULL);
     add(&c->subcommands, "stopping", "Show stopping (GSTO) assignments.", script_show_stopping, NULL);
     c2 = add(&c->subcommands, "variable", "Show variable.", NULL, NULL);
     script_command_list_add_command(&c2->subcommands, prop_commands(PROP_COMMANDS_SHOW));
@@ -1859,7 +1865,7 @@ script_command_status script_help(script_session *s, script_args *a) {
              "  t = \"30 tfu\"                     Strings are converted to quantities when needed (t*2 is 60 tfu).\n"
              "  print E/1keV, value(E, \"keV\")    Both give 2000. Dimensions are checked (1 m/m is 1, 1 keV + 1 m is an error).\n"
              "  print \"E = \", E                  Prints values separated by spaces, quantities in a suitable unit.\n"
-             "  undefine E                       Removes a variable.\n"
+             "  undefine E                       Removes a variable (or a function).\n"
              "Strings are in double quotes (\"a\\\"b\") or single quotes ('it''s').\n"
              "\n"
              "Operators: + - * / % ** (power), == != < <= > >=, && || !, ?: (condition ? a : b),\n"
@@ -1867,7 +1873,11 @@ script_command_status script_help(script_session *s, script_args *a) {
              "Constants: true, false, pi.\n"
              "Functions: sqrt exp log log10 sin cos tan asin acos atan atan2 abs floor ceil int min max,\n"
              "strlen substr strstrt words word trim sprintf gprintf, exists(\"name\"), value(q [, \"unit\"]),\n"
-             "dim(q) (dimension as a string), number(s), isnumber(s), pm(x, dx) (e.g. \"32.62 +/- 0.24 tfu\").\n"
+             "dim(q) (dimension as a string), number(s), isnumber(s), pm(x, dx [, \"unit\"]) (e.g. \"32.62 +/- 0.24 tfu\",\n"
+             "unit can also be \"%\").\n"
+             "User functions:\n"
+             "  sq(x) = x*x                      Evaluated at each call, may use variables and namespaces (\"show user\").\n"
+             "  OSi() = sample.layer[2].conc[\"O\"]/sample.layer[2].conc[\"Si\"]\n"
              "\n"
              "Flow control:\n"
              "  if (x > 1) { ... } else { ... }\n"
@@ -1886,8 +1896,10 @@ script_command_status script_help(script_session *s, script_args *a) {
              "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"], sample.layer[1].areal[\"Si\"],\n"
              "  sample.areal[\"Au\"] (sum of layers, also for depth profiles: concentration is linear between points)\n"
              "err(expression) is the uncertainty of the expression from the last fit (propagated using covariances of the\n"
-             "fit variables), e.g. print pm(sample.areal[\"Au\"], err(sample.areal[\"Au\"])). Give err() the expression,\n"
-             "not a variable: variables are constants.\n"
+             "fit variables). result(expression [, \"unit\"]) is pm(expression, err(expression)), e.g. result(OSi()),\n"
+             "result(sample.areal[\"Au\"]) or result(sample.layer[2].conc[\"O\"], \"%\"). Give err() and result() an\n"
+             "expression or a function, not a variable: variables are constants (a variable computed from simulation,\n"
+             "fit or sample values gives a warning).\n"
              "Simulation, detectors and fit variables can be written (e.g. fitvar.thick1 = 30tfu) after \"set strict false\".\n"
              "\n"
              "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},

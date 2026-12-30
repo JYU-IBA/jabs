@@ -561,6 +561,10 @@ static void hl_stmt(const check_ctx *cc, const script_stmt *st, const script_arg
             hl_expr(h, st->target, NULL);
             hl_expr(h, st->value, NULL);
             break;
+        case SCRIPT_STMT_FUNCTION:
+            hl_add(h, st->loc.pos, strlen(st->var), SCRIPT_HL_FUNCTION);
+            hl_expr(h, st->value, NULL);
+            break;
         case SCRIPT_STMT_IF:
         case SCRIPT_STMT_WHILE:
             hl_expr(h, st->cond, NULL);

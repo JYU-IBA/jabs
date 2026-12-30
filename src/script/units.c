@@ -516,18 +516,10 @@ const char *script_unit_preferred(script_dim d, double *factor) {
     return di->unit;
 }
 
-void script_quantity_format_pm(script_quantity q, double dq, char *buf, size_t n) {
-    double factor = 1.0;
-    const char *unit = script_unit_preferred(q.dim, &factor);
-    char si[64] = "";
-    if(!unit && !script_dim_is_none(q.dim)) {
-        dim_to_si_string(q.dim, si, sizeof(si));
-        unit = si;
-        factor = 1.0;
-    }
+static void format_pm(double v, double d, const char *unit, char *buf, size_t n) {
     const char *sp = unit ? " " : "";
     unit = unit ? unit : "";
-    double v = q.value / factor, d = fabs(dq / factor);
+    d = fabs(d);
     if(!(d > 0.0) || !isfinite(d) || !isfinite(v)) {
         snprintf(buf, n, "%g +/- %g%s%s", v, d, sp, unit);
         return;
@@ -552,6 +544,39 @@ void script_quantity_format_pm(script_quantity q, double dq, char *buf, size_t n
     } else {
         snprintf(buf, n, "%.*f +/- %.*f%s%s", dec, v, dec, d, sp, unit);
     }
+}
+
+void script_quantity_format_pm(script_quantity q, double dq, char *buf, size_t n) {
+    double factor = 1.0;
+    const char *unit = script_unit_preferred(q.dim, &factor);
+    char si[64] = "";
+    if(!unit && !script_dim_is_none(q.dim)) {
+        dim_to_si_string(q.dim, si, sizeof(si));
+        unit = si;
+        factor = 1.0;
+    }
+    format_pm(q.value / factor, dq / factor, unit, buf, n);
+}
+
+int script_quantity_format_pm_in(script_quantity q, double dq, const char *unit, char *buf, size_t n) {
+    while(isspace((unsigned char)*unit)) {
+        unit++;
+    }
+    if(strcmp(unit, "%") == 0) {
+        if(!script_dim_is_none(q.dim)) {
+            return -2;
+        }
+        format_pm(100.0 * q.value, 100.0 * dq, "%", buf, n);
+        return 0;
+    }
+    double v, d;
+    script_quantity dq_q = {.value = dq, .dim = q.dim};
+    int r = script_quantity_in_unit(q, unit, &v);
+    if(r || script_quantity_in_unit(dq_q, unit, &d)) {
+        return r ? r : -1;
+    }
+    format_pm(v, d, *unit ? unit : NULL, buf, n);
+    return 0;
 }
 
 void script_quantity_format(script_quantity q, char *buf, size_t n) {

@@ -87,6 +87,7 @@ const char *script_unit_preferred(script_dim d, double *factor);
 void script_quantity_format(script_quantity q, char *buf, size_t n);
 void script_quantity_format_pm(script_quantity q, double dq, char *buf, size_t n); /* E.g. "32.62 +/- 0.24 tfu", uncertainty with two significant digits */
 int script_quantity_in_unit(script_quantity q, const char *unit, double *out);
+int script_quantity_format_pm_in(script_quantity q, double dq, const char *unit, char *buf, size_t n); /* In a given unit, also "%". -1: invalid unit, -2: wrong dimension */
 void script_quantity_format_exact(script_quantity q, char *buf, size_t n); /* Parses back to the same value, e.g. "3.2e-13kg*m^2*s^-2" */
 
 #ifdef __cplusplus

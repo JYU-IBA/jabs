@@ -42,6 +42,28 @@ void script_expr_free(script_expr *e) {
     free(e);
 }
 
+script_expr *script_expr_clone(const script_expr *e) {
+    if(!e) {
+        return NULL;
+    }
+    script_expr *c = script_expr_new(e->kind, e->loc);
+    c->val = script_value_copy(&e->val);
+    c->name = e->name ? strdup(e->name) : NULL;
+    c->op = e->op;
+    c->a = script_expr_clone(e->a);
+    c->b = script_expr_clone(e->b);
+    c->c = script_expr_clone(e->c);
+    c->is_range = e->is_range;
+    if(e->n_args) {
+        c->args = malloc(sizeof(script_expr *) * e->n_args);
+        for(size_t i = 0; i < e->n_args; i++) {
+            c->args[i] = script_expr_clone(e->args[i]);
+        }
+        c->n_args = e->n_args;
+    }
+    return c;
+}
+
 script_stmt *script_stmt_new(script_stmt_kind kind, script_loc loc) {
     script_stmt *s = calloc(1, sizeof(script_stmt));
     s->kind = kind;
@@ -106,6 +128,7 @@ const char *script_stmt_kind_name(script_stmt_kind kind) {
         case SCRIPT_STMT_PRINT: return "print";
         case SCRIPT_STMT_EVAL: return "eval";
         case SCRIPT_STMT_UNDEFINE: return "undefine";
+        case SCRIPT_STMT_FUNCTION: return "function definition";
         case SCRIPT_STMT_BREAK: return "break";
         case SCRIPT_STMT_CONTINUE: return "continue";
         case SCRIPT_STMT_EXIT: return "exit";

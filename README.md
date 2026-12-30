@@ -69,7 +69,7 @@ do for [th = 150:170:10] {
 }
 ```
 
-See `help syntax`. Other scripts may be loaded, which in turn may load other scripts. Scripts are checked for errors before they are run, `jabs --check script.jbs` checks a script without running it. Interactive mode and the GUI have tab completion.
+User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) are evaluated each time they are called. Results of a fit can be printed with uncertainties propagated from the covariances of the fit, e.g. `print result(sample.areal["Au"])` or `print result(OSi())`. See `help syntax`. Other scripts may be loaded, which in turn may load other scripts. Scripts are checked for errors before they are run, `jabs --check script.jbs` checks a script without running it. Interactive mode and the GUI have tab completion.
 
 ## Features
 ### Implemented

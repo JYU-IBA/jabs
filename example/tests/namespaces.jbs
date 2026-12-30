@@ -44,7 +44,17 @@ if(abs(err(fitvar.thick1)/fitvar.thick1.err - 1) > 1e-6 || abs(err(sample.layer[
 if(abs(fitvar.conc2_O.err/sqrt(fit.covar["conc2_O"]["conc2_O"]) - 1) > 1e-12 || sample.areal["Si"] != sample.layer[2].areal["Si"] + sample.layer[3].areal["Si"] + sample.layer[4].areal["Si"]) {
     exit error "covariances or areal densities are wrong"
 }
-print "Au", pm(sample.areal["Au"], err(sample.areal["Au"])), "O/Si", pm(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"], err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]))
+
+# result(expr) is pm(expr, err(expr)), also through user functions (evaluated at each call, err() sees the fit variables in them)
+ratio(a, b) = sample.layer[2].conc[a]/sample.layer[2].conc[b]
+conc(i, el) = sample.layer[i].conc[el]
+if(result(ratio("O", "Si")) ne pm(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"], err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"])) || err(ratio("O", "Si")) != err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"])) {
+    exit error "result() or err() of a user function is wrong"
+}
+if(result(conc(2, "O"), "%") ne pm(100*conc(2, "O"), 100*err(conc(2, "O"))) . " %" || result(sample.areal["Au"], "at/cm2") ne pm(sample.areal["Au"]/(1at/cm2), err(sample.areal["Au"])/(1at/cm2)) . " at/cm2") {
+    exit error "result() in a unit is wrong"
+}
+print "Au", result(sample.areal["Au"]), "O/Si", result(ratio("O", "Si")), "O", result(conc(2, "O"), "%")
 
 # Fit variables can be written when strict mode is off, concentrations are renormalized
 set strict false

@@ -309,6 +309,33 @@ static script_exec_status run(test_host *h, script_interp *in, const char *text)
     return script_interp_run_string(in, text, strlen(text), "test");
 }
 
+static int th_uncertainty(void *ctx, script_interp *in, const script_expr *e, script_value *out, char *err) { /* Stub, the expression is not evaluated */
+    (void)ctx; (void)in; (void)e; (void)err;
+    *out = script_value_number(1.0, script_dim_energy);
+    return 0;
+}
+
+static void test_err_constant_warning(void) { /* Variables computed from namespaces are constants in err() */
+    test_host h;
+    script_interp *in = th_new(&h);
+    script_interp_free(in);
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty};
+    in = script_interp_new(&host);
+    h.sim_energy = 2e6 * 1.602176634e-19;
+    CHECK(run(&h, in, "E = sim.energy; E2 = 2*E; c = 1keV; f(x) = x + E; g(E) = E + sim.energy; h() = g(1keV)\n") == SCRIPT_EXEC_OK);
+    const char *warn[] = {"print err(sim.energy + E)\n", "print err(sim.energy + E2)\n", "print err(f(1keV))\n", "print result(sim.energy*E/1keV)\n"};
+    for(size_t i = 0; i < sizeof(warn) / sizeof(warn[0]); i++) {
+        CHECK(run(&h, in, warn[i]) == SCRIPT_EXEC_OK);
+        CHECK(strstr(h.diags, "warning: variable") != NULL);
+    }
+    const char *quiet[] = {"print err(sim.energy + c)\n", "print err(g(c))\n", "print err(h())\n", "E = 3keV; print err(sim.energy + E)\n"};
+    for(size_t i = 0; i < sizeof(quiet) / sizeof(quiet[0]); i++) {
+        CHECK(run(&h, in, quiet[i]) == SCRIPT_EXEC_OK);
+        CHECK(h.diags[0] == '\0');
+    }
+    script_interp_free(in);
+}
+
 static void test_interp(void) {
     test_host h;
     script_interp *in = th_new(&h);
@@ -359,6 +386,26 @@ static void test_interp(void) {
     CHECK(run(&h, in, "print pm(32.6167tfu, 0.242726tfu), \"|\", pm(2.0661e13, 6.3e10), \"|\", pm(2027keV, 1.234keV), \"|\", pm(1234567, 2345), \"|\", pm(2, 0)\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "32.62 +/- 0.24 tfu | (2.0661 +/- 0.0063)e13 | 2027.0 +/- 1.2 keV | (1.2346 +/- 0.0023)e6 | 2 +/- 0\n");
     CHECK(run(&h, in, "print pm(1keV, 1tfu)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print pm(0.6667, 0.0021, \"%\"), \"|\", pm(2027keV, 1.234keV, \"MeV\"), \"|\", pm(32.6167tfu, 0.242726tfu, \"at/cm2\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "66.67 +/- 0.21 % | 2.0270 +/- 0.0012 MeV | (3.262 +/- 0.024)e16 at/cm2\n");
+    CHECK(run(&h, in, "print pm(1keV, 1eV, \"%\")\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print pm(1keV, 1eV, \"m\")\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print result(1)\n") == SCRIPT_EXEC_ERROR); /* No host support */
+    /* User functions */
+    CHECK(run(&h, in, "sq(x) = x*x; hyp(a, b) = sqrt(sq(a) + sq(b)); fact(n) = n <= 1 ? 1 : n*fact(n - 1); x = 100; inc(x) = x + 1; E() = 2MeV\n"
+                      "print sq(3), hyp(3m, 4m) == 5m, fact(10), inc(1), x, E() == 2000keV\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "9 1 3.6288e+06 2 100 1\n");
+    CHECK(run(&h, in, "late(a) = a + later_var; later_var = 2; print late(1); later_var = 3; print late(1)\n") == SCRIPT_EXEC_OK); /* Evaluated at each call */
+    CHECK_STR(h.out, "3\n4\n");
+    CHECK(run(&h, in, "sq(x) = -x; print sq(3); undefine sq\n") == SCRIPT_EXEC_OK); /* Redefinition */
+    CHECK_STR(h.out, "-3\n");
+    CHECK(run(&h, in, "print sq(3)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print hyp(1)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "sqrt(x) = x\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "inf(n) = inf(n + 1); print inf(1)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "g(a, a) = a\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "g(a,) = a\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print a\n") == SCRIPT_EXEC_ERROR); /* Parameters are not variables */
     CHECK(run(&h, in, "print err(1)\n") == SCRIPT_EXEC_ERROR); /* No host support */
     CHECK(run(&h, in, "eval \"q = 3\" . \"; print q*2\"\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "6\n");
@@ -491,6 +538,7 @@ int main(void) {
     test_values();
     test_lexer();
     test_interp();
+    test_err_constant_warning();
     test_parser_incomplete();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
     return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
