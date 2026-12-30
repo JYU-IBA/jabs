@@ -49,6 +49,7 @@ extern "C" {
 #define FIT_ERROR_IMPOSSIBLE (-6)
 #define FIT_ERROR_ABORTED (-7)
 #define FIT_ERROR_INIT (-8)
+#define FIT_ERROR_SIMULATION (-9)
 
 typedef enum fit_phase {
         FIT_PHASE_NONE = 0,

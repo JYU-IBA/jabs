@@ -192,6 +192,8 @@ int fit_deriv_function(const gsl_vector *x, void *params, gsl_matrix *J) {
     fit->stats.cputime_iter += (end - start);
     if(jabs_abort_requested()) {
         fit->stats.error = FIT_ERROR_ABORTED;
+    } else if(error) {
+        fit->stats.error = FIT_ERROR_SIMULATION;
     }
     return error ? GSL_FAILURE : GSL_SUCCESS;
 }
@@ -258,8 +260,9 @@ int fit_function(const gsl_vector *x, void *params, gsl_vector *f) {
     double end = jabs_clock();
     DEBUGMSG("Fit iteration %zu call %zu simulation done.", fit->stats.iter, fit->stats.iter_call);
     if(error) {
-        jabs_message(MSG_ERROR, "Error in simulating (during fit).");
-        return EXIT_FAILURE;
+        jabs_message(MSG_ERROR, "Error in simulating (during fit).\n");
+        fit->stats.error = FIT_ERROR_SIMULATION;
+        return GSL_FAILURE;
     }
     fit->stats.cputime_iter += (end - start);
     fit->stats.n_evals_iter++;
@@ -1000,6 +1003,10 @@ static int fit_driver_iterate(const size_t maxiter, const double xtol, const dou
         if(status == GSL_ENOPROG && iter == 1) {
             return FIT_ERROR_NO_PROGRESS;
         }
+        if(status != GSL_SUCCESS && status != GSL_ENOPROG) { /* E.g. fit function failed without setting an error */
+            jabs_message(MSG_ERROR, "Fit iteration failed: %s.\n", gsl_strerror(status));
+            return FIT_ERROR_GENERIC;
+        }
         fit_iter_stats_update(fit, w);
         fit_iter_stats_print(&fit->stats, t);
 #ifdef DEBUG
@@ -1463,6 +1470,8 @@ const char *fit_error_str(int error) {
             return "user requested abort";
         case FIT_ERROR_INIT:
             return "error during initialization";
+        case FIT_ERROR_SIMULATION:
+            return "simulation failed";
         default:
             return "unknown";
     }
