@@ -1,0 +1,103 @@
+/*
+
+    Jaakko's Backscattering Simulator (JaBS)
+    Copyright (C) 2021 - 2026 Jaakko Julin
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    See LICENSE.txt for the full license.
+
+ */
+
+#ifndef JABS_LM_H
+#define JABS_LM_H
+
+/* Levenberg-Marquardt for weighted nonlinear least squares, min sum_i w_i f_i(x)^2, with bounds lo <= x <= hi.
+ *
+ * Damping is mu * D^2, D_j is the norm of column j of the weighted Jacobian (Marquardt) at the current point, with a floor.
+ * Trial steps are projected onto the bounds. A trial point that can not be evaluated is rejected like a step that does not reduce chi squared. */
+
+#include <stddef.h>
+#include <gsl/gsl_vector.h>
+#include <gsl/gsl_matrix.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum lm_eval_status {
+    LM_EVAL_OK = 0,
+    LM_EVAL_FAILED = 1, /* Point can not be evaluated, e.g. simulation fails. Trial step is rejected. */
+    LM_EVAL_FATAL = 2 /* Abort or allocation failure, solver stops */
+} lm_eval_status;
+
+typedef enum lm_status {
+    LM_SUCCESS_DELTA = 1, /* Step size below tolerance */
+    LM_SUCCESS_CHISQ = 2, /* Relative change of chi squared below tolerance */
+    LM_SUCCESS_MINIMUM = 3, /* Steps rejected, but no reduction was predicted either */
+    LM_ERROR_MAXITER = -1,
+    LM_ERROR_NO_PROGRESS = -2, /* Steps rejected although reduction was predicted */
+    LM_ERROR_EVAL = -3, /* Trial points could not be evaluated (consecutive failures) */
+    LM_ERROR_INIT = -4, /* Starting point could not be evaluated */
+    LM_ERROR_JACOBIAN = -5,
+    LM_ERROR_FATAL = -6, /* Callback returned LM_EVAL_FATAL */
+    LM_ERROR_ABORTED = -7, /* Iteration callback asked to stop */
+    LM_ERROR_ALLOC = -8
+} lm_status;
+
+typedef struct lm_info { /* State after an accepted step (or at the start, iter == 0) */
+    size_t iter;
+    double chisq;
+    double chisq0; /* At the start */
+    double rcond; /* Reciprocal condition number of the weighted Jacobian */
+    double mu;
+    size_t n_rejected; /* Trial steps rejected before this one was accepted */
+    size_t n_failed; /* Of those, trial points that could not be evaluated */
+    size_t n_at_limit; /* Variables at a bound */
+    size_t n_evals; /* Function evaluations, total */
+    size_t n_jacobians;
+} lm_info;
+
+typedef struct lm_problem {
+    size_t n; /* Residuals */
+    size_t p; /* Parameters, p <= n */
+    lm_eval_status (*f)(const gsl_vector *x, gsl_vector *f, void *data); /* Unweighted residuals */
+    lm_eval_status (*df)(const gsl_vector *x, gsl_matrix *J, void *data); /* Jacobian of unweighted residuals. Called only after f and accept at the same x. */
+    void (*accept)(const gsl_vector *x, const gsl_vector *f, void *data); /* Optional. x (f evaluated last) becomes the current point. */
+    int (*iter)(const lm_info *info, void *data); /* Optional. After each accepted step and at the start. Nonzero stops (LM_ERROR_ABORTED). */
+    const double *weights; /* n, NULL for unweighted */
+    const double *lo, *hi; /* p, NULL for no bounds, -/+ infinity for one-sided */
+    void *data;
+} lm_problem;
+
+typedef struct lm_params {
+    size_t maxiter; /* Accepted steps */
+    double xtol; /* Converged when |dx_j| <= xtol * |x_j + x_offset_j| + xtol^2 for all j */
+    const double *x_offset; /* p, NULL for zero. Value of variable j is proportional to x_j + x_offset_j. */
+    double chisq_tol; /* Converged when relative reduction of chi squared of an accepted step is below this */
+    size_t max_rejects; /* Consecutive rejected trial steps before giving up */
+    double rho_min; /* Step is accepted if actual reduction / predicted reduction exceeds this */
+    double mu_init;
+    double mu_max;
+    double damp_floor; /* D_j >= damp_floor * max_k D_k */
+} lm_params;
+
+typedef struct lm_workspace lm_workspace;
+
+lm_params lm_params_default(void);
+lm_workspace *lm_alloc(const lm_problem *prob);
+void lm_free(lm_workspace *w);
+lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x); /* x is the starting point (moved inside bounds) and the result (last accepted point) */
+const gsl_vector *lm_residual(const lm_workspace *w); /* Weighted residuals at the result */
+const gsl_matrix *lm_jacobian(const lm_workspace *w); /* Weighted Jacobian at the result */
+const lm_info *lm_get_info(const lm_workspace *w);
+int lm_at_limit(const lm_workspace *w, size_t j); /* Variable j of the result is at a bound */
+const char *lm_status_str(lm_status status);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* JABS_LM_H */

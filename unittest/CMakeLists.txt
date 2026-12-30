@@ -19,3 +19,6 @@ add_test(NAME command_examples COMMAND command_examples_test WORKING_DIRECTORY "
 add_executable(completion_test completion_test.c)
 target_link_libraries(completion_test PRIVATE jabsobjects)
 add_test(NAME completion COMMAND completion_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(lm_test lm_test.c)
+target_link_libraries(lm_test PRIVATE jabsobjects)
+add_test(NAME lm COMMAND lm_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
