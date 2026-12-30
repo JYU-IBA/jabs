@@ -1,0 +1,62 @@
+# Script language: variables, units, expressions, loops, conditions and namespaces.
+E0 = 2 MeV
+t_au = 500tfu
+set ion 4He
+set energy E0
+set alpha 0deg
+set fluence 1e13
+set det theta 165deg slope 2keV offset 10keV
+set sample Au t_au SiO2 (2*t_au) Si 30000tfu # Variables and expressions in a sample
+
+if(sim.energy != E0 || dim(sim.energy) ne "energy") {
+    exit error "sim.energy is " . sim.energy
+}
+
+# Au signal at three angles, expected ROI sums are words of a string
+expected = "469149.1439 434169.0796 414640.8528"
+i = 0
+do for [th = 150:170:10] {
+    i = i + 1
+    set det theta th*1deg
+    simulate
+    print "theta = ", det[1].theta
+    test roi [700:1000] (number(word(expected, i))) 1e-6
+}
+if(det[1].theta != 170deg || i != 3) {
+    exit error sprintf("loop ended with theta %g deg, i = %g", det[1].theta/1deg, i)
+}
+
+# Namespace members can be written when strict mode is off
+set strict false
+sim.energy = 2.5 MeV
+det[1].theta = 165deg
+set strict true
+n = 0
+do for [f in "language_a_out.csv language_b_out.csv"] {
+    n = n + 1
+    set fluence n*1e13
+    simulate
+    save spectra (f)
+}
+n = 0
+sum = 0
+while(1) {
+    n = n + 1
+    if(n == 3) {
+        continue
+    }
+    if(n > 5) {
+        break
+    }
+    sum = sum + n
+}
+if(sum != 1 + 2 + 4 + 5) {
+    exit error "sum is " . sum
+}
+if(sim.energy != 2500keV) {
+    exit error "sim.energy is " . sim.energy
+}
+if(det[1].theta != 165deg) {
+    exit error "det[1].theta is " . det[1].theta
+}
+test roi [900:1300] 538976.52 1e-6

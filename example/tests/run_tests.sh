@@ -25,6 +25,11 @@ for jabsfile in *.jbs; do
         continue
     fi      
     "$JABS" --check "$jabsfile" 2>>"$jabslogfile" ||  error_exit "$jabsfile (check)"
+    if [[ "$jabsfile" == *_fail.jbs ]]; then # Must fail, without saving anything
+        "$JABS" "$jabsfile" 2>>"$jabslogfile" && error_exit "$jabsfile (did not fail)"
+        [ -e "${jabsfile%.jbs}_out.csv" ] && error_exit "$jabsfile (continued after error)"
+        continue
+    fi
     "$JABS" "$jabsfile" 2>>"$jabslogfile" ||  error_exit "$jabsfile"
 done
 

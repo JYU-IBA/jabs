@@ -78,9 +78,11 @@ void script_dim_to_string(script_dim d, char *buf, size_t n);
 
 int script_unit_lookup(const char *name, size_t len, script_quantity *out); /* e.g. "keV" */
 size_t script_unit_parse_expr(const char *s, script_quantity *out); /* Longest valid prefix, e.g. "keV/ns". Returns length. */
+size_t script_unit_parse_scaled(const char *s, script_quantity *out, int *e10); /* Same, value of the unit is out->value * 10^e10 */
 const char *script_quantity_parse_error_string(int error);
 int script_quantity_parse(const char *s, script_quantity *out); /* "2 MeV", "5 m/m", "1/cm2", "3" */
 size_t script_number_scan(const char *s, double *out); /* No sign, hex or inf. Returns length. */
+size_t script_number_scan_e10(const char *s, int e10, double *out); /* Number times 10^e10, rounded once */
 const char *script_unit_preferred(script_dim d, double *factor);
 void script_quantity_format(script_quantity q, char *buf, size_t n);
 int script_quantity_in_unit(script_quantity q, const char *unit, double *out);

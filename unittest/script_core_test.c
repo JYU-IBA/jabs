@@ -86,6 +86,11 @@ static void test_units(void) {
     script_quantity e = {2000.0 * KEV, SCRIPT_DIM_INIT_ENERGY};
     CHECK(script_quantity_in_unit(e, "MeV", &v) == 0);
     CHECK_CLOSE(v, 2.0);
+    script_quantity q2;
+    CHECK(script_quantity_parse("2.5 MeV", &q) == 0 && script_quantity_parse("2500keV", &q2) == 0);
+    CHECK(q.value == q2.value);
+    CHECK(script_quantity_parse("1/um", &q) == 0 && script_quantity_parse("1000/mm", &q2) == 0);
+    CHECK(q.value == q2.value);
     CHECK(script_quantity_in_unit(e, "deg", &v) == -2);
     CHECK(script_quantity_in_unit(e, "blah", &v) == -1);
     char buf[64];
@@ -349,6 +354,8 @@ static void test_interp(void) {
     CHECK_STR(h.out, "1 0 yes 0.5 -4 1\n");
     CHECK(run(&h, in, "print value(2MeV, \"keV\"), sqrt(4 m^2)/1m, cos(60deg), atan(1)\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "2000 2 0.5 45 deg\n");
+    CHECK(run(&h, in, "print 2.5MeV == 2500keV, 1.7mm == 1700um, 1e15at/cm2 == 1tfu, value(1700um, \"mm\") == 1.7, \"2.5 MeV\" == 2.5e3keV\n") == SCRIPT_EXEC_OK); /* Same values, not just close */
+    CHECK_STR(h.out, "1 1 1 1 1\n");
     CHECK(run(&h, in, "eval \"q = 3\" . \"; print q*2\"\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "6\n");
     CHECK(run(&h, in, "z = 1\nundefine z\nprint exists(\"z\"), exists(\"q\")\n") == SCRIPT_EXEC_OK);

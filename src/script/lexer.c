@@ -257,6 +257,7 @@ static void lex_number(script_lexer *lx, script_token *tok) {
         advance(lx, 1);
     }
     script_quantity u;
+    int e10 = 0;
     size_t ul = 0;
     if(lx->pos < lx->len) {
         char buf[64];
@@ -264,7 +265,7 @@ static void lex_number(script_lexer *lx, script_token *tok) {
         size_t l = avail < sizeof(buf) - 1 ? avail : sizeof(buf) - 1;
         memcpy(buf, lx->text + lx->pos, l);
         buf[l] = '\0';
-        ul = script_unit_parse_expr(buf, &u);
+        ul = script_unit_parse_scaled(buf, &u, &e10);
         if(ul && ul < l && buf[ul] == '(') { /* "3 min(a, b)" is a call, not minutes */
             ul = 0;
         }
@@ -272,6 +273,7 @@ static void lex_number(script_lexer *lx, script_token *tok) {
     if(ul) {
         tok->unit_pos = lx->pos;
         tok->unit_len = ul;
+        script_number_scan_e10(lx->text + tok->loc.pos, e10, &tok->num);
         tok->num *= u.value;
         tok->dim = u.dim;
         advance(lx, ul);

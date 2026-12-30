@@ -343,7 +343,16 @@ static size_t unit_factor_parse(const char *s, unit_factor *out) { /* "cm2", "cm
 }
 
 size_t script_unit_parse_expr(const char *s, script_quantity *out) {
-    if(!s || !out) {
+    int e10;
+    size_t n = script_unit_parse_scaled(s, out, &e10);
+    if(n) {
+        out->value *= pow10_exact(e10);
+    }
+    return n;
+}
+
+size_t script_unit_parse_scaled(const char *s, script_quantity *out, int *e10) {
+    if(!s || !out || !e10) {
         return 0;
     }
     unit_factor acc;
@@ -368,12 +377,17 @@ size_t script_unit_parse_expr(const char *s, script_quantity *out) {
         }
         pos += n + 1;
     }
-    out->value = acc.m * pow10_exact(acc.e10);
+    out->value = acc.m;
+    *e10 = acc.e10;
     out->dim = acc.dim;
     return pos;
 }
 
 size_t script_number_scan(const char *s, double *out) {
+    return script_number_scan_e10(s, 0, out);
+}
+
+size_t script_number_scan_e10(const char *s, int e10, double *out) {
     size_t i = 0;
     int digits = 0;
     while(isdigit((unsigned char)s[i])) {
@@ -390,12 +404,15 @@ size_t script_number_scan(const char *s, double *out) {
     if(!digits) {
         return 0;
     }
+    size_t mantissa = i;
+    long exponent = 0;
     if(s[i] == 'e' || s[i] == 'E') {
         size_t j = i + 1;
         if(s[j] == '+' || s[j] == '-') {
             j++;
         }
         if(isdigit((unsigned char)s[j])) {
+            exponent = strtol(s + i + 1, NULL, 10);
             while(isdigit((unsigned char)s[j])) {
                 j++;
             }
@@ -403,12 +420,12 @@ size_t script_number_scan(const char *s, double *out) {
         }
     }
     if(out) {
-        char buf[64];
-        if(i >= sizeof(buf)) {
+        char buf[96];
+        if(mantissa >= 64) {
             return 0;
         }
-        memcpy(buf, s, i);
-        buf[i] = '\0';
+        memcpy(buf, s, mantissa);
+        snprintf(buf + mantissa, sizeof(buf) - mantissa, "e%ld", exponent + e10); /* One rounding, e.g. 2.5MeV == 2500keV */
         *out = strtod(buf, NULL);
     }
     return i;
@@ -442,6 +459,7 @@ int script_quantity_parse(const char *s, script_quantity *out) {
         sign = (*s == '-') ? -1.0 : 1.0;
         s++;
     }
+    const char *num = s;
     double value;
     size_t n = script_number_scan(s, &value);
     if(n == 0) {
@@ -459,16 +477,18 @@ int script_quantity_parse(const char *s, script_quantity *out) {
             s++;
         }
         script_quantity u;
-        n = script_unit_parse_expr(s, &u);
+        int e10;
+        n = script_unit_parse_scaled(s, &u, &e10);
         if(n == 0) {
             return (invert || is_unit_char_start((const unsigned char *)s)) ? -2 : -3;
         }
         s += n;
+        script_number_scan_e10(num, invert ? -e10 : e10, &value);
         if(invert) {
-            q.value /= u.value;
+            q.value = sign * value / u.value;
             q.dim = script_dim_div(q.dim, u.dim);
         } else {
-            q.value *= u.value;
+            q.value = sign * value * u.value;
             q.dim = u.dim;
         }
         while(isspace((unsigned char)*s)) {
@@ -520,11 +540,12 @@ int script_quantity_in_unit(script_quantity q, const char *unit, double *out) {
         unit++;
     }
     script_quantity u;
+    int e10 = 0;
     if(*unit == '\0') { /* Empty unit means dimensionless */
         u.value = 1.0;
         u.dim = script_dim_none;
     } else {
-        size_t n = script_unit_parse_expr(unit, &u);
+        size_t n = script_unit_parse_scaled(unit, &u, &e10);
         if(n == 0 || unit[n] != '\0') {
             return -1;
         }
@@ -533,6 +554,7 @@ int script_quantity_in_unit(script_quantity q, const char *unit, double *out) {
         return -2;
     }
     *out = q.value / u.value;
+    *out = e10 >= 0 ? *out / pow10_exact(e10) : *out * pow10_exact(-e10); /* Exact powers of ten (up to 1e22) */
     return 0;
 }
 

@@ -1,0 +1,9 @@
+# Must fail (run_tests.sh expects scripts named *_fail.jbs to fail): exit error stops the script.
+set ion 4He
+set energy 2MeV
+set sample Au 100tfu Si 10000tfu
+simulate
+if(sim.energy > 1MeV) {
+    exit error "intentional error"
+}
+save spectra "language_fail_out.csv"
