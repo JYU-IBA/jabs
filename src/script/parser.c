@@ -30,7 +30,7 @@ typedef struct parser {
     const script_stmt *function; /* Its definition (parameters) */
 } parser;
 
-static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", NULL};
+static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", NULL};
 
 int script_is_keyword(const char *name, size_t len) {
     for(const char **k = keywords; *k; k++) {
@@ -979,6 +979,22 @@ static int is_call_statement(parser *p, const script_token *name_tok) { /* name(
     return result;
 }
 
+static int is_jump_target(parser *p, const script_token *name_tok) { /* name: with nothing else on the line */
+    script_lexer save = p->lx;
+    script_token t;
+    skip(p);
+    take(p, &t);
+    int result = (t.type == SCRIPT_TOK_COLON && t.loc.pos == name_tok->loc.pos + name_tok->loc.len);
+    script_token_free(&t);
+    if(result) {
+        peek(p, &t);
+        result = is_end_of_statement(&t);
+        script_token_free(&t);
+    }
+    p->lx = save;
+    return result;
+}
+
 static parse_status parse_statement(parser *p, script_stmt **out) {
     *out = NULL;
     script_token t;
@@ -1020,6 +1036,15 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
                 return PARSE_ERROR;
             }
             s->loc = loc_span(s->loc, s->value->loc);
+            *out = s;
+            return PARSE_OK;
+        }
+        if(is_jump_target(p, &t)) {
+            script_stmt *s = script_stmt_new(SCRIPT_STMT_LABEL, t.loc);
+            s->var = substr_dup(name, len);
+            skip(p); /* Name */
+            skip(p); /* : */
+            s->loc.len++;
             *out = s;
             return PARSE_OK;
         }
@@ -1215,6 +1240,21 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
         *out = s;
         return PARSE_OK;
     }
+    if(KW("jump")) {
+        script_token t2;
+        take(p, &t2);
+        if(t2.type != SCRIPT_TOK_IDENT || script_is_keyword(p->lx.text + t2.loc.pos, t2.loc.len)) {
+            error_unexpected(p, &t2, "the name of a jump target");
+            script_token_free(&t2);
+            return PARSE_ERROR;
+        }
+        script_stmt *s = script_stmt_new(SCRIPT_STMT_JUMP, t.loc);
+        s->var = substr_dup(p->lx.text + t2.loc.pos, t2.loc.len);
+        s->loc = loc_span(s->loc, t2.loc);
+        script_token_free(&t2);
+        *out = s;
+        return PARSE_OK;
+    }
     if(KW("else")) {
         error_at(p, t.loc, "\"else\" without \"if\"%s", NULL);
         return PARSE_ERROR;
@@ -1291,6 +1331,78 @@ static script_stmt *parse_block_body(parser *p, script_loc open_loc, int braced)
     return block;
 }
 
+typedef struct label_scope { /* Blocks around a statement, their labels can be jumped to */
+    const script_stmt *block;
+    const struct label_scope *up;
+} label_scope;
+
+static const script_stmt *scope_label(const label_scope *sc, const char *name) {
+    for(; sc; sc = sc->up) {
+        for(size_t i = 0; i < sc->block->n_stmts; i++) {
+            const script_stmt *s = sc->block->stmts[i];
+            if(s->kind == SCRIPT_STMT_LABEL && strcmp(s->var, name) == 0) {
+                return s;
+            }
+        }
+    }
+    return NULL;
+}
+
+static void check_labels_block(parser *p, const script_stmt *block, const label_scope *up);
+
+static void check_labels_stmt(parser *p, const script_stmt *s, const label_scope *sc, int in_block) {
+    if(!s) {
+        return;
+    }
+    switch(s->kind) {
+        case SCRIPT_STMT_BLOCK:
+            check_labels_block(p, s, sc);
+            return;
+        case SCRIPT_STMT_FUNCTION_BLOCK: /* Jumps do not leave a function */
+            check_labels_block(p, s->body, NULL);
+            return;
+        case SCRIPT_STMT_LABEL:
+            if(!in_block) {
+                script_diag_add(p->diags, SCRIPT_DIAG_ERROR, p->filename, s->loc, "a jump target must be in a block, e.g. if(x) {\n    %s:\n}", s->var);
+            }
+            return;
+        case SCRIPT_STMT_JUMP:
+            if(!scope_label(sc, s->var)) {
+                script_diag_add(p->diags, SCRIPT_DIAG_ERROR, p->filename, s->loc, "jump target \"%s:\" not found (a jump can go to a target in the same block or a block around it, not into a block or out of a function)", s->var);
+            }
+            return;
+        default:
+            break;
+    }
+    check_labels_stmt(p, s->then_s, sc, 0);
+    check_labels_stmt(p, s->else_s, sc, 0);
+    check_labels_stmt(p, s->body, sc, 0);
+}
+
+static void check_labels_block(parser *p, const script_stmt *block, const label_scope *up) {
+    if(!block) {
+        return;
+    }
+    label_scope sc = {.block = block, .up = up};
+    for(size_t i = 0; i < block->n_stmts; i++) {
+        const script_stmt *s = block->stmts[i];
+        if(s->kind != SCRIPT_STMT_LABEL) {
+            continue;
+        }
+        const script_stmt *other = scope_label(up, s->var); /* Blocks around */
+        for(size_t j = 0; j < i && !other; j++) {
+            const script_stmt *e = block->stmts[j];
+            other = (e->kind == SCRIPT_STMT_LABEL && strcmp(e->var, s->var) == 0) ? e : NULL;
+        }
+        if(other) {
+            script_diag_add(p->diags, SCRIPT_DIAG_ERROR, p->filename, s->loc, "jump target \"%s:\" is defined twice (also on line %i)", s->var, other->loc.line);
+        }
+    }
+    for(size_t i = 0; i < block->n_stmts; i++) {
+        check_labels_stmt(p, block->stmts[i], &sc, 1);
+    }
+}
+
 script_program *script_parse(const char *text, size_t len, const char *filename, script_diag **diags) {
     script_program *prog = calloc(1, sizeof(script_program));
     if(!prog) {
@@ -1307,5 +1419,8 @@ script_program *script_parse(const char *text, size_t len, const char *filename,
         p.incomplete = 1;
     }
     prog->incomplete = p.incomplete;
+    if(!p.incomplete) {
+        check_labels_block(&p, prog->body, NULL);
+    }
     return prog;
 }

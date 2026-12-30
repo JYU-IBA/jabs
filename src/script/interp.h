@@ -30,6 +30,7 @@ typedef enum {
     SCRIPT_EXEC_BREAK = 1,
     SCRIPT_EXEC_CONTINUE = 2,
     SCRIPT_EXEC_RETURN = 3, /* Inside a function */
+    SCRIPT_EXEC_JUMP = 4, /* To a label of an enclosing block */
     SCRIPT_EXEC_ERROR = -1, /* Already reported */
     SCRIPT_EXEC_EXIT = -3,
     SCRIPT_EXEC_EXIT_ERROR = -6

@@ -658,6 +658,28 @@ static void test_functions(void) {
     script_interp_free(in);
 }
 
+static void test_jumps(void) {
+    test_host h;
+    script_interp *in = th_new(&h);
+    CHECK(run(&h, in, "n = 0\nagain:\nn = n + 1\nif(n < 3) {\n  jump again\n}\nprint n\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "3\n");
+    CHECK(run(&h, in, "do for [i = 1:10] {\n  do for [j = 1:10] {\n    if(i*j == 12) { jump found }\n  }\n}\nfound: # Out of loops\nprint i, j\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "2 6\n");
+    CHECK(run(&h, in, "jump end\nprint 1\nend:\nprint 2\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "2\n");
+    CHECK(run(&h, in, "function f(x) = {\n  k = 0\n  top:\n  k = k + 1\n  if(k < x) { jump top }\n  return k\n}\nprint f(4)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "4\n");
+    CHECK(run(&h, in, "do for [i = 1:3] {\n  jump next\n  print \"no\"\n  next:\n  print i\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1\n2\n3\n");
+    const char *bad[] = {"jump nowhere\n", "if(1) {\n  inner:\n}\njump inner\n", "x:\nx:\n", "if(1) x:\n", "y:\nif(1) {\n  y:\n}\n",
+                         "x:\nfunction g() = {\n  jump x\n}\n", "print 1\njump x\n"};
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run(&h, in, bad[i]) == SCRIPT_EXEC_ERROR);
+        CHECK_STR(h.out, ""); /* Found before running */
+    }
+    script_interp_free(in);
+}
+
 int main(void) {
     test_units();
     test_exact();
@@ -668,6 +690,7 @@ int main(void) {
     test_err_constant_warning();
     test_parser_incomplete();
     test_functions();
+    test_jumps();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
     return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

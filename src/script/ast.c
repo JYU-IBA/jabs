@@ -189,6 +189,8 @@ const char *script_stmt_kind_name(script_stmt_kind kind) {
         case SCRIPT_STMT_RETURN: return "return";
         case SCRIPT_STMT_GLOBAL: return "global";
         case SCRIPT_STMT_CALL: return "function call";
+        case SCRIPT_STMT_LABEL: return "jump target";
+        case SCRIPT_STMT_JUMP: return "jump";
         case SCRIPT_STMT_BREAK: return "break";
         case SCRIPT_STMT_CONTINUE: return "continue";
         case SCRIPT_STMT_EXIT: return "exit";

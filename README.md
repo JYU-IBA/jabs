@@ -56,7 +56,7 @@ Launch JaBS in interactive mode simply by running `jabs` or `jabs --interactive`
 
 The interactive mode should be self-explanatory and an internal help is provided. Please see [the example script](example/example.jbs) to get started. Note that scripts are executed in the directory where the file is located, when opened in the GUI, but in the current working directory by the command-line program. This affects loading and saving filenames.
 
-The scripting language has variables, quantities with units (`E = 2 MeV`), strings, expressions, flow control (`if`, `while`, `do for`) and read access to the simulation, fit and detectors (e.g. `sim.energy`, `fit.chisq`, `det[1].theta`). Old scripts work as before. For example:
+The scripting language has variables, quantities with units (`E = 2 MeV`), strings, expressions, flow control (`if`, `while`, `do for`, `jump` to a target written as `name:`) and read access to the simulation, fit and detectors (e.g. `sim.energy`, `fit.chisq`, `det[1].theta`). Old scripts work as before. For example:
 
 ```
 set ion 4He

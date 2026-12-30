@@ -608,6 +608,9 @@ static void hl_stmt(const check_ctx *cc, const script_stmt *st, const script_arg
         case SCRIPT_STMT_CALL:
             hl_expr(h, st->value, NULL);
             break;
+        case SCRIPT_STMT_LABEL: /* name: */
+            hl_add(h, st->loc.pos, st->loc.len, SCRIPT_HL_KEYWORD);
+            break;
         case SCRIPT_STMT_IF:
         case SCRIPT_STMT_WHILE:
             hl_expr(h, st->cond, NULL);

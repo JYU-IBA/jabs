@@ -72,6 +72,7 @@ struct script_interp {
     call_frame *frame; /* Innermost call of a user function */
     int pure_only; /* err() is evaluating: no side effects, no output */
     script_exec_status pending_exit; /* exit in a function, ends the calling statement */
+    const char *jump_target; /* SCRIPT_EXEC_JUMP: name of the target, in a block around */
     unsigned long ns_reads; /* Namespace values (or variables computed from them) read */
     const script_program *prog; /* Currently running */
     const script_stmt *stmt; /* Currently running */
@@ -2226,8 +2227,21 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
         case SCRIPT_STMT_BLOCK:
             for(size_t i = 0; i < s->n_stmts; i++) {
                 script_exec_status st = exec(in, s->stmts[i]);
+                if(st == SCRIPT_EXEC_JUMP) {
+                    size_t j;
+                    for(j = 0; j < s->n_stmts; j++) {
+                        if(s->stmts[j]->kind == SCRIPT_STMT_LABEL && strcmp(s->stmts[j]->var, in->jump_target) == 0) {
+                            break;
+                        }
+                    }
+                    if(j < s->n_stmts) { /* Here, continue after the target */
+                        in->jump_target = NULL;
+                        i = j;
+                        continue;
+                    }
+                }
                 if(st != SCRIPT_EXEC_OK) {
-                    return st;
+                    return st; /* Also a jump to a block around */
                 }
             }
             return SCRIPT_EXEC_OK;
@@ -2310,7 +2324,11 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
             }
             return SCRIPT_EXEC_RETURN;
         case SCRIPT_STMT_GLOBAL: /* Declaration, see block_names_cb() */
+        case SCRIPT_STMT_LABEL:
             return SCRIPT_EXEC_OK;
+        case SCRIPT_STMT_JUMP: /* The parser checked that a block around has the target */
+            in->jump_target = s->var;
+            return SCRIPT_EXEC_JUMP;
         case SCRIPT_STMT_CALL:
             return exec_call_statement(in, s);
         case SCRIPT_STMT_BREAK:
