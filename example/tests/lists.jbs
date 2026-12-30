@@ -11,6 +11,12 @@ set det theta 165deg solid 10msr resolution 15keV
 set sample Au 100tfu
 add reaction RBS 197Au
 
+function check(ok, what) = {
+    if(!ok) {
+        exit error "lists.jbs: " . what
+    }
+}
+
 # Rutherford cross section (lab frame) written out, to check sigma_rbs()
 function rutherford(m1, m2, z1, z2, theta, E) = {
     k = z1*z2*const.e**2/(4*const.pi*const.eps0)
@@ -24,6 +30,8 @@ energies = []
 do for [i = 0:10] {
     energies = append(energies, 100keV*10**(i/5))
 }
+
+check(len(energies) == 11 && abs(energies[11]/10MeV - 1) < 1e-12 && energies[6] == energies[6:6][1], "list of energies is wrong: " . join(energies))
 
 theta = det[1].theta
 K = kin_rbs("4He", "197Au", theta)
@@ -51,12 +59,31 @@ do for [E in energies] {
 
 print "  E (keV)  ROI (keV)       simulated   surface approx.  ratio   Andersen/Rutherford"
 ratios = []
+screenings = []
 do for [i = 1:len(energies)] {
     E = energies[i]
     screening = sigma_rbs("4He", "197Au", theta, E, "Andersen")/sigma_rbs("4He", "197Au", theta, E, "Rutherford")
     ratios = append(ratios, sim_counts[i]/theory[i])
+    screenings = append(screenings, screening)
     print sprintf("%9.1f  %6.0f-%-6.0f  %10.0f  %16.0f  %6.4f  %6.4f", value(E, "keV"), value(roi_low(E), "keV"), value(roi_high(E), "keV"), sim_counts[i], theory[i], sim_counts[i]/theory[i], screening)
 }
 print "Counts change by a factor of", max(sim_counts)/min(sim_counts), "from", energies[1], "to", energies[len(energies)]
 # Energy loss in the layer lowers the mean energy, sigma grows as 1/E**2: the ratio is above 1, most at low energies
 print "Ratio of simulated counts to the surface approximation:", min(ratios), "to", max(ratios), "mean", mean(ratios)
+
+# Tests
+n = len(energies)
+check(len(sim_counts) == n && len(theory) == n && len(ratios) == n && len(screenings) == n, "lists have different lengths")
+do for [i = 1:n] {
+    check(abs(theory[i]*energies[i]**2/(theory[1]*energies[1]**2) - 1) < 1e-9, "surface approximation does not scale as 1/E**2 at " . energies[i])
+    check(ratios[i] >= 1 && ratios[i] < 1.1, sprintf("ratio %g at %s is not between 1 and 1.1", ratios[i], energies[i]))
+    check(screenings[i] < 1, "Andersen screening does not reduce the cross section at " . energies[i])
+    if(i > 1) {
+        check(ratios[i] < ratios[i - 1], "ratio does not decrease with energy at " . energies[i])
+        check(screenings[i] > screenings[i - 1], "screening does not decrease with energy at " . energies[i])
+        check(sim_counts[i] < sim_counts[i - 1], "counts do not decrease with energy at " . energies[i])
+    }
+}
+check(abs(ratios[n] - 1) < 1e-3, "simulation and surface approximation differ at 10 MeV: ratio " . ratios[n])
+check(find(sim_counts, max(sim_counts)) == 1 && find(sim_counts, min(sim_counts)) == n, "highest counts are not at the lowest energy")
+print "All checks passed."
