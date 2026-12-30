@@ -1555,6 +1555,11 @@ struct script_names {
     int dynamic;
 };
 
+size_t script_names_list(const script_names *n, const char * const **names) {
+    *names = (const char * const *)n->names;
+    return n->n;
+}
+
 static void names_add(script_names *n, const char *name) {
     for(size_t i = 0; i < n->n; i++) {
         if(strcmp(n->names[i], name) == 0) {

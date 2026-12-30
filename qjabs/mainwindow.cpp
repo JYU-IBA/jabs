@@ -13,6 +13,7 @@
 #include "script_session.h"
 #include "script_command.h"
 #include "script_host.h"
+#include "script_complete.h"
 #include "idf2jbs.h"
 extern "C" {
 int fit_iter_callback(fit_stats stats);
@@ -116,6 +117,42 @@ MainWindow::MainWindow(QWidget *parent)
     ui->msgTextBrowser->ensureCursorVisible();
     /* Modification flag of the document, not textChanged(), which is emitted also when only formats change (e.g. syntax highlighting after colors are applied) */
     connect(ui->editor->document(), &QTextDocument::modificationChanged, this, &MainWindow::setNeedsSaving);
+    ui->editor->setCompletionProvider([this](int position) {return completeScript(position);});
+}
+
+EditorCompletion MainWindow::completeScript(int position) const
+{
+    EditorCompletion ec;
+    if(!session || running) {
+        return ec;
+    }
+    const QString text = ui->editor->toPlainText();
+    const QByteArray utf8 = text.toUtf8();
+    size_t cursor = text.left(position).toUtf8().size();
+    script_completion *c = script_complete(session, utf8.constData(), utf8.size(), cursor);
+    if(!c) {
+        return ec;
+    }
+    ec.start = QString::fromUtf8(utf8.constData(), c->start).size();
+    for(size_t i = 0; i < c->n; i++) {
+        QString w = QString::fromUtf8(c->words[i]);
+        ec.items.append(EditorCompletion::Item{w, (w.endsWith('.') || w.endsWith('[')) ? QString() : QString(" ")});
+    }
+    if(c->files) { /* File names are always quoted, relative to the current directory (directory of the script) */
+        bool quoted = ec.start > 0 && (text[ec.start - 1] == '"' || text[ec.start - 1] == '\'');
+        QString quote = quoted ? QString(text[ec.start - 1]) : QString("\"");
+        QString typed = text.mid(ec.start, position - ec.start);
+        int slash = qMax(typed.lastIndexOf('/'), typed.lastIndexOf('\\'));
+        QString dirPart = typed.left(slash + 1);
+        QDir dir(dirPart.isEmpty() ? QString(".") : dirPart);
+        const QFileInfoList entries = dir.entryInfoList(QStringList() << typed.mid(slash + 1) + "*", QDir::AllEntries | QDir::NoDotAndDotDot, QDir::Name | QDir::DirsFirst);
+        for(const QFileInfo &fi : entries) {
+            QString name = (quoted ? QString() : quote) + dirPart + fi.fileName() + (fi.isDir() ? "/" : "");
+            ec.items.append(EditorCompletion::Item{name, fi.isDir() ? QString() : quote});
+        }
+    }
+    script_completion_free(c);
+    return ec;
 }
 
 void MainWindow::addMessage(jabs_msg_level level, const char *msg)

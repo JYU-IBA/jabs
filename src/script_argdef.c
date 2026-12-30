@@ -417,6 +417,16 @@ static int material_ok(const binder *b, const char *s) {
 
 static int match(const binder *b, const script_argdef *d, const script_arg *a);
 
+static void expect(const binder *b, const script_argdef *d, int entries) { /* At the end of arguments */
+    script_expect *e = b->ctx->expect;
+    if(!e || cur(b) || e->n == SCRIPT_EXPECT_MAX) {
+        return;
+    }
+    e->def[e->n] = d;
+    e->entries[e->n] = entries;
+    e->n++;
+}
+
 static int match_seq_first(const binder *b, const script_argdef *seq, const script_arg *a) {
     return seq && seq[0].type != SCRIPT_ARGT_END && match(b, &seq[0], a);
 }
@@ -607,6 +617,7 @@ static int bind_keyed(binder *b, const script_argdef *d) {
     if(error) {
         return -1;
     }
+    expect(b, d, n_entries > 0);
     char keys[512];
     list_keys(d, keys, sizeof(keys));
     if(entry) {
@@ -639,6 +650,19 @@ static int can_continue(const binder *b) { /* Next argument (if any) can be boun
 static int bind_alt(binder *b, const script_argdef *d) {
     size_t i0 = b->i, n0 = b->n_v, best_i = 0;
     const script_argdef *best = NULL;
+    if(b->ctx->expect && !cur(b)) { /* Completion: all alternatives */
+        int ok = 0;
+        for(const script_argdef * const *alt = d->alts; *alt; alt++) {
+            int errors = b->errors;
+            b->quiet++;
+            ok |= (bind_seq(b, *alt) == 0);
+            b->quiet--;
+            b->errors = errors;
+            b->i = i0;
+            free_values_from(b, n0);
+        }
+        return ok ? 0 : -1;
+    }
     for(const script_argdef * const *alt = d->alts; *alt; alt++) {
         b->quiet++;
         int errors = b->errors;
@@ -677,6 +701,7 @@ static int bind_seq(binder *b, const script_argdef *defs) {
             continue;
         }
         if(d->type == SCRIPT_ARGT_REST) {
+            expect(b, d, 0);
             while(cur(b)) {
                 push(b, d, NULL, cur(b));
                 b->i++;
@@ -686,6 +711,7 @@ static int bind_seq(binder *b, const script_argdef *defs) {
         size_t count = 0;
         while(1) {
             const script_arg *a = cur(b);
+            expect(b, d, 0);
             int required = (count == 0 && !(d->flags & SCRIPT_ARG_OPTIONAL));
             if(!required && !take_optional(b, d, d + 1)) {
                 break;
@@ -747,7 +773,7 @@ static int check_dim(binder *b, const script_argval *v, script_quantity q) {
         case SCRIPT_ARGT_BOOL:
             if(!none) {
                 dim_text(q.dim, d1, sizeof(d1));
-                report(b, SCRIPT_DIAG_ERROR, v->src, "%s: expected a number, got %s (\"%s\")", what, d1, v->src->text);
+                report(b, SCRIPT_DIAG_ERROR, v->src, "%s: expected %s, got %s (\"%s\")", what, d->type == SCRIPT_ARGT_BOOL ? "true or false" : "a number", d1, v->src->text);
                 return -1;
             }
             if(d->type == SCRIPT_ARGT_INT && (q.value != floor(q.value) || fabs(q.value) > 2147483647.0)) {

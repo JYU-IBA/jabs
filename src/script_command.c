@@ -250,7 +250,7 @@ script_command_status script_simulate(script_session *s, script_args *a) {
 }
 
 
-static const script_argdef args_fit[] = {{.type = SCRIPT_ARGT_STRING, .id = ARG_TEXT, .name = "fit variables"}, {0}}; /* E.g. fluence,calib*,thick1 */
+static const script_argdef args_fit[] = {{.type = SCRIPT_ARGT_STRING, .id = ARG_TEXT, .name = "fit variables", .complete = SCRIPT_COMPLETE_FIT_VARIABLES}, {0}}; /* E.g. fluence,calib*,thick1 */
 
 script_command_status script_fit(script_session *s, script_args *a) {
     fit_data *fit = s->fit;

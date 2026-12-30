@@ -56,6 +56,11 @@ typedef enum {
 #define SCRIPT_ARG_REPEAT (1 << 1) /* One or more, zero or more if optional */
 #define SCRIPT_ARG_PREFIX (1 << 2) /* OPTION, KEYED and KEYWORD: unique prefixes are accepted */
 
+typedef enum {
+    SCRIPT_COMPLETE_DEFAULT = 0, /* By type */
+    SCRIPT_COMPLETE_FIT_VARIABLES /* Comma separated fit variables */
+} script_complete_kind;
+
 struct script_keydef;
 
 typedef struct script_argdef {
@@ -67,6 +72,7 @@ typedef struct script_argdef {
     const jibal_option *options; /* OPTION */
     const struct script_keydef *keys; /* KEYED */
     const struct script_argdef * const *alts; /* ALT, NULL terminated */
+    script_complete_kind complete;
 } script_argdef;
 
 typedef struct script_keydef {
@@ -109,6 +115,14 @@ typedef enum script_arg_role {
     SCRIPT_ROLE_ERROR
 } script_arg_role;
 
+#define SCRIPT_EXPECT_MAX 64
+
+typedef struct script_expect { /* Completion: arguments that could follow the last argument */
+    const script_argdef *def[SCRIPT_EXPECT_MAX];
+    int entries[SCRIPT_EXPECT_MAX]; /* KEYED: an entry was given, keys that apply to an entry are possible */
+    size_t n;
+} script_expect;
+
 typedef struct script_bind_ctx {
     const jibal *jibal;
     script_interp *in; /* Variables and expressions. NULL: literals only. */
@@ -117,6 +131,7 @@ typedef struct script_bind_ctx {
     const script_names *names; /* Check: known variables, can be NULL */
     const char *filename;
     script_diag **diags;
+    script_expect *expect; /* Completion, can be NULL */
 } script_bind_ctx;
 
 /* Values. Type of the argument is checked, a mismatch is a bug and it is reported. */

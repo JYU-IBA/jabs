@@ -44,7 +44,7 @@ static script_command_status script_process_file(script_session *s, script_file 
     return script_exec_status_to_command_status(st);
 }
 
-static script_command_status script_process_interactive(script_session *s, script_file *sfile) {
+static script_command_status script_process_lines(script_session *s, script_file *sfile) {
     char *buf = NULL;
     size_t len = 0;
     while(1) {
@@ -93,6 +93,13 @@ static script_command_status script_process_interactive(script_session *s, scrip
             return SCRIPT_COMMAND_EXIT;
         }
     }
+}
+
+static script_command_status script_process_interactive(script_session *s, script_file *sfile) {
+    script_file_set_completion(s);
+    script_command_status status = script_process_lines(s, sfile);
+    script_file_set_completion(NULL);
+    return status;
 }
 
 int script_process(script_session *s) {

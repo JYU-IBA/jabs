@@ -28,6 +28,159 @@
 #ifdef _READLINE
 #include <readline/readline.h>
 #include <readline/history.h>
+#include <sys/stat.h>
+#include "script_complete.h"
+
+static script_session *completion_session;
+
+typedef struct match_list {
+    char **m; /* m[0] is for the common part (readline) */
+    size_t n;
+} match_list;
+
+static void match_add(match_list *l, char *s) {
+    l->m = realloc(l->m, (l->n + 3) * sizeof(char *));
+    l->m[++l->n] = s;
+    l->m[l->n + 1] = NULL;
+}
+
+static int is_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static char **completion_words; /* Matches as they are in the line from our start, for display */
+static int completion_n_words;
+
+static void completion_words_free(void) {
+    for(int i = 0; i < completion_n_words; i++) {
+        free(completion_words[i]);
+    }
+    free(completion_words);
+    completion_words = NULL;
+    completion_n_words = 0;
+}
+
+static void completion_display(char **matches, int n, int max_len) { /* Readline's word may start later than ours (after a quote) */
+    (void)matches;
+    (void)n;
+    (void)max_len;
+    int len = 0;
+    for(int i = 0; i < completion_n_words; i++) {
+        int l = (int)strlen(completion_words[i]);
+        len = l > len ? l : len;
+    }
+    char **list = calloc((size_t)completion_n_words + 2, sizeof(char *));
+    list[0] = (char *)"";
+    for(int i = 0; i < completion_n_words; i++) {
+        list[i + 1] = completion_words[i];
+    }
+    rl_display_match_list(list, completion_n_words, len);
+    free(list);
+    rl_forced_update_display();
+}
+
+static char **completion_attempt(const char *text, int start, int end) {
+    rl_attempted_completion_over = 1; /* No default (file name) completion */
+    rl_completion_append_character = '\0';
+#if RL_READLINE_VERSION >= 0x0500 /* Not libedit */
+    rl_completion_suppress_quote = 1;
+#endif
+    script_completion *c = script_complete(completion_session, rl_line_buffer, (size_t)rl_end, (size_t)end);
+    if(!c) {
+        return NULL;
+    }
+    size_t ours = c->start;
+    size_t head = (size_t)start < ours ? ours - (size_t)start : 0; /* Readline's word starts before ours */
+    size_t skip = (size_t)start > ours ? (size_t)start - ours : 0;
+    match_list l = {.m = NULL, .n = 0};
+    for(size_t i = 0; i < c->n; i++) {
+        if(strlen(c->words[i]) < skip) {
+            continue;
+        }
+        char *w = malloc(head + strlen(c->words[i] + skip) + 2);
+        memcpy(w, rl_line_buffer + start, head);
+        strcpy(w + head, c->words[i] + skip);
+        match_add(&l, w);
+    }
+    size_t n_words = l.n;
+    int quoted = (start > 0 && (rl_line_buffer[start - 1] == '"' || rl_line_buffer[start - 1] == '\''));
+    char quote = quoted ? rl_line_buffer[start - 1] : '"';
+    if(c->files) { /* File names are always quoted */
+        char *f;
+        for(int state = 0; (f = rl_filename_completion_function(text, state)); state++) {
+            int dir = is_dir(f);
+            char *w = malloc(strlen(f) + 4);
+            sprintf(w, "%s%s%s", quoted ? "" : (char[]) {quote, '\0'}, f, dir ? "/" : "");
+            free(f);
+            match_add(&l, w);
+        }
+    }
+    completion_words_free();
+    completion_words = calloc(l.n + 1, sizeof(char *));
+    for(size_t i = 1; i <= l.n; i++) { /* Undo head and skip */
+        const char *w = l.m[i];
+        char *d = malloc(skip + strlen(w) + 1);
+        memcpy(d, rl_line_buffer + ours, skip);
+        strcpy(d + skip, strlen(w) >= head ? w + head : w);
+        completion_words[completion_n_words++] = d;
+    }
+    script_completion_free(c);
+    if(l.n == 0) {
+        free(l.m);
+        return NULL;
+    }
+    if(l.n == 1) {
+        const char *w = l.m[1];
+        size_t len = strlen(w);
+        if(n_words == 1) {
+            if(len && w[len - 1] != '.' && w[len - 1] != '[') { /* E.g. "sim." is not complete */
+                strcat(l.m[1], " ");
+            }
+        } else if(len && w[len - 1] != '/') {
+            l.m[1] = realloc(l.m[1], len + 3);
+            sprintf(l.m[1] + len, "%c ", quote);
+        }
+        l.m[0] = l.m[1];
+        l.m[1] = NULL;
+        return l.m;
+    }
+    size_t common = strlen(l.m[1]);
+    for(size_t i = 2; i <= l.n; i++) {
+        size_t k = 0;
+        while(k < common && l.m[i][k] == l.m[1][k]) {
+            k++;
+        }
+        common = k;
+    }
+    if(common < strlen(text)) { /* E.g. words and quoted file names */
+        l.m[0] = strdup(text);
+    } else {
+        l.m[0] = malloc(common + 1);
+        memcpy(l.m[0], l.m[1], common);
+        l.m[0][common] = '\0';
+    }
+    return l.m;
+}
+
+void script_file_set_completion(script_session *s) {
+    completion_session = s;
+    if(!s) {
+        completion_words_free();
+    }
+    rl_attempted_completion_function = s ? completion_attempt : NULL;
+    rl_completer_word_break_characters = " \t\n;{}()[]=*+<>!&|,?:";
+    rl_completer_quote_characters = "\"'";
+#if RL_READLINE_VERSION >= 0x0500
+    rl_completion_display_matches_hook = s ? completion_display : NULL;
+#else
+    rl_completion_display_matches_hook = s ? (VFunction *)completion_display : NULL;
+#endif
+}
+#else
+void script_file_set_completion(script_session *s) {
+    (void)s;
+}
 #endif
 
 script_file *script_file_open(const char *filename) {
@@ -78,7 +231,6 @@ ssize_t script_file_getline(script_file *sfile, const char *prompt) {
     if(!sfile->interactive) {
        return script_file_getline_no_rl(sfile, prompt);
     }
-    rl_completer_quote_characters = "\"";
     char *line = readline(prompt);
     if(!line) {
         free(sfile->line);

@@ -61,12 +61,15 @@
 
 #include <QPlainTextEdit>
 #include <QVector>
+#include <functional>
 
 QT_BEGIN_NAMESPACE
 class QPaintEvent;
 class QResizeEvent;
 class QSize;
 class QWidget;
+class QCompleter;
+class QStringListModel;
 QT_END_NAMESPACE
 
 class LineNumberArea;
@@ -78,6 +81,15 @@ struct EditorDiagnostic {
     int length;
     Severity severity;
     QString message;
+};
+
+struct EditorCompletion {
+    struct Item {
+        QString text;
+        QString suffix; /* Added when the item is chosen, e.g. space or closing quote */
+    };
+    int start = 0; /* Items replace text from here to the cursor */
+    QVector<Item> items;
 };
 
 //![codeeditordefinition]
@@ -94,19 +106,30 @@ public:
     QString lineNumberAreaToolTip(const QPoint &pos) const;
     void setDiagnostics(const QVector<EditorDiagnostic> &diagnostics); /* Underlined, marked next to line numbers and shown as tooltips */
     void setDiagnosticColors(const QColor &error, const QColor &warning);
+    void setCompletionProvider(std::function<EditorCompletion(int position)> provider); /* Tab (after text) and Ctrl+Space */
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void keyPressEvent(QKeyEvent *event) override;
     bool viewportEvent(QEvent *event) override;
 
 private slots:
     void updateLineNumberAreaWidth(int newBlockCount);
     void updateLineNumberArea(const QRect &rect, int dy);
+    void insertCompletion(const QString &text);
 
 private:
     QString lineDiagnostics(int line) const;
     int markerWidth() const;
     void updateDiagnosticSelections();
+    void complete();
+    void updateCompletion();
+    void showCompletionPopup();
+    void insertCompletionItem(const EditorCompletion::Item &item);
+    std::function<EditorCompletion(int)> completionProvider;
+    QCompleter *completer;
+    QStringListModel *completionModel;
+    EditorCompletion completion;
     QWidget *lineNumberArea;
     QVector<EditorDiagnostic> diagnostics;
     QColor errorColor;

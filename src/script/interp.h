@@ -96,6 +96,7 @@ script_names *script_names_new(void);
 void script_names_add_program(script_names *n, const script_program *prog);
 void script_names_set_dynamic(script_names *n);
 int script_names_dynamic(const script_names *n);
+size_t script_names_list(const script_names *n, const char * const **names);
 void script_names_free(script_names *n);
 int script_names_known(script_interp *in, const script_names *n, const char *name);
 const script_expr *script_names_find_unknown(script_interp *in, const script_names *n, const script_expr *e);

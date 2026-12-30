@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QThread>
 #include <QTimer>
+#include "codeeditor.h"
 #include <QSharedPointer>
 #include <atomic>
 #include <vector>
@@ -205,6 +206,7 @@ private:
     QThread *workerThread;
     JabsWorker *worker;
     bool running; /* Worker is running. GUI must not access session while this is true. */
+    EditorCompletion completeScript(int position) const; /* Tab completion in the editor */
     RunMode runMode;
     QElapsedTimer runTimer;
     QAction *actionStop; /* In run panel (and shortcut) */

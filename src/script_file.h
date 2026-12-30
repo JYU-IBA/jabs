@@ -27,6 +27,7 @@ void script_file_close(script_file *sfile);
 ssize_t script_file_getline_no_rl(script_file *sfile, const char *prompt); /* Implementation that does not use readline. */
 ssize_t script_file_getline(script_file *sfile, const char *prompt);
 char *script_file_read_all(script_file *sfile, size_t *len);
+void script_file_set_completion(script_session *s); /* Tab completion of interactive input (readline) uses this session, NULL: none */
 #ifdef __cplusplus
 }
 #endif

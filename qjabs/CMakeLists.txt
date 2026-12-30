@@ -91,7 +91,7 @@ set(PROJECT_SOURCES
         ../src/script_file.c
         ../src/script_host.c
         ../src/script_props.c
-        ../src/script_args.c ../src/script_argdef.c
+        ../src/script_args.c ../src/script_argdef.c ../src/script_complete.c
         ../src/script/units.c
         ../src/script/value.c
         ../src/script/lexer.c

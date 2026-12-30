@@ -63,11 +63,21 @@
 #include <QPalette>
 #include <QHelpEvent>
 #include <QToolTip>
+#include <QCompleter>
+#include <QStringListModel>
+#include <QAbstractItemView>
+#include <QScrollBar>
+#include <QKeyEvent>
 
 
 CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent), errorColor(Qt::red), warningColor(QColor(0xbf, 0x88, 0x03))
 {
     lineNumberArea = new LineNumberArea(this);
+    completionModel = new QStringListModel(this);
+    completer = new QCompleter(completionModel, this);
+    completer->setWidget(this);
+    completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion); /* Items are already filtered */
+    connect(completer, qOverload<const QString &>(&QCompleter::activated), this, &CodeEditor::insertCompletion);
 
     connect(this, &CodeEditor::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
     connect(this, &CodeEditor::updateRequest, this, &CodeEditor::updateLineNumberArea);
@@ -268,4 +278,131 @@ bool LineNumberArea::event(QEvent *event)
         return true;
     }
     return QWidget::event(event);
+}
+
+void CodeEditor::setCompletionProvider(std::function<EditorCompletion(int)> provider)
+{
+    completionProvider = provider;
+}
+
+void CodeEditor::keyPressEvent(QKeyEvent *event)
+{
+    bool popup = completer->popup()->isVisible();
+    if(popup) {
+        switch(event->key()) {
+            case Qt::Key_Enter:
+            case Qt::Key_Return:
+            case Qt::Key_Escape:
+            case Qt::Key_Tab:
+            case Qt::Key_Backtab:
+                event->ignore(); /* Completer handles these */
+                return;
+            default:
+                break;
+        }
+    }
+    bool ctrlSpace = event->key() == Qt::Key_Space && (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier));
+    if(ctrlSpace || (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier && !textCursor().hasSelection())) {
+        QTextCursor tc = textCursor();
+        QString before = tc.block().text().left(tc.positionInBlock());
+        if(ctrlSpace || !before.trimmed().isEmpty()) { /* Tab at the beginning of a line indents */
+            complete();
+            return;
+        }
+    }
+    QPlainTextEdit::keyPressEvent(event);
+    if(popup) {
+        updateCompletion();
+    }
+}
+
+void CodeEditor::complete()
+{
+    if(!completionProvider || isReadOnly()) {
+        return;
+    }
+    completion = completionProvider(textCursor().position());
+    if(completion.items.isEmpty()) {
+        completer->popup()->hide();
+        return;
+    }
+    if(completion.items.size() == 1) {
+        insertCompletionItem(completion.items.first());
+        return;
+    }
+    int pos = textCursor().position();
+    QString typed = document()->toPlainText().mid(completion.start, pos - completion.start);
+    QString common = completion.items.first().text;
+    for(const auto &item : completion.items) {
+        int k = 0;
+        while(k < common.size() && k < item.text.size() && common[k] == item.text[k]) {
+            k++;
+        }
+        common.truncate(k);
+    }
+    if(common.size() > typed.size() && common.startsWith(typed)) {
+        QTextCursor tc = textCursor();
+        tc.setPosition(completion.start);
+        tc.setPosition(pos, QTextCursor::KeepAnchor);
+        tc.insertText(common);
+        setTextCursor(tc);
+    }
+    showCompletionPopup();
+}
+
+void CodeEditor::updateCompletion() /* Text or cursor changed while the popup is shown */
+{
+    completion = completionProvider ? completionProvider(textCursor().position()) : EditorCompletion();
+    if(completion.items.isEmpty()) {
+        completer->popup()->hide();
+        return;
+    }
+    showCompletionPopup();
+}
+
+void CodeEditor::showCompletionPopup()
+{
+    QStringList list;
+    for(const auto &item : completion.items) {
+        list << item.text;
+    }
+    completionModel->setStringList(list);
+    completer->setCompletionPrefix(QString());
+    QAbstractItemView *popup = completer->popup();
+    popup->setFont(font());
+    popup->setCurrentIndex(completionModel->index(0, 0));
+    QTextCursor tc = textCursor();
+    tc.setPosition(completion.start);
+    QRect r = cursorRect(tc);
+    r.setWidth(popup->sizeHintForColumn(0) + popup->verticalScrollBar()->sizeHint().width());
+    completer->complete(r);
+}
+
+void CodeEditor::insertCompletion(const QString &text)
+{
+    for(const auto &item : completion.items) {
+        if(item.text == text) {
+            insertCompletionItem(item);
+            return;
+        }
+    }
+}
+
+void CodeEditor::insertCompletionItem(const EditorCompletion::Item &item)
+{
+    QTextCursor tc = textCursor();
+    int pos = tc.position();
+    if(completion.start > pos) {
+        return;
+    }
+    QString suffix = item.suffix;
+    QString text = document()->toPlainText();
+    if(!suffix.isEmpty() && pos < text.size() && (text[pos] == suffix[0] || (suffix[0] == ' ' && text[pos].isSpace()))) {
+        suffix.clear(); /* Already there */
+    }
+    tc.setPosition(completion.start);
+    tc.setPosition(pos, QTextCursor::KeepAnchor);
+    tc.insertText(item.text + suffix);
+    setTextCursor(tc);
+    completer->popup()->hide();
 }
