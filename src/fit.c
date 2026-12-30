@@ -84,7 +84,11 @@ void fit_deriv_prepare_jspaces(const gsl_vector *x, fit_data *fit) {
         fit_variable *var = spc->var;
         double xj = gsl_vector_get(x, j);
         double delta = fit->h_df * GSL_MAX_DBL(fabs(fit_variable_value_from_x(var, xj)) / var->scale, 1.0);
-        if(fit_variable_value_from_x(var, xj + delta) > var->max) { /* Backward difference at the upper limit */
+        if(fit->df_backward) {
+            delta = -delta;
+        }
+        double value = fit_variable_value_from_x(var, xj + delta);
+        if(value > var->max || value < var->min) { /* Other direction at a limit */
             delta = -delta;
         }
         spc->delta_inv = 1.0/delta;
@@ -126,8 +130,7 @@ void fit_deriv_cleanup_jspaces(fit_data *fit) {
 }
 
 int fit_deriv_function(const gsl_vector *x, void *params, gsl_matrix *J) {
-    fit_data *fit = (fit_data *) params;
-    assert(fit->stats.iter_call >= 1); /* This function relies on data that was computed when iter_call == 1 */
+    fit_data *fit = (fit_data *) params; /* Simulation (sample, detectors) must be at x: fit_function() was called last at x */
 
     gsl_matrix_set_zero(J); /* We might only set parts of the Jacobian, the rest of the elements of the matrix should be zero. */
 
@@ -998,9 +1001,92 @@ static lm_eval_status fit_lm_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_FAILED;
 }
 
-static lm_eval_status fit_lm_df(const gsl_vector *x, gsl_matrix *J, void *data) {
+static int fit_deriv_two_sided(const gsl_vector *x, fit_data *fit, gsl_matrix *J) { /* Simulated spectra have small jumps (e.g. number of integration steps changes). A difference step across one gives a too large derivative, a jump is rarely on both sides. */
+    gsl_matrix *J_back = gsl_matrix_alloc(J->size1, J->size2);
+    if(!J_back) {
+        return GSL_FAILURE;
+    }
+    int status = fit_deriv_function(x, fit, J);
+    if(status == GSL_SUCCESS) {
+        fit->df_backward = TRUE;
+        status = fit_deriv_function(x, fit, J_back);
+        fit->df_backward = FALSE;
+    }
+    if(status == GSL_SUCCESS) {
+        for(size_t j = 0; j < J->size2; j++) {
+            gsl_vector_view fwd = gsl_matrix_column(J, j);
+            gsl_vector_view back = gsl_matrix_column(J_back, j);
+            double n_fwd = gsl_blas_dnrm2(&fwd.vector);
+            double n_back = gsl_blas_dnrm2(&back.vector);
+            gsl_vector_sub(&back.vector, &fwd.vector); /* back - fwd */
+            double n_diff = gsl_blas_dnrm2(&back.vector);
+            gsl_vector_scale(&back.vector, 0.5);
+            gsl_vector_add(&back.vector, &fwd.vector); /* Central difference, does not use f(x) */
+            double n_central = gsl_blas_dnrm2(&back.vector);
+            if(n_diff <= FIT_DF_AGREEMENT * GSL_MAX_DBL(n_fwd, n_back) || (n_central <= n_fwd && n_central <= n_back)) { /* Also when f(x) itself is off (a narrow dip): both one-sided differences are too large */
+                gsl_vector_memcpy(&fwd.vector, &back.vector);
+            } else if(n_back < n_fwd) { /* Jump on the forward side */
+                gsl_vector_scale(&back.vector, 2.0);
+                gsl_vector_sub(&back.vector, &fwd.vector); /* 2 * central - fwd = back */
+                gsl_vector_memcpy(&fwd.vector, &back.vector);
+            }
+            if(n_diff > FIT_DF_AGREEMENT * GSL_MAX_DBL(n_fwd, n_back)) {
+                jabs_message(MSG_VERBOSE, "Forward and backward differences of %s disagree (norms %g and %g, central %g), the smallest is used.\n", fit->jspace[j].var->name, n_fwd, n_back, n_central);
+            }
+        }
+    }
+    gsl_matrix_free(J_back);
+    return status;
+}
+
+static gsl_matrix *fit_jacobian_for_covariance(fit_data *fit, const gsl_vector *x, const double *weights) { /* Weighted, two-sided Jacobian at the result (f_iter), NULL on failure */
+    const size_t n = fit->f_iter->size;
+    gsl_matrix *J = gsl_matrix_alloc(n, x->size);
+    if(!J) {
+        return NULL;
+    }
+    int status = fit_deriv_two_sided(x, fit, J);
+    fit->stats.n_spectra += fit->stats.n_spectra_iter;
+    fit->stats.cputime_cumul += fit->stats.cputime_iter;
+    fit->stats.n_spectra_iter = 0;
+    fit->stats.cputime_iter = 0.0;
+    if(status != GSL_SUCCESS) {
+        fit->stats.error = FIT_ERROR_NONE; /* Fit itself was successful */
+        jabs_message(MSG_WARNING, "Two-sided Jacobian for uncertainties could not be calculated, Jacobian of the last iteration is used.\n");
+        gsl_matrix_free(J);
+        return NULL;
+    }
+    for(size_t i = 0; i < n; i++) {
+        gsl_vector_view row = gsl_matrix_row(J, i);
+        gsl_vector_scale(&row.vector, weights[i] > 0.0 ? sqrt(weights[i]) : 0.0);
+    }
+    return J;
+}
+
+static lm_eval_status fit_lm_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
     fit_lm_context *ctx = data;
-    if(fit_deriv_function(x, ctx->fit, J) == GSL_SUCCESS) {
+    const double h_df = ctx->fit->h_df;
+    int ok;
+    if(retry && !gsl_vector_equal(x, ctx->x_eval)) { /* Last evaluation was a rejected trial step */
+        gsl_vector *f = gsl_vector_alloc(ctx->fit->f_iter->size);
+        gsl_vector_memcpy(ctx->x_eval, x);
+        ok = f && fit_function(x, ctx->fit, f) == GSL_SUCCESS;
+        if(f) {
+            gsl_vector_free(f);
+        }
+        if(!ok) {
+            return ctx->fit->stats.error == FIT_ERROR_ABORTED ? LM_EVAL_FATAL : LM_EVAL_FAILED;
+        }
+    }
+    if(retry) {
+        ctx->fit->h_df *= pow(FIT_H_DF_RETRY_FACTOR, (double) (retry - 1));
+        jabs_message(MSG_VERBOSE, "Steps were rejected, Jacobian is calculated again with forward and backward differences (difference step %g times the normal).\n", ctx->fit->h_df / h_df);
+        ok = (fit_deriv_two_sided(x, ctx->fit, J) == GSL_SUCCESS);
+    } else {
+        ok = (fit_deriv_function(x, ctx->fit, J) == GSL_SUCCESS);
+    }
+    ctx->fit->h_df = h_df;
+    if(ok) {
         return LM_EVAL_OK;
     }
     return ctx->fit->stats.error == FIT_ERROR_ABORTED ? LM_EVAL_FATAL : LM_EVAL_FAILED;
@@ -1050,6 +1136,10 @@ static int fit_error_from_lm(lm_status status, const fit_lm_context *ctx) {
             return FIT_SUCCESS_CHISQ;
         case LM_SUCCESS_MINIMUM:
             return FIT_SUCCESS_MINIMUM;
+        case LM_SUCCESS_STALLED:
+            return FIT_SUCCESS_STALLED;
+        case LM_SUCCESS_ROUGH:
+            return FIT_SUCCESS_ROUGH;
         case LM_ERROR_MAXITER:
             return FIT_ERROR_MAXITER;
         case LM_ERROR_NO_PROGRESS:
@@ -1545,6 +1635,12 @@ int fit_do(fit_data *fit) {
             jabs_message(MSG_ERROR, "Fit aborted in phase \"%s\", reason: %s.\n", fit_phase_to_str(phase), fit_error_str(fit->stats.error));
             break;
         }
+        if(fit->stats.error == FIT_SUCCESS_ROUGH) {
+            jabs_message(MSG_VERBOSE, "Chi squared increases by %g also for vanishingly small steps (simulated spectra are not smooth).\n", lm_get_info(w)->chisq_jump);
+        }
+        if(fit->stats.error == FIT_SUCCESS_STALLED) {
+            jabs_message(MSG_WARNING, "Fit phase \"%s\" stopped at the best point found: %s. Result may not be the exact minimum.\n", fit_phase_to_str(phase), fit_error_str(fit->stats.error));
+        }
         if(!gsl_vector_equal(x, ctx.x_eval)) { /* Last evaluation was a rejected trial: spectra, sample and detectors of the result */
             gsl_vector *f_final = gsl_vector_alloc(n);
             if(fit_function(x, fit, f_final) != GSL_SUCCESS) {
@@ -1564,13 +1660,15 @@ int fit_do(fit_data *fit) {
         fit->fit_iter_callback(stats_done);
     }
 
+    gsl_matrix *J_cov = NULL;
     if(fit->stats.error < 0) { /* Revert changes on error */
         for(size_t i = 0; i < fit_params->n; i++) {
             fit_variable *var = &(fit_params->vars[i]);
             *(var->value) = var->value_orig;
         }
     } else { /* Do final calculations when fit was successful */
-        const gsl_matrix *J = lm_jacobian(w); /* Weighted */
+        J_cov = fit_jacobian_for_covariance(fit, x, weights);
+        const gsl_matrix *J = J_cov ? J_cov : lm_jacobian(w); /* Weighted */
         const gsl_vector *f = lm_residual(w); /* Weighted */
         for(size_t i = 0; i < fit_params->n; i++) {
             fit_variable *var = &(fit_params->vars[i]);
@@ -1600,6 +1698,9 @@ int fit_do(fit_data *fit) {
 #endif
             fit_uncertainty_spectra(fit, J, fit->covar, f, &wts.vector, f_uncertainty);
         }
+    }
+    if(J_cov) {
+        gsl_matrix_free(J_cov);
     }
     lm_free(w);
     free(x_lo);
@@ -1673,6 +1774,10 @@ double fit_emin(fit_data *fit, size_t i_det) {
 
 const char *fit_error_str(int error) {
     switch(error) {
+        case FIT_SUCCESS_ROUGH:
+            return "minimum within the accuracy of the simulation (chi squared increases also for vanishingly small steps)";
+        case FIT_SUCCESS_STALLED:
+            return "no step reduces chi squared although a reduction is predicted (simulation is not smooth enough at this point?)";
         case FIT_SUCCESS_MINIMUM:
             return "minimum found (no further reduction of chi squared possible)";
         case FIT_SUCCESS_CHISQ:

@@ -20,7 +20,7 @@ set emin 150keV
 add fit range [200:449] [450:700]
 add fit range [1050:1110]
 fit *calib*,fluence,thick1,thick2,rough1,conc2_O
-expected = "32.62084884 0.2415918424 -0.3385439767 1.730464267e+10"
+expected = "32.62084796 0.241591343 -0.3385406898 1.73079666e+10"
 got = sprintf("%.10g %.10g %.10g %.10g", fitvar.thick1/1tfu, fitvar.thick1.err/1tfu, fit.corr["thick1"]["fluence"], fit.covar["fluence"]["thick2"]/1tfu)
 do for [i = 1:4] {
     if(abs(number(word(got, i))/number(word(expected, i)) - 1) > 1e-4) {

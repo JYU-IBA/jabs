@@ -39,8 +39,10 @@ typedef enum lm_status {
     LM_SUCCESS_DELTA = 1, /* Step size below tolerance */
     LM_SUCCESS_CHISQ = 2, /* Relative change of chi squared below tolerance */
     LM_SUCCESS_MINIMUM = 3, /* Steps rejected, but no reduction was predicted either */
+    LM_SUCCESS_ROUGH = 5, /* Chi squared increases by a finite amount (chisq_jump) also for vanishingly small steps: a minimum within the accuracy of the model, which has small jumps */
+    LM_SUCCESS_STALLED = 4, /* Steps rejected although reduction was predicted, also with recalculated Jacobians, after earlier accepted steps (e.g. model not smooth). Result is the best point. */
     LM_ERROR_MAXITER = -1,
-    LM_ERROR_NO_PROGRESS = -2, /* Steps rejected although reduction was predicted */
+    LM_ERROR_NO_PROGRESS = -2, /* Steps rejected although reduction was predicted, no step was accepted */
     LM_ERROR_EVAL = -3, /* Trial points could not be evaluated (consecutive failures) */
     LM_ERROR_INIT = -4, /* Starting point could not be evaluated */
     LM_ERROR_JACOBIAN = -5,
@@ -60,13 +62,15 @@ typedef struct lm_info { /* State after an accepted step (or at the start, iter 
     size_t n_at_limit; /* Variables at a bound */
     size_t n_evals; /* Function evaluations, total */
     size_t n_jacobians;
+    size_t n_jacobian_retries; /* Jacobians recalculated after rejected steps, total */
+    double chisq_jump; /* LM_SUCCESS_ROUGH: increase of chi squared for the smallest step */
 } lm_info;
 
 typedef struct lm_problem {
     size_t n; /* Residuals */
     size_t p; /* Parameters, p <= n */
     lm_eval_status (*f)(const gsl_vector *x, gsl_vector *f, void *data); /* Unweighted residuals */
-    lm_eval_status (*df)(const gsl_vector *x, gsl_matrix *J, void *data); /* Jacobian of unweighted residuals. Called only after f and accept at the same x. */
+    lm_eval_status (*df)(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data); /* Jacobian of unweighted residuals. Called after f and accept at the same x, except when retry is nonzero (f was evaluated last at a rejected trial point). Retry is nonzero when steps from the previous Jacobian at this x were all rejected: a numerical Jacobian should use a larger difference step (model may not be smooth). */
     void (*accept)(const gsl_vector *x, const gsl_vector *f, void *data); /* Optional. x (f evaluated last) becomes the current point. */
     int (*iter)(const lm_info *info, void *data); /* Optional. After each accepted step and at the start. Nonzero stops (LM_ERROR_ABORTED). */
     const double *weights; /* n, NULL for unweighted */
@@ -87,6 +91,7 @@ typedef struct lm_params {
     double damp_floor; /* D_j >= damp_floor * max_k D_k */
     double bound_fraction; /* A step that would cross a bound goes this fraction of the way to it, to the bound if the previous step also wanted to cross it. Models can be degenerate at a bound (e.g. zero roughness), a variable passing by should not stop there. */
     int damp_max; /* Default 1. If 0, D_j is the column norm at the current point (Marquardt) instead of the largest seen. */
+    size_t max_jacobian_retries; /* Jacobian is recalculated (retry 1, 2, ...) this many times at a point where all steps are rejected before giving up */
 } lm_params;
 
 typedef struct lm_workspace lm_workspace;

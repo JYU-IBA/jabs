@@ -18,6 +18,7 @@
 #include <gsl/gsl_blas.h>
 #include "lm.h"
 
+#define LM_JUMP_RATIO (100.0) /* Actual increase of chi squared this many times the predicted reduction of a negligible step: model has a jump at the current point */
 #define LM_MU_TINY (1e-10) /* Nearly Gauss-Newton step, used to tell a minimum from a lack of progress */
 
 struct lm_workspace {
@@ -37,6 +38,7 @@ struct lm_workspace {
     gsl_vector *work; /* 3p, for rcond */
     int *free_var;
     gsl_vector *D_max; /* Largest column norms so far */
+    gsl_vector *D_max_prev; /* Before the Jacobian at the current point, a recalculated Jacobian replaces its contribution */
     double *d_fixed; /* Step of variables that are not free (truncated at a bound) */
     int *cross, *cross_prev; /* Step would cross a bound (-1 lower, 1 upper): trial step, accepted step */
     double chisq;
@@ -55,7 +57,8 @@ lm_params lm_params_default(void) {
         .mu_max = 1e10,
         .damp_floor = 1e-6,
         .bound_fraction = 0.5,
-        .damp_max = 1
+        .damp_max = 1,
+        .max_jacobian_retries = 2
     };
     return p;
 }
@@ -92,11 +95,12 @@ lm_workspace *lm_alloc(const lm_problem *prob) {
     w->work = gsl_vector_alloc(3 * p);
     w->free_var = calloc(p, sizeof(int));
     w->D_max = gsl_vector_alloc(p);
+    w->D_max_prev = gsl_vector_alloc(p);
     w->cross = calloc(p, sizeof(int));
     w->d_fixed = calloc(p, sizeof(double));
     w->cross_prev = calloc(p, sizeof(int));
     if(!w->x || !w->x_trial || !w->f || !w->f_trial || !w->sw || !w->r || !w->J || !w->Jw || !w->QR || !w->tau_qr || !w->qtr || !w->g || !w->D ||
-       !w->delta || !w->M || !w->tau_m || !w->b || !w->sol || !w->res || !w->work || !w->free_var || !w->D_max || !w->cross || !w->cross_prev || !w->d_fixed) {
+       !w->delta || !w->M || !w->tau_m || !w->b || !w->sol || !w->res || !w->work || !w->free_var || !w->D_max || !w->D_max_prev || !w->cross || !w->cross_prev || !w->d_fixed) {
         lm_free(w);
         return NULL;
     }
@@ -111,7 +115,7 @@ void lm_free(lm_workspace *w) {
     if(!w) {
         return;
     }
-    gsl_vector *vecs[] = {w->x, w->x_trial, w->f, w->f_trial, w->sw, w->r, w->tau_qr, w->qtr, w->g, w->D, w->delta, w->tau_m, w->b, w->sol, w->res, w->work, w->D_max};
+    gsl_vector *vecs[] = {w->x, w->x_trial, w->f, w->f_trial, w->sw, w->r, w->tau_qr, w->qtr, w->g, w->D, w->delta, w->tau_m, w->b, w->sol, w->res, w->work, w->D_max, w->D_max_prev};
     for(size_t i = 0; i < sizeof(vecs) / sizeof(vecs[0]); i++) {
         if(vecs[i]) {
             gsl_vector_free(vecs[i]);
@@ -178,7 +182,7 @@ static double weighted_chisq(const lm_workspace *w, const gsl_vector *f) {
     return sum;
 }
 
-static lm_status at_point(lm_workspace *w) { /* w->x and w->f are the new current point: Jacobian, damping and QR there */
+static lm_status at_point(lm_workspace *w, size_t retry) { /* w->x and w->f are the new current point: Jacobian, damping and QR there */
     const size_t n = w->prob.n, p = w->prob.p;
     if(w->prob.accept) {
         w->prob.accept(w->x, w->f, w->prob.data);
@@ -187,7 +191,7 @@ static lm_status at_point(lm_workspace *w) { /* w->x and w->f are the new curren
         gsl_vector_set(w->r, i, gsl_vector_get(w->sw, i) * gsl_vector_get(w->f, i));
     }
     gsl_blas_ddot(w->r, w->r, &w->chisq);
-    lm_eval_status s = w->prob.df(w->x, w->J, w->prob.data);
+    lm_eval_status s = w->prob.df(w->x, w->J, retry, w->prob.data);
     w->info.n_jacobians++;
     if(s == LM_EVAL_FATAL) {
         return LM_ERROR_FATAL;
@@ -376,15 +380,15 @@ static int step_is_zero(const lm_workspace *w) {
     return 1;
 }
 
-static lm_status give_up(lm_workspace *w, const lm_params *params, size_t n_rejected, size_t n_failed) { /* Too many consecutive rejections at the current point */
+static lm_status give_up(lm_workspace *w, const lm_params *params, size_t n_rejected, size_t n_failed, int progress) { /* Too many consecutive rejections at the current point, also after recalculating the Jacobian. Progress: earlier steps were accepted. */
     if(n_failed == n_rejected) {
         return LM_ERROR_EVAL;
     }
     double pred;
-    if(trial_step(w, LM_MU_TINY, params->bound_fraction, &pred)) {
-        return LM_ERROR_NO_PROGRESS;
+    if(!trial_step(w, LM_MU_TINY, params->bound_fraction, &pred) && pred <= params->chisq_tol * w->chisq) {
+        return LM_SUCCESS_MINIMUM;
     }
-    return pred <= params->chisq_tol * w->chisq ? LM_SUCCESS_MINIMUM : LM_ERROR_NO_PROGRESS;
+    return progress ? LM_SUCCESS_STALLED : LM_ERROR_NO_PROGRESS;
 }
 
 lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
@@ -406,12 +410,14 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
     if(s != LM_EVAL_OK || !residuals_finite(w->f)) {
         return LM_ERROR_INIT;
     }
-    lm_status status = at_point(w);
+    lm_status status = at_point(w, 0);
     if(status) {
         gsl_vector_memcpy(x, w->x);
         return status;
     }
     apply_damp_floor(w, params->damp_floor, params->damp_max, 1);
+    double mu_point = params->mu_init; /* Damping at the time the current point was reached */
+    size_t retry = 0;
     w->info.chisq0 = w->chisq;
     double mu = params->mu_init, nu = 2.0;
     w->info.mu = mu;
@@ -423,6 +429,7 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
     for(size_t iter = 1; iter <= params->maxiter; iter++) {
         size_t n_rejected = 0, n_failed = 0;
         double chisq_trial = 0.0;
+        double pred_last = 0.0, increase_last = 0.0; /* Last evaluated trial step */
         while(1) {
             double pred;
             if(trial_step(w, mu, params->bound_fraction, &pred)) {
@@ -442,8 +449,11 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
             }
             if(s != LM_EVAL_OK || !residuals_finite(w->f_trial)) {
                 n_failed++;
+                pred_last = increase_last = 0.0;
             } else {
                 chisq_trial = weighted_chisq(w, w->f_trial);
+                pred_last = pred;
+                increase_last = chisq_trial - w->chisq;
                 double rho = pred > 0.0 ? (w->chisq - chisq_trial) / pred : -1.0;
                 if(rho > params->rho_min) {
                     mu *= fmax(1.0 / 3.0, 1.0 - pow(2.0 * rho - 1.0, 3));
@@ -458,7 +468,29 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
             mu *= nu;
             nu *= 2.0;
             if(n_rejected >= params->max_rejects || mu > params->mu_max) {
-                status = give_up(w, params, n_rejected, n_failed);
+                if(increase_last > 0.0 && pred_last <= params->chisq_tol * w->chisq && increase_last > LM_JUMP_RATIO * pred_last) { /* A smooth model would change by about pred_last */
+                    w->info.chisq_jump = increase_last;
+                    status = LM_SUCCESS_ROUGH;
+                    goto done;
+                }
+                if(n_failed < n_rejected && retry < params->max_jacobian_retries) { /* Jacobian may be wrong, e.g. a jump in the model inside the difference step */
+                    retry++;
+                    w->info.n_jacobian_retries++;
+                    status = at_point(w, retry);
+                    if(status) {
+                        goto done;
+                    }
+                    if(iter > 1) {
+                        gsl_vector_memcpy(w->D_max, w->D_max_prev);
+                    }
+                    apply_damp_floor(w, params->damp_floor, params->damp_max, iter == 1);
+                    mu = mu_point;
+                    nu = 2.0;
+                    n_rejected = 0;
+                    n_failed = 0;
+                    continue;
+                }
+                status = give_up(w, params, n_rejected, n_failed, iter > 1);
                 goto done;
             }
         }
@@ -468,13 +500,16 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
         w->cross = tmp;
         gsl_vector_swap(w->x, w->x_trial);
         gsl_vector_swap(w->f, w->f_trial);
-        status = at_point(w);
+        gsl_vector_memcpy(w->D_max_prev, w->D_max);
+        retry = 0;
+        status = at_point(w, 0);
         if(status) {
             goto done;
         }
         apply_damp_floor(w, params->damp_floor, params->damp_max, 0);
         w->info.iter = iter;
         w->info.mu = mu;
+        mu_point = mu;
         w->info.n_rejected = n_rejected;
         w->info.n_failed = n_failed;
         if(w->prob.iter && w->prob.iter(&w->info, w->prob.data)) {
@@ -520,6 +555,10 @@ const char *lm_status_str(lm_status status) {
             return "chi squared change below tolerance";
         case LM_SUCCESS_MINIMUM:
             return "minimum found (no further reduction of chi squared possible)";
+        case LM_SUCCESS_ROUGH:
+            return "minimum within the accuracy of the model (chi squared increases also for vanishingly small steps)";
+        case LM_SUCCESS_STALLED:
+            return "steps were rejected although chi squared should decrease, also with recalculated Jacobians";
         case LM_ERROR_MAXITER:
             return "maximum number of iterations reached";
         case LM_ERROR_NO_PROGRESS:

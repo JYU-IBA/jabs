@@ -36,7 +36,8 @@ static lm_eval_status rosenbrock_f(const gsl_vector *x, gsl_vector *f, void *dat
     return LM_EVAL_OK;
 }
 
-static lm_eval_status rosenbrock_df(const gsl_vector *x, gsl_matrix *J, void *data) {
+static lm_eval_status rosenbrock_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+    (void) retry;
     (void) data;
     gsl_matrix_set(J, 0, 0, -20.0 * gsl_vector_get(x, 0));
     gsl_matrix_set(J, 0, 1, 10.0);
@@ -82,7 +83,8 @@ static lm_eval_status exp_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_OK;
 }
 
-static lm_eval_status exp_df(const gsl_vector *x, gsl_matrix *J, void *data) {
+static lm_eval_status exp_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+    (void) retry;
     (void) data;
     double A = gsl_vector_get(x, 0), lambda = gsl_vector_get(x, 1);
     for(size_t i = 0; i < EXP_N; i++) {
@@ -167,7 +169,8 @@ static lm_eval_status linear_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_OK;
 }
 
-static lm_eval_status linear_df(const gsl_vector *x, gsl_matrix *J, void *data) {
+static lm_eval_status linear_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+    (void) retry;
     (void) x;
     (void) data;
     gsl_matrix_set(J, 0, 0, 1.0);
@@ -207,7 +210,8 @@ static lm_eval_status log_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_OK;
 }
 
-static lm_eval_status log_df(const gsl_vector *x, gsl_matrix *J, void *data) {
+static lm_eval_status log_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+    (void) retry;
     fail_data *d = data;
     CHECK(gsl_vector_get(x, 0) == d->last_accepted); /* Jacobian only at accepted points */
     gsl_matrix_set(J, 0, 0, 1.0 / gsl_vector_get(x, 0));
@@ -272,7 +276,8 @@ static void test_evaluation_fails(void) {
 }
 
 /* Jacobian with the wrong sign: every step increases chi squared, also small ones */
-static lm_eval_status wrong_df(const gsl_vector *x, gsl_matrix *J, void *data) {
+static lm_eval_status wrong_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+    (void) retry;
     (void) data;
     gsl_matrix_set(J, 0, 0, -1.0 / gsl_vector_get(x, 0));
     return LM_EVAL_OK;
@@ -287,6 +292,61 @@ static void test_no_progress(void) {
     lm_status s = lm_solve(w, &params, x);
     CHECK_STATUS(s, LM_ERROR_NO_PROGRESS);
     CHECK(gsl_vector_get(x, 0) == 20.0);
+    gsl_vector_free(x);
+    lm_free(w);
+}
+
+/* Wrong sign, except when the Jacobian is calculated again after rejected steps */
+static lm_eval_status wrong_unless_retry_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+    (void) data;
+    gsl_matrix_set(J, 0, 0, (retry ? 1.0 : -1.0) / gsl_vector_get(x, 0));
+    return LM_EVAL_OK;
+}
+
+static void test_jacobian_retry(void) {
+    lm_problem prob = {.n = 1, .p = 1, .f = log_f, .df = wrong_unless_retry_df};
+    lm_workspace *w = lm_alloc(&prob);
+    gsl_vector *x = gsl_vector_alloc(1);
+    gsl_vector_set(x, 0, 20.0);
+    lm_params params = lm_params_default();
+    lm_status s = lm_solve(w, &params, x);
+    CHECK(is_success(s));
+    CHECK_NEAR(gsl_vector_get(x, 0), 2.0, 1e-3);
+    CHECK(lm_get_info(w)->n_jacobian_retries > 0);
+    params.max_jacobian_retries = 0;
+    gsl_vector_set(x, 0, 20.0);
+    CHECK_STATUS(lm_solve(w, &params, x), LM_ERROR_NO_PROGRESS);
+    gsl_vector_free(x);
+    lm_free(w);
+}
+
+/* f1 = x - 2, f2 is 10 except at x = 2.5 exactly (a narrow dip of the model, Jacobian does not see it) */
+static lm_eval_status dip_f(const gsl_vector *x, gsl_vector *f, void *data) {
+    (void) data;
+    double x0 = gsl_vector_get(x, 0);
+    gsl_vector_set(f, 0, x0 - 2.0);
+    gsl_vector_set(f, 1, x0 == 2.5 ? 0.0 : 10.0);
+    return LM_EVAL_OK;
+}
+
+static lm_eval_status dip_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+    (void) x;
+    (void) retry;
+    (void) data;
+    gsl_matrix_set(J, 0, 0, 1.0);
+    gsl_matrix_set(J, 1, 0, 0.0);
+    return LM_EVAL_OK;
+}
+
+static void test_dip(void) {
+    lm_problem prob = {.n = 2, .p = 1, .f = dip_f, .df = dip_df};
+    lm_workspace *w = lm_alloc(&prob);
+    gsl_vector *x = gsl_vector_alloc(1);
+    gsl_vector_set(x, 0, 2.5);
+    lm_params params = lm_params_default();
+    CHECK_STATUS(lm_solve(w, &params, x), LM_SUCCESS_ROUGH);
+    CHECK(gsl_vector_get(x, 0) == 2.5);
+    CHECK_NEAR(lm_get_info(w)->chisq_jump, 100.0, 1e-3);
     gsl_vector_free(x);
     lm_free(w);
 }
@@ -350,6 +410,8 @@ int main(void) {
     test_failing_region();
     test_evaluation_fails();
     test_no_progress();
+    test_jacobian_retry();
+    test_dip();
     test_abort();
     test_maxiter();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
