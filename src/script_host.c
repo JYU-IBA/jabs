@@ -23,6 +23,7 @@
 #include "script_host.h"
 #include "script/parser.h"
 #include "script_props.h"
+#include "script_functions.h"
 #include "script_args.h"
 #include "script/lexer.h"
 
@@ -351,6 +352,7 @@ script_interp *script_host_interp_new(script_session *s) {
     };
     script_interp *in = script_interp_new(&host);
     script_interp_set_max_depth(in, SCRIPT_FILES_NESTED_MAX);
+    script_functions_register(in);
     return in;
 }
 

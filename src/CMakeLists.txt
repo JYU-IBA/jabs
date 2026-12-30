@@ -44,7 +44,7 @@ add_library(jabsobjects OBJECT
         sample.c brick.c ion.c simulation.c reaction.c options.c
         spectrum.c fit.c fit_params.c rotate.c detector.c jabs.c
         roughness.c  script.c  generic.c message.c aperture.c
-        geostragg.c  script_command.c script_session.c script_file.c script_host.c script_props.c script_args.c script_argdef.c script_complete.c
+        geostragg.c  script_command.c script_session.c script_file.c script_host.c script_props.c script_args.c script_argdef.c script_complete.c script_functions.c
         calibration.c prob_dist.c idf2jbs.c idfelementparsers.c
         idfparse.c nuclear_stopping.c stop.c des.c
         simulation_workspace.c sim_reaction.c sim_calc_params.c

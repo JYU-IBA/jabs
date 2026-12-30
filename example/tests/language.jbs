@@ -65,3 +65,11 @@ test roi [900:1300] 538976.52 1e-6
 if(value(2MV*const.e, "MeV") != 2 || abs(value(const.e**2/(4*const.pi*const.eps0)/1fm, "MeV")/1.439964548 - 1) > 1e-9 || abs(const.r_e/2.8179403262e-15m - 1) > 1e-9 || abs(value(const.m_p*const.c**2, "MeV")/938.27208816 - 1) > 1e-10 || const.pi != pi) {
     exit error "physical constants are wrong"
 }
+
+# Masses and kinematics
+if(abs(value(mass("28Si"), "u")/27.976927 - 1) > 1e-7 || Z("Au") != 79 || Z("28Si") != 14 || abs(kin_erd("4He", "1H", 30deg)/(4*mass("4He")*mass("1H")*cos(30deg)**2/(mass("4He") + mass("1H"))**2) - 1) > 1e-12) {
+    exit error "masses or ERD kinematics are wrong"
+}
+if(abs(kin_nra("4He", "197Au", "4He", 165deg, 2MeV)/(2MeV*kin_rbs("4He", "197Au", 165deg)) - 1) > 1e-9 || abs(kin_rbs("4He", "197Au", 165deg)/0.9231977 - 1) > 1e-6 || kin_rbs("28Si", "12C", 20deg, "-") >= kin_rbs("28Si", "12C", 20deg)) {
+    exit error "RBS or NRA kinematics are wrong"
+}

@@ -1,0 +1,221 @@
+/*
+
+    Jaakko's Backscattering Simulator (JaBS)
+    Copyright (C) 2021 - 2026 Jaakko Julin
+
+    This program is free software; you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation; either version 2 of the License, or
+    (at your option) any later version.
+
+    See LICENSE.txt for the full license.
+
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <jibal_kin.h>
+#include "reaction.h"
+#include "script_functions.h"
+
+#define SET_ERR(...) snprintf(err, SCRIPT_ERR_LEN, __VA_ARGS__)
+
+/* mass("28Si"), mass("Si"), Z("Si"), kin_rbs(), kin_erd(), kin_nra() */
+
+static const jibal *host_jibal(script_interp *in) {
+    const script_session *s = script_interp_host_ctx(in);
+    return s ? s->jibal : NULL;
+}
+
+static int isotope_or_element(script_interp *in, const script_value *v, const jibal_isotope **isotope, const jibal_element **element, char *err) { /* One of them is set */
+    const jibal *jibal = host_jibal(in);
+    *isotope = NULL;
+    *element = NULL;
+    if(v->type != SCRIPT_VALUE_STRING) {
+        SET_ERR("expected an isotope or an element (e.g. \"28Si\" or \"Si\")");
+        return -1;
+    }
+    if(!jibal) {
+        SET_ERR("isotope data is not available");
+        return -1;
+    }
+    *isotope = jibal_isotope_find(jibal->isotopes, v->str, 0, 0);
+    if(!*isotope) {
+        *element = jibal_element_find(jibal->elements, v->str);
+    }
+    if(!*isotope && !*element) {
+        SET_ERR("\"%s\" is not an isotope or an element", v->str);
+        return -1;
+    }
+    return 0;
+}
+
+static int arg_isotope(script_interp *in, const script_value *v, const jibal_isotope **isotope, char *err) {
+    const jibal_element *element;
+    if(isotope_or_element(in, v, isotope, &element, err)) {
+        return -1;
+    }
+    if(!*isotope) {
+        const jibal_isotope *common = NULL;
+        for(size_t i = 0; i < element->n_isotopes; i++) {
+            if(!common || element->isotopes[i]->abundance > common->abundance) {
+                common = element->isotopes[i];
+            }
+        }
+        SET_ERR("\"%s\" is an element, an isotope is needed (e.g. \"%s\")", v->str, common ? common->name : "28Si");
+        return -1;
+    }
+    return 0;
+}
+
+static int arg_mass(script_interp *in, const script_value *v, double *m, char *err) { /* Isotope, element (average mass) or a mass */
+    if(v->type == SCRIPT_VALUE_STRING) {
+        const jibal_isotope *isotope;
+        const jibal_element *element;
+        if(isotope_or_element(in, v, &isotope, &element, err)) {
+            return -1;
+        }
+        *m = isotope ? isotope->mass : element->avg_mass;
+        return 0;
+    }
+    script_quantity q;
+    if(script_value_to_quantity(v, &q, err)) {
+        return -1;
+    }
+    if(!script_dim_equal(q.dim, script_dim_mass) || !(q.value > 0.0)) {
+        SET_ERR("expected an isotope, an element or a positive mass (e.g. \"4He\" or 4.0026u)");
+        return -1;
+    }
+    *m = q.value;
+    return 0;
+}
+
+static int arg_dim(const script_value *v, script_dim dim, const char *what, double *out, char *err) {
+    script_quantity q;
+    if(script_value_to_quantity(v, &q, err)) {
+        return -1;
+    }
+    if(!script_dim_equal(q.dim, dim)) {
+        SET_ERR("expected %s (e.g. %s)", what, script_dim_equal(dim, script_dim_angle) ? "165deg" : "2MeV");
+        return -1;
+    }
+    *out = q.value;
+    return 0;
+}
+
+static int fn_mass(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)n;
+    double m;
+    if(a[0].type != SCRIPT_VALUE_STRING) {
+        SET_ERR("expected an isotope or an element (e.g. \"28Si\" or \"Si\")");
+        return -1;
+    }
+    if(arg_mass(in, &a[0], &m, err)) {
+        return -1;
+    }
+    *out = script_value_number(m, script_dim_mass);
+    return 0;
+}
+
+static int fn_Z(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)n;
+    const jibal_isotope *isotope;
+    const jibal_element *element;
+    if(isotope_or_element(in, &a[0], &isotope, &element, err)) {
+        return -1;
+    }
+    *out = script_value_dimensionless(isotope ? isotope->Z : element->Z);
+    return 0;
+}
+
+static int kin_result(double k, const char *what, script_value *out, char *err) {
+    if(!isfinite(k) || k <= 0.0) {
+        SET_ERR("%s is not possible at this angle", what);
+        return -1;
+    }
+    *out = script_value_dimensionless(k);
+    return 0;
+}
+
+static int fn_kin_rbs(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* kin_rbs(m1, m2, theta [, "-"]) */
+    double m1, m2, theta;
+    char sign = '+';
+    if(arg_mass(in, &a[0], &m1, err) || arg_mass(in, &a[1], &m2, err) || arg_dim(&a[2], script_dim_angle, "an angle", &theta, err)) {
+        return -1;
+    }
+    if(n > 3) {
+        char *s = script_value_to_string(&a[3]);
+        int ok = (strcmp(s, "+") == 0 || strcmp(s, "-") == 0);
+        sign = s[0];
+        free(s);
+        if(!ok) {
+            SET_ERR("the fourth argument is \"+\" or \"-\" (solution with higher or lower energy)");
+            return -1;
+        }
+    }
+    if(sign == '-' && m1 <= m2) {
+        SET_ERR("the lower energy solution (\"-\") exists only when the ion is heavier than the target");
+        return -1;
+    }
+    if((m1 > m2 && fabs(sin(theta)) > m2 / m1) || (m1 >= m2 && cos(theta) <= 0.0)) { /* Maximum scattering angle */
+        SET_ERR("scattering is not possible at this angle (maximum is %g deg)", m1 > m2 ? asin(m2 / m1) / C_DEG : 90.0);
+        return -1;
+    }
+    return kin_result(jibal_kin_rbs(m1, m2, theta, sign), "scattering", out, err);
+}
+
+static int fn_kin_erd(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* kin_erd(m1, m2, theta) */
+    (void)n;
+    double m1, m2, theta;
+    if(arg_mass(in, &a[0], &m1, err) || arg_mass(in, &a[1], &m2, err) || arg_dim(&a[2], script_dim_angle, "an angle", &theta, err)) {
+        return -1;
+    }
+    if(fabs(theta) >= C_PI_2) {
+        SET_ERR("recoils go forward only (angle below 90 degrees)");
+        return -1;
+    }
+    return kin_result(jibal_kin_erd(m1, m2, theta), "recoiling", out, err);
+}
+
+static int fn_kin_nra(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* kin_nra(incident, target, product, theta, E [, Q]) */
+    const jibal *jibal = host_jibal(in);
+    const jibal_isotope *incident, *target, *product;
+    double theta, E;
+    if(arg_isotope(in, &a[0], &incident, err) || arg_isotope(in, &a[1], &target, err) || arg_isotope(in, &a[2], &product, err) ||
+       arg_dim(&a[3], script_dim_angle, "an angle", &theta, err) || arg_dim(&a[4], script_dim_energy, "an energy", &E, err)) {
+        return -1;
+    }
+    int Z4 = incident->Z + target->Z - product->Z;
+    int A4 = incident->A + target->A - product->A;
+    const jibal_isotope *residual = (Z4 >= 0 && A4 > 0) ? jibal_isotope_find(jibal->isotopes, NULL, Z4, A4) : NULL;
+    if(!residual) {
+        SET_ERR("there is no residual nucleus with Z = %i and A = %i", Z4, A4);
+        return -1;
+    }
+    reaction r = {.type = REACTION_FILE, .incident = incident, .target = target, .product = product, .residual = residual};
+    r.Q = (incident->mass + target->mass - product->mass - residual->mass) * C_C2;
+    if(n > 5 && arg_dim(&a[5], script_dim_energy, "an energy (Q value)", &r.Q, err)) {
+        return -1;
+    }
+    if(E + r.Q <= 0.0) {
+        SET_ERR("the reaction is not possible at this energy (Q = %g keV)", r.Q / C_KEV);
+        return -1;
+    }
+    double E_out = reaction_product_energy(&r, theta, E);
+    if(!isfinite(E_out) || E_out <= 0.0) {
+        SET_ERR("%s is not emitted at this angle", product->name);
+        return -1;
+    }
+    *out = script_value_number(E_out, script_dim_energy);
+    return 0;
+}
+
+void script_functions_register(script_interp *in) {
+    script_interp_register_function(in, "mass", 1, 1, fn_mass);
+    script_interp_register_function(in, "Z", 1, 1, fn_Z);
+    script_interp_register_function(in, "kin_rbs", 3, 4, fn_kin_rbs);
+    script_interp_register_function(in, "kin_erd", 3, 3, fn_kin_erd);
+    script_interp_register_function(in, "kin_nra", 5, 6, fn_kin_nra);
+}
