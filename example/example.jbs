@@ -1,5 +1,6 @@
 #!/usr/bin/env jabs
 #This is a comment
+set echo off #default is "on", commands are echoed back, useful for logging
 set ion 4He #4He is also known as "a"
 set energy 2027keV
 set alpha 0 #this and the following two lines are equivalent
@@ -65,4 +66,16 @@ show fit ranges
 print "There is", result(sample.areal["Au"]), "of gold in the sample."
 ratio(a, b) = sample.layer[2].conc[a]/sample.layer[2].conc[b] #User defined function, evaluated each time it is called
 print "O/Si ratio in SiO2 is", result(ratio("O", "Si")), "and oxygen concentration is", result(sample.layer[2].conc["O"], "%")
+
+#Doing math is easy!
+Au_theory = sigma_rbs(sim.ion, "197Au", det[1].theta, sim.energy) * sample.areal["Au"]  * sim.fluence * det[1].solid #Fitted value, surface approximation
+
+print "We should have " . Au_theory . " counts of Au in the spectrum based on the fitted values and surface approximation."
+
+Au_exp = counts(1053, 1098)
+Au_sim = counts(1053, 1098, "sim")
+
+print "Exp ratio:", Au_exp/Au_theory
+print "Sim ratio:", Au_sim/Au_theory
+
 #roi [1060:1092]
