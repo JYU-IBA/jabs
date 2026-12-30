@@ -119,7 +119,9 @@ User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) 
 
 ## Fitting
 
-The multidimensional nonlinear least-squares fitting is based on Levenberg-Marquardt algorithm [GSL multifit](https://www.gnu.org/software/gsl/doc/html/nls.html).
+The multidimensional nonlinear least-squares fitting uses the Levenberg-Marquardt algorithm ([lm.c](src/lm.c)), linear algebra is from [GSL](https://www.gnu.org/software/gsl/).
+
+Fit variables have physical limits (e.g. thicknesses and fluence can not be negative, resolution must be positive), and steps of the fit stay within them. A step where the simulation fails is rejected and the fit continues with a smaller step. Variables can start from zero (e.g. calibration offset). A variable that ends at its limit is reported as such, without an uncertainty. Fit stops when the step size (`set fit xtolerance`) or relative change of chi squared (`set fit chisq_tolerance`) is small enough, or when no step reduces chi squared: this is reported as a minimum if no reduction is predicted either, otherwise as an error (fit is not converging).
 
 Example:
 

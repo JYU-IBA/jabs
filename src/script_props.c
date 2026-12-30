@@ -100,7 +100,7 @@ const script_prop script_props[] = {
     SIM(JIBAL_CONFIG_VAR_BOOL, "erd", NULL, 0, erd, NULL, "Add ERD reactions by default (forward angles only)"),
     SIM(JIBAL_CONFIG_VAR_BOOL, "rbs", NULL, 0, rbs, NULL, "Add RBS reactions by default"),
     FIT(JIBAL_CONFIG_VAR_SIZE, "maxiter", "maxiter", n_iters_max, "Maximum number of iterations in the fit"),
-    FIT(JIBAL_CONFIG_VAR_DOUBLE, "xtolerance", "xtolerance", xtol, "Fit convergence parameter tolerance (xtol in gsl_multifit_nlinear)"),
+    FIT(JIBAL_CONFIG_VAR_DOUBLE, "xtolerance", "xtolerance", xtol, "Fit convergence tolerance of step size, relative to the values of fit variables"),
     FIT(JIBAL_CONFIG_VAR_DOUBLE, "chisq_tolerance", "chisq_tolerance", chisq_tol, "Fit convergence chi squared tolerance"),
     FIT(JIBAL_CONFIG_VAR_DOUBLE, "chisq_fast_tolerance", "chisq_fast_tolerance", chisq_fast_tol, "Fit convergence chi squared tolerance in fast mode"),
     FIT(JIBAL_CONFIG_VAR_BOOL, "cl", "cl", cl, "Calculate confidence limits (BETA)"),
