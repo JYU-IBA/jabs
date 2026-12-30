@@ -18,7 +18,6 @@
 #include <gsl/gsl_matrix.h>
 #include <gsl/gsl_multifit.h>
 #include "table.h"
-#include <gsl/gsl_multifit_nlinear.h>
 
 #include <jibal.h>
 
@@ -37,6 +36,7 @@
 extern "C" {
 #endif
 
+#define FIT_SUCCESS_MINIMUM (3)
 #define FIT_SUCCESS_CHISQ (2)
 #define FIT_SUCCESS_DELTA (1)
 #define FIT_SUCCESS (0)
@@ -50,6 +50,7 @@ extern "C" {
 #define FIT_ERROR_ABORTED (-7)
 #define FIT_ERROR_INIT (-8)
 #define FIT_ERROR_SIMULATION (-9)
+#define FIT_ERROR_EVAL (-10)
 
 typedef enum fit_phase {
         FIT_PHASE_NONE = 0,
@@ -119,7 +120,6 @@ typedef struct fit_data {
     double chisq_tol; /* Chi squared relative change tolerance */
     double chisq_fast_tol; /* Chi squared relative change tolerance (fast phase) */
     int cl; /* Calculate confidence limits */
-    gsl_multifit_nlinear_fdf *fdf;
     size_t dof; /* Degrees of freedom (calculated) */
     fit_stats stats; /* Fit statistics, updated as we iterate */
     int phase_start; /* Fit phase to start from (see FIT_PHASE -defines) */
@@ -170,7 +170,8 @@ int fit_parameters_set_from_vector(fit_data *fit, const gsl_vector *x); /* Updat
 int fit_function(const gsl_vector *x, void *params, gsl_vector *f);
 int fit_determine_active_detectors(fit_data *fit);
 int fit_sanity_check(const fit_data *fit);
-void fit_iter_stats_update(fit_data *params, const gsl_multifit_nlinear_workspace *w);
+struct lm_info;
+void fit_iter_stats_update(fit_data *fit, const struct lm_info *info);
 void fit_iter_stats_print(const fit_stats *stats, jabs_table *t); /* Adds and prints a row */
 void fit_stats_print(const fit_stats *stats, jabs_msg_level msg_level);
 int fit_data_fit_range_add(fit_data *fit_data, const roi *range); /* Makes a deep copy */

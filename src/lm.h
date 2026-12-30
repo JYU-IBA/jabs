@@ -17,7 +17,8 @@
 
 /* Levenberg-Marquardt for weighted nonlinear least squares, min sum_i w_i f_i(x)^2, with bounds lo <= x <= hi.
  *
- * Damping is mu * D^2, D_j is the norm of column j of the weighted Jacobian (Marquardt) at the current point, with a floor.
+ * Damping is mu * D^2, D_j is the largest norm of column j of the weighted Jacobian seen during the solve (More), with a floor.
+ * Damping of a variable does not decrease when it becomes less sensitive, which keeps it from taking huge steps.
  * Trial steps are projected onto the bounds. A trial point that can not be evaluated is rejected like a step that does not reduce chi squared. */
 
 #include <stddef.h>
@@ -83,6 +84,7 @@ typedef struct lm_params {
     double mu_init;
     double mu_max;
     double damp_floor; /* D_j >= damp_floor * max_k D_k */
+    int damp_max; /* Default 1. If 0, D_j is the column norm at the current point (Marquardt) instead of the largest seen. */
 } lm_params;
 
 typedef struct lm_workspace lm_workspace;

@@ -39,6 +39,8 @@
 #include "histogram.h"
 #include "fit.h"
 #include "table.h"
+#include "lm.h"
+#include <gsl/gsl_multifit_nlinear.h> /* gsl_multifit_nlinear_covar() */
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -126,7 +128,6 @@ void fit_deriv_cleanup_jspaces(fit_data *fit) {
 int fit_deriv_function(const gsl_vector *x, void *params, gsl_matrix *J) {
     fit_data *fit = (fit_data *) params;
     assert(fit->stats.iter_call >= 1); /* This function relies on data that was computed when iter_call == 1 */
-    assert(fit->fdf->p == fit->fit_params->n_active);
 
     gsl_matrix_set_zero(J); /* We might only set parts of the Jacobian, the rest of the elements of the matrix should be zero. */
 
@@ -201,11 +202,6 @@ int fit_deriv_function(const gsl_vector *x, void *params, gsl_matrix *J) {
 int fit_function(const gsl_vector *x, void *params, gsl_vector *f) {
     fit_data *fit = (fit_data *) params;
     fit->stats.iter_call++;
-    if(fit->stats.iter_call == 1) { /* Clear stored spectra from previous iteration */
-        for(size_t i = 0; i < fit->n_det_spectra; i++) {
-            result_spectra_free(&fit->spectra[i]);
-        }
-    }
     if(fit_parameters_set_from_vector(fit, x)) { /* This also sets some helper numbers and arrays */
         return GSL_FAILURE;
     }
@@ -234,8 +230,7 @@ int fit_function(const gsl_vector *x, void *params, gsl_vector *f) {
     jabs_progress(-1.0, "Fit (%s phase), iteration %zu: simulating", fit_phase_to_str(fit->stats.phase), fit->stats.iter);
     if(fit->sim->n_det == 1) { /* Skip OpenMP if only one workspace */
         fit_data_det *fdd = &fit->fdd[0];
-        result_spectra *spectra = (fit->stats.iter_call == 1 ? &fit->spectra[fdd->i_det] : NULL);
-        error = fit_detector(fit->jibal, fdd, fit->sim, spectra, f);
+        error = fit_detector(fit->jibal, fdd, fit->sim, &fit->spectra[fdd->i_det], f); /* Spectra of every evaluation, the last one is the accepted point when the fit callback is called */
     } else {
         int i;
         const int n = (int) fit->sim->n_det;
@@ -249,9 +244,8 @@ int fit_function(const gsl_vector *x, void *params, gsl_vector *f) {
             if(fdd->n_ranges == 0) { /* This will NOT simulate those detectors that don't participate in fit! */
                 continue;
             }
-            result_spectra *spectra = (fit->stats.iter_call == 1 ? &fit->spectra[fdd->i_det] : NULL); /* Pass spectra pointer on first call */
             gsl_vector_view f_det = gsl_vector_subvector(f, fdd->f_offset, fdd->n_ch);
-            if(fit_detector(fit->jibal, fdd, fit->sim, spectra, &f_det.vector)) {
+            if(fit_detector(fit->jibal, fdd, fit->sim, &fit->spectra[fdd->i_det], &f_det.vector)) {
                 error = TRUE;
             }
         }
@@ -267,10 +261,6 @@ int fit_function(const gsl_vector *x, void *params, gsl_vector *f) {
     fit->stats.cputime_iter += (end - start);
     fit->stats.n_evals_iter++;
     fit->stats.n_spectra_iter += fit->sim->n_det;
-    if(fit->stats.iter_call == 1) {
-        gsl_vector_memcpy(fit->f_iter, f); /* Store residual vector on first call, this acts as baseline for everything we do later */
-    }
-    //gsl_vector_memcpy(f, fit->f);
     DEBUGSTR("Successful fit function call.");
     return GSL_SUCCESS;
 }
@@ -302,16 +292,14 @@ int fit_parameters_set_from_vector(fit_data *fit, const gsl_vector *x) {
     return GSL_SUCCESS;
 }
 
-void fit_iter_stats_update(fit_data *fit_data, const gsl_multifit_nlinear_workspace *w) {
-    gsl_vector *f = gsl_multifit_nlinear_residual(w);
-    /* compute reciprocal condition number of J(x) */
-    gsl_multifit_nlinear_rcond(&fit_data->stats.rcond, w);
-    gsl_blas_ddot(f, f, &fit_data->stats.chisq);
-    fit_data->stats.norm = gsl_blas_dnrm2(f);
-    fit_data->stats.chisq_dof = fit_data->stats.chisq / fit_data->dof;
-    fit_data->stats.n_evals += fit_data->stats.n_evals_iter;
-    fit_data->stats.n_spectra += fit_data->stats.n_spectra_iter;
-    fit_data->stats.cputime_cumul += fit_data->stats.cputime_iter;
+void fit_iter_stats_update(fit_data *fit, const lm_info *info) {
+    fit->stats.rcond = info->rcond;
+    fit->stats.chisq = info->chisq;
+    fit->stats.norm = sqrt(info->chisq);
+    fit->stats.chisq_dof = fit->stats.chisq / fit->dof;
+    fit->stats.n_evals += fit->stats.n_evals_iter;
+    fit->stats.n_spectra += fit->stats.n_spectra_iter;
+    fit->stats.cputime_cumul += fit->stats.cputime_iter;
 }
 
 static jabs_table *fit_iter_stats_table(void) {
@@ -947,36 +935,14 @@ void fit_data_print(const fit_data *fit, jabs_msg_level msg_level) {
     jabs_message(msg_level, "\nFit %zu ranges with %zu channels total.\n", fit->n_fit_ranges, fit_data_ranges_calculate_number_of_channels(fit));
 }
 
-int jabs_test_delta(const gsl_vector *dx, const gsl_vector *x, double epsabs, double epsrel) { /* test_delta() copied from GSL convergence.c and modified */
-    int ok = TRUE;
-    DEBUGVERBOSEMSG("Test deltas to x->size=%zu\n", x->size);
-    for(size_t i = 0; i < x->size; i++) {
-        double xi = gsl_vector_get(x, i);
-        double dxi = gsl_vector_get(dx, i);
-        double tolerance = epsabs + epsrel * fabs(xi);
-        double rel = fabs(dxi) / tolerance; /* "How many times over the acceptable tolerance are we */
-        DEBUGVERBOSEMSG("Test delta: i %zu, xi %g, dxi %g, tolerance %g, rel %g\n", i, xi, dxi, tolerance, rel);
-        if(rel >= 1.0) {
-            DEBUGVERBOSEMSG("Fails because %g > 1.0.\n", rel);
-            ok = FALSE;
-            break;
-        }
-    }
-    if(ok)
-        return GSL_SUCCESS;
-    return GSL_CONTINUE;
-}
-
-int multifit_nlinear_print_jacobian(const gsl_multifit_nlinear_workspace *w, const char *filename) {
-    gsl_matrix *J = gsl_multifit_nlinear_jac(w);
+static int print_jacobian(const gsl_matrix *J, const char *filename) {
     FILE *f = fopen_file_or_stream(filename, "w");
     if(!f) {
         return EXIT_FAILURE;
     }
     for(size_t i = 0; i < J->size1; i++) {
         for(size_t j = 0; j < J->size2; j++) {
-            double val = gsl_matrix_get(J, i, j);
-            fprintf(f, " %12e", val);
+            fprintf(f, " %12e", gsl_matrix_get(J, i, j));
         }
         fprintf(f, "\n");
     }
@@ -984,84 +950,108 @@ int multifit_nlinear_print_jacobian(const gsl_multifit_nlinear_workspace *w, con
     return EXIT_SUCCESS;
 }
 
-static int fit_driver_iterate(const size_t maxiter, const double xtol, const double chisq_tol, fit_data *fit, gsl_multifit_nlinear_workspace *w, jabs_table *t) {
-    int status = 0;
-    double chisq_dof_old;
-    for(size_t iter = 0; iter <= maxiter; iter++) {
-        fit->stats.iter_call = 0;
-        fit->stats.iter = iter;
-        if(iter) {
-            chisq_dof_old = fit->stats.chisq_dof;
-            fit->stats.cputime_iter = 0.0;
-            fit->stats.n_evals_iter = 0;
-            fit->stats.n_spectra_iter = 0;
-            status = gsl_multifit_nlinear_iterate(w);
-            DEBUGMSG("Iteration status %i (%s)", status, gsl_strerror(status));
-        }
-        if(fit->stats.error) {
-            return fit->stats.error;
-        }
-        if(status == GSL_ENOPROG && iter == 1) {
-            return FIT_ERROR_NO_PROGRESS;
-        }
-        if(status != GSL_SUCCESS && status != GSL_ENOPROG) { /* E.g. fit function failed without setting an error */
-            jabs_message(MSG_ERROR, "Fit iteration failed: %s.\n", gsl_strerror(status));
-            return FIT_ERROR_GENERIC;
-        }
-        fit_iter_stats_update(fit, w);
-        fit_iter_stats_print(&fit->stats, t);
+typedef struct fit_lm_context { /* Callbacks of lm_solve() */
+    fit_data *fit;
+    lm_workspace *w;
+    jabs_table *t;
+    gsl_vector *x_eval; /* Point of the last call to fit_function() */
+    int eval_error; /* Error of the last trial point that could not be evaluated */
+} fit_lm_context;
+
+static lm_eval_status fit_lm_f(const gsl_vector *x, gsl_vector *f, void *data) {
+    fit_lm_context *ctx = data;
+    fit_data *fit = ctx->fit;
+    gsl_vector_memcpy(ctx->x_eval, x);
+    if(fit_function(x, fit, f) == GSL_SUCCESS) {
+        return LM_EVAL_OK;
+    }
+    if(fit->stats.error == FIT_ERROR_ABORTED || jabs_abort_requested()) {
+        fit->stats.error = FIT_ERROR_ABORTED;
+        return LM_EVAL_FATAL;
+    }
+    ctx->eval_error = fit->stats.error ? fit->stats.error : FIT_ERROR_SIMULATION;
+    fit->stats.error = FIT_ERROR_NONE; /* Trial step is rejected, fit continues */
+    return LM_EVAL_FAILED;
+}
+
+static lm_eval_status fit_lm_df(const gsl_vector *x, gsl_matrix *J, void *data) {
+    fit_lm_context *ctx = data;
+    if(fit_deriv_function(x, ctx->fit, J) == GSL_SUCCESS) {
+        return LM_EVAL_OK;
+    }
+    return ctx->fit->stats.error == FIT_ERROR_ABORTED ? LM_EVAL_FATAL : LM_EVAL_FAILED;
+}
+
+static void fit_lm_accept(const gsl_vector *x, const gsl_vector *f, void *data) {
+    (void) x;
+    fit_lm_context *ctx = data;
+    gsl_vector_memcpy(ctx->fit->f_iter, f); /* Baseline of the Jacobian */
+}
+
+static int fit_lm_iter(const lm_info *info, void *data) {
+    fit_lm_context *ctx = data;
+    fit_data *fit = ctx->fit;
+    fit->stats.iter = info->iter;
+    fit_iter_stats_update(fit, info);
+    fit_iter_stats_print(&fit->stats, ctx->t);
+    fit->stats.cputime_iter = 0.0;
+    fit->stats.n_evals_iter = 0;
+    fit->stats.n_spectra_iter = 0;
 #ifdef DEBUG
-        if(fit->stats.phase > FIT_PHASE_FAST) {
-            char *jacobian_filename;
-            asprintf(&jacobian_filename, "jacobian_iter%zu.dat", fit->stats.iter);
-            if(jacobian_filename) {
-                multifit_nlinear_print_jacobian(w, jacobian_filename);
-                free(jacobian_filename);
-            }
-        }
-#endif
-        if(fit->fit_iter_callback) {
-            if(fit->fit_iter_callback(fit->stats)) {
-                return FIT_ERROR_ABORTED;
-            }
-        }
-        if(jabs_abort_requested()) {
-            return FIT_ERROR_ABORTED;
-        }
-        if(iter == 0)
-            continue;
-        /* test for convergence */
-        status = jabs_test_delta(w->dx, w->x, xtol * xtol, xtol);
-        if(status == GSL_SUCCESS) {
-            return FIT_SUCCESS_DELTA;
-        }
-        double chisq_change = 1.0 - fit->stats.chisq_dof / chisq_dof_old;
-        if(fit->stats.chisq_dof > chisq_dof_old) {
-            jabs_message(MSG_WARNING, "Chisq increased, this probably shouldn't happen.\n");
-        }
-        if(chisq_change < chisq_tol) {
-            return FIT_SUCCESS_CHISQ;
+    if(fit->stats.phase > FIT_PHASE_FAST) {
+        char *jacobian_filename;
+        asprintf(&jacobian_filename, "jacobian_iter%zu.dat", fit->stats.iter);
+        if(jacobian_filename) {
+            print_jacobian(lm_jacobian(ctx->w), jacobian_filename);
+            free(jacobian_filename);
         }
     }
-    return FIT_ERROR_MAXITER;
-}
-
-int jabs_gsl_multifit_nlinear_driver(const size_t maxiter, const double xtol, const double chisq_tol, fit_data *fit, gsl_multifit_nlinear_workspace *w) {
-    jabs_table *t = fit_iter_stats_table();
-    jabs_table_print_header(t, MSG_INFO, NULL);
-    int status = fit_driver_iterate(maxiter, xtol, chisq_tol, fit, w, t);
-    jabs_table_free(t);
-    return status;
-}
-
-void fit_report_results(const fit_data *fit, const gsl_multifit_nlinear_workspace *w, const gsl_multifit_nlinear_fdf *fdf) {
-    jabs_message(MSG_INFO, "summary from method '%s/%s'\n", gsl_multifit_nlinear_name(w), gsl_multifit_nlinear_trs_name(w));
-    jabs_message(MSG_INFO, "number of iterations: %zu\n", gsl_multifit_nlinear_niter(w));
-    jabs_message(MSG_INFO, "function evaluations: %zu\n", fit->stats.n_evals);
-#ifdef DEBUG
-    jabs_message(MSG_INFO, "function evaluations (GSL): %zu\n", fdf->nevalf);
 #endif
-    jabs_message(MSG_INFO, "Jacobian evaluations: %zu\n", fdf->nevaldf);
+    if(fit->fit_iter_callback && fit->fit_iter_callback(fit->stats)) {
+        return 1;
+    }
+    if(jabs_abort_requested()) {
+        return 1;
+    }
+    fit->stats.iter = info->iter + 1; /* Progress messages of the next iteration */
+    fit->stats.iter_call = 0;
+    return 0;
+}
+
+static int fit_error_from_lm(lm_status status, const fit_lm_context *ctx) {
+    switch(status) {
+        case LM_SUCCESS_DELTA:
+            return FIT_SUCCESS_DELTA;
+        case LM_SUCCESS_CHISQ:
+            return FIT_SUCCESS_CHISQ;
+        case LM_SUCCESS_MINIMUM:
+            return FIT_SUCCESS_MINIMUM;
+        case LM_ERROR_MAXITER:
+            return FIT_ERROR_MAXITER;
+        case LM_ERROR_NO_PROGRESS:
+            return FIT_ERROR_NO_PROGRESS;
+        case LM_ERROR_EVAL:
+            return FIT_ERROR_EVAL;
+        case LM_ERROR_INIT:
+            return ctx->eval_error ? ctx->eval_error : FIT_ERROR_INIT;
+        case LM_ERROR_JACOBIAN:
+            return ctx->fit->stats.error ? ctx->fit->stats.error : FIT_ERROR_SIMULATION;
+        case LM_ERROR_ABORTED:
+            return FIT_ERROR_ABORTED;
+        case LM_ERROR_FATAL:
+            return ctx->fit->stats.error ? ctx->fit->stats.error : FIT_ERROR_GENERIC;
+        case LM_ERROR_ALLOC:
+            return FIT_ERROR_GENERIC;
+    }
+    return FIT_ERROR_GENERIC;
+}
+
+void fit_report_results(const fit_data *fit, const lm_workspace *w) {
+    const lm_info *info = lm_get_info(w);
+    jabs_message(MSG_INFO, "summary from method 'Levenberg-Marquardt'\n");
+    jabs_message(MSG_INFO, "number of iterations: %zu\n", info->iter);
+    jabs_message(MSG_INFO, "function evaluations: %zu\n", fit->stats.n_evals);
+    jabs_message(MSG_INFO, "Jacobian evaluations: %zu\n", info->n_jacobians);
     jabs_message(MSG_INFO, "number of spectra simulated: %zu\n", fit->stats.n_spectra);
     jabs_message(MSG_INFO, "reason for stopping: %s\n", fit_error_str(fit->stats.error));
     jabs_message(MSG_INFO, "initial |f(x)| = %f\n", sqrt(fit->stats.chisq0));
@@ -1354,38 +1344,19 @@ int fit_do(fit_data *fit) {
             return EXIT_FAILURE;
         }
     }
-    const gsl_multifit_nlinear_type *T = gsl_multifit_nlinear_trust;
-    gsl_multifit_nlinear_workspace *w;
-    gsl_multifit_nlinear_parameters fdf_params = gsl_multifit_nlinear_default_parameters();
-    fdf_params.trs = gsl_multifit_nlinear_trs_lm;
-    fdf_params.solver = gsl_multifit_nlinear_solver_qr;
-    fdf_params.h_df = sqrt(GSL_DBL_EPSILON) * 10.0;
-    gsl_multifit_nlinear_fdf *fdf = malloc(sizeof(gsl_multifit_nlinear_fdf));
-    fdf->params = fit;
-    fit->fdf = fdf;
-    fdf->f = &fit_function;
-    fdf->df = &fit_deriv_function; /*  &fit_deriv_function to use our own finite difference to determine Jacobian, NULL to use GSL. */
-    if(fdf->df) {
-        DEBUGSTR("Using our own function to calculate Jacobian.");
-    }
-    fdf->fvv = NULL; /* No geodesic acceleration */
-    fdf->n = fit_data_ranges_calculate_number_of_channels(fit);
-    fdf->p = fit_params->n_active;
-    if(fdf->n < fdf->p) {
-        jabs_message(MSG_ERROR, "Not enough data (%zu points) for given number of free parameters (%zu)\n", fdf->n, fdf->p);
-        free(fdf);
+    const size_t n = fit_data_ranges_calculate_number_of_channels(fit);
+    const size_t p = fit_params->n_active;
+    if(n < p) {
+        jabs_message(MSG_ERROR, "Not enough data (%zu points) for given number of free parameters (%zu)\n", n, p);
         return -1;
     }
-    fit->dof = fdf->n - fdf->p;
-    fit->h_df = fdf_params.h_df;
-    jabs_message(MSG_INFO, "%zu channels and %zu parameters in fit, %zu degrees of %s\n", fdf->n, fdf->p, fit->dof, fit->dof < 10000 ? "freedom.":"FREEDOOOOM!!!");
-    if(fit_data_jspace_init(fit, fdf->n)) {
+    fit->dof = n - p;
+    fit->h_df = sqrt(GSL_DBL_EPSILON) * 10.0;
+    jabs_message(MSG_INFO, "%zu channels and %zu parameters in fit, %zu degrees of %s\n", n, p, fit->dof, fit->dof < 10000 ? "freedom.":"FREEDOOOOM!!!");
+    if(fit_data_jspace_init(fit, n)) {
         jabs_message(MSG_ERROR, "Could not initialize Jacobian evaluation workspace for %zu parameters.\n", fit->fit_params->n_active);
     }
-    gsl_vector *f;
-    gsl_matrix *J;
-    int status;
-    double *weights = calloc(fdf->n, sizeof(double));
+    double *weights = calloc(n, sizeof(double));
     if(!weights)
         return 1;
     size_t i_w = 0;
@@ -1408,8 +1379,8 @@ int fit_do(fit_data *fit) {
     if(fit_data_fdd_init(fit)) {
         return EXIT_FAILURE;
     }
-    assert(i_w == fdf->n);
-    fit->f_iter = gsl_vector_alloc(fdf->n);
+    assert(i_w == n);
+    fit->f_iter = gsl_vector_alloc(n);
     fit->covar = gsl_matrix_alloc(fit_params->n_active, fit_params->n_active);
     gsl_vector *x = gsl_vector_alloc(fit_params->n_active);
 
@@ -1420,10 +1391,16 @@ int fit_do(fit_data *fit) {
     }
 
     gsl_vector_view wts = gsl_vector_view_array(weights, i_w);
-
-    w = gsl_multifit_nlinear_alloc(T, &fdf_params, fdf->n, fdf->p);
+    fit_lm_context ctx = {.fit = fit, .x_eval = gsl_vector_alloc(p)};
+    lm_problem prob = {.n = n, .p = p, .f = fit_lm_f, .df = fit_lm_df, .accept = fit_lm_accept, .iter = fit_lm_iter, .weights = weights, .data = &ctx};
+    lm_workspace *w = lm_alloc(&prob);
+    ctx.w = w;
+    if(!w || !ctx.x_eval) {
+        jabs_message(MSG_ERROR, "Could not allocate fit workspace.\n");
+        fit->stats.error = FIT_ERROR_GENERIC;
+    }
     sim_calc_params p_orig = *fit->sim->params; /* Store original values (will be used in final stage of fitting) */
-    for(int phase = fit->phase_start; phase <= fit->phase_stop; phase++) { /* Phase 1 is "fast", phase 2 normal. */
+    for(int phase = fit->phase_start; w && phase <= fit->phase_stop; phase++) { /* Phase 1 is "fast", phase 2 normal. */
         assert(phase >= FIT_PHASE_FAST && phase <= FIT_PHASE_SLOW);
         double xtol = fit->xtol;
         double chisq_tol = fit->chisq_tol;
@@ -1453,25 +1430,40 @@ int fit_do(fit_data *fit) {
         jabs_message(MSG_INFO, "\nInitializing fit phase \"%s\". Xtol = %e, chisq_tol %e\n", fit_phase_to_str(phase), xtol, chisq_tol);
         jabs_message(MSG_VERBOSE, "Simulation parameters for this phase:\n");
         sim_calc_params_print(fit->sim->params, MSG_VERBOSE);
-        jabs_message(MSG_IMPORTANT, "Initializing fit...\n");
-        status = gsl_multifit_nlinear_winit(x, &wts.vector, fdf, w);
-        if(status != 0) {
-            jabs_message(MSG_ERROR, "Fit aborted in initialization.\n");
-            fit->stats.error = jabs_abort_requested() ? FIT_ERROR_ABORTED : FIT_ERROR_INIT;
-            break;
-        }
-        /* compute initial cost function */
-        f = gsl_multifit_nlinear_residual(w);
-        gsl_blas_ddot(f, f, &fit->stats.chisq0);
-        jabs_message(MSG_IMPORTANT, "Done. Starting iteration...\n");
-        status = jabs_gsl_multifit_nlinear_driver(fit->n_iters_max, xtol, chisq_tol, fit, w); /* Fit */
-        fit->stats.error = status;
-        if(status < 0) {
+        lm_params lmp = lm_params_default();
+        lmp.maxiter = fit->n_iters_max;
+        lmp.xtol = xtol;
+        lmp.chisq_tol = chisq_tol;
+        ctx.eval_error = FIT_ERROR_NONE;
+        ctx.t = fit_iter_stats_table();
+        jabs_table_print_header(ctx.t, MSG_INFO, NULL);
+        lm_status lm_s = lm_solve(w, &lmp, x);
+        jabs_table_free(ctx.t);
+        ctx.t = NULL;
+        fit->stats.chisq0 = lm_get_info(w)->chisq0;
+        fit->stats.iter = lm_get_info(w)->iter;
+        fit->stats.n_evals += fit->stats.n_evals_iter; /* Rejected trials after the last accepted step */
+        fit->stats.n_spectra += fit->stats.n_spectra_iter;
+        fit->stats.cputime_cumul += fit->stats.cputime_iter;
+        fit->stats.n_evals_iter = fit->stats.n_spectra_iter = 0;
+        fit->stats.cputime_iter = 0.0;
+        fit->stats.error = fit_error_from_lm(lm_s, &ctx);
+        if(fit->stats.error < 0) {
             jabs_message(MSG_ERROR, "Fit aborted in phase \"%s\", reason: %s.\n", fit_phase_to_str(phase), fit_error_str(fit->stats.error));
             break;
         }
+        if(!gsl_vector_equal(x, ctx.x_eval)) { /* Last evaluation was a rejected trial: spectra, sample and detectors of the result */
+            gsl_vector *f_final = gsl_vector_alloc(n);
+            if(fit_function(x, fit, f_final) != GSL_SUCCESS) {
+                fit->stats.error = fit->stats.error ? fit->stats.error : FIT_ERROR_SIMULATION;
+            }
+            gsl_vector_free(f_final);
+            if(fit->stats.error < 0) {
+                break;
+            }
+        }
         jabs_message(MSG_IMPORTANT, "Phase \"%s\" finished. Time used for actual simulation so far: %.3lf s.\n", fit_phase_to_str(phase), fit->stats.cputime_cumul);
-        fit_report_results(fit, w, fdf);
+        fit_report_results(fit, w);
     }
     if(fit->fit_iter_callback) { /* Fit phases are over (final calculations may follow), callback gets phase FIT_PHASE_NONE */
         fit_stats stats_done = fit->stats;
@@ -1485,15 +1477,13 @@ int fit_do(fit_data *fit) {
             *(var->value) = var->value_orig;
         }
     } else { /* Do final calculations when fit was successful */
-        /* compute covariance of best fit parameters */
-        J = gsl_multifit_nlinear_jac(w);
+        const gsl_matrix *J = lm_jacobian(w); /* Weighted */
+        const gsl_vector *f = lm_residual(w); /* Weighted */
         gsl_multifit_nlinear_covar(J, 0.0, fit->covar);
-
-        /* compute final cost */
         gsl_blas_ddot(f, f, &fit->stats.chisq);
         fit->stats.chisq_dof = fit->stats.chisq / fit->dof;
 
-        fit_parameters_update(fit_params, w, fit->covar, fit->stats.chisq_dof);
+        fit_parameters_update(fit_params, x, fit->covar, fit->stats.chisq_dof);
         if(sample_model_renormalize(fit->sm)) {
             jabs_message(MSG_WARNING, "Could not renormalize concentrations of sample model after the fit.\n");
         }
@@ -1513,11 +1503,11 @@ int fit_do(fit_data *fit) {
             fit_uncertainty_spectra(fit, J, fit->covar, f, &wts.vector, f_uncertainty);
         }
     }
-    gsl_multifit_nlinear_free(w);
+    lm_free(w);
+    gsl_vector_free(ctx.x_eval);
     gsl_vector_free(fit->f_iter);
     gsl_vector_free(x);
     free(weights);
-    free(fdf);
     fit_data_jspace_free(fit);
     return fit->stats.error;
 }
@@ -1581,6 +1571,8 @@ double fit_emin(fit_data *fit, size_t i_det) {
 
 const char *fit_error_str(int error) {
     switch(error) {
+        case FIT_SUCCESS_MINIMUM:
+            return "minimum found (no further reduction of chi squared possible)";
         case FIT_SUCCESS_CHISQ:
             return "chi squared change below tolerance";
         case FIT_SUCCESS_DELTA:
@@ -1592,7 +1584,9 @@ const char *fit_error_str(int error) {
         case FIT_ERROR_MAXITER:
             return "maximum number of iterations reached";
         case FIT_ERROR_NO_PROGRESS:
-            return "iteration is not making progress";
+            return "not converging (steps were rejected although chi squared should decrease)";
+        case FIT_ERROR_EVAL:
+            return "simulation failed at all trial points (steps rejected)";
         case FIT_ERROR_SANITY:
             return "simulation failed sanity check";
         case FIT_ERROR_WORKSPACE_INITIALIZATION:

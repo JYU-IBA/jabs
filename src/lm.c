@@ -36,6 +36,7 @@ struct lm_workspace {
     gsl_vector *tau_m, *b, *sol, *res;
     gsl_vector *work; /* 3p, for rcond */
     int *free_var;
+    gsl_vector *D_max; /* Largest column norms so far */
     double chisq;
     lm_info info;
 };
@@ -50,7 +51,8 @@ lm_params lm_params_default(void) {
         .rho_min = 1e-4,
         .mu_init = 1e-3,
         .mu_max = 1e10,
-        .damp_floor = 1e-6
+        .damp_floor = 1e-6,
+        .damp_max = 1
     };
     return p;
 }
@@ -86,8 +88,9 @@ lm_workspace *lm_alloc(const lm_problem *prob) {
     w->res = gsl_vector_alloc(2 * p);
     w->work = gsl_vector_alloc(3 * p);
     w->free_var = calloc(p, sizeof(int));
+    w->D_max = gsl_vector_alloc(p);
     if(!w->x || !w->x_trial || !w->f || !w->f_trial || !w->sw || !w->r || !w->J || !w->Jw || !w->QR || !w->tau_qr || !w->qtr || !w->g || !w->D ||
-       !w->delta || !w->M || !w->tau_m || !w->b || !w->sol || !w->res || !w->work || !w->free_var) {
+       !w->delta || !w->M || !w->tau_m || !w->b || !w->sol || !w->res || !w->work || !w->free_var || !w->D_max) {
         lm_free(w);
         return NULL;
     }
@@ -102,7 +105,7 @@ void lm_free(lm_workspace *w) {
     if(!w) {
         return;
     }
-    gsl_vector *vecs[] = {w->x, w->x_trial, w->f, w->f_trial, w->sw, w->r, w->tau_qr, w->qtr, w->g, w->D, w->delta, w->tau_m, w->b, w->sol, w->res, w->work};
+    gsl_vector *vecs[] = {w->x, w->x_trial, w->f, w->f_trial, w->sw, w->r, w->tau_qr, w->qtr, w->g, w->D, w->delta, w->tau_m, w->b, w->sol, w->res, w->work, w->D_max};
     for(size_t i = 0; i < sizeof(vecs) / sizeof(vecs[0]); i++) {
         if(vecs[i]) {
             gsl_vector_free(vecs[i]);
@@ -208,7 +211,16 @@ static lm_status at_point(lm_workspace *w) { /* w->x and w->f are the new curren
     return 0;
 }
 
-static void apply_damp_floor(lm_workspace *w, double damp_floor) { /* Insensitive variables are still damped */
+static void apply_damp_floor(lm_workspace *w, double damp_floor, int damp_max, int first) { /* Insensitive variables are still damped */
+    if(damp_max) {
+        for(size_t j = 0; j < w->D->size; j++) {
+            double d = gsl_vector_get(w->D, j);
+            if(first || d > gsl_vector_get(w->D_max, j)) {
+                gsl_vector_set(w->D_max, j, d);
+            }
+            gsl_vector_set(w->D, j, gsl_vector_get(w->D_max, j));
+        }
+    }
     double d_max = gsl_vector_max(w->D);
     for(size_t j = 0; j < w->D->size; j++) {
         double d = gsl_vector_get(w->D, j);
@@ -364,7 +376,7 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
         gsl_vector_memcpy(x, w->x);
         return status;
     }
-    apply_damp_floor(w, params->damp_floor);
+    apply_damp_floor(w, params->damp_floor, params->damp_max, 1);
     w->info.chisq0 = w->chisq;
     double mu = params->mu_init, nu = 2.0;
     w->info.mu = mu;
@@ -422,7 +434,7 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
         if(status) {
             goto done;
         }
-        apply_damp_floor(w, params->damp_floor);
+        apply_damp_floor(w, params->damp_floor, params->damp_max, 0);
         w->info.iter = iter;
         w->info.mu = mu;
         w->info.n_rejected = n_rejected;

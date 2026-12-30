@@ -1,4 +1,6 @@
-#include <gsl/gsl_multifit_nlinear.h>
+#include <gsl/gsl_vector.h>
+#include <gsl/gsl_matrix.h>
+#include <gsl/gsl_math.h>
 #include <assert.h>
 #include <string.h>
 #include <stdint.h>
@@ -166,14 +168,14 @@ size_t fit_params_enable(fit_params *params, const char *s, int enable) {
 }
 
 
-void fit_parameters_update(const fit_params *fit_params, const gsl_multifit_nlinear_workspace *w, const gsl_matrix *covar, double chisq_dof) {
+void fit_parameters_update(const fit_params *fit_params, const gsl_vector *x, const gsl_matrix *covar, double chisq_dof) {
     double c = GSL_MAX_DBL(1, sqrt(chisq_dof));
     for(size_t i = 0; i < fit_params->n; i++) { /* Update final fitted values to the table (same as used for initial guess) */
         fit_variable *var = &(fit_params->vars[i]);
         if(!var->active)
             continue;
         assert(var->i_v < fit_params->n_active);
-        double val_norm = gsl_vector_get(w->x, var->i_v); /* This is the actual fitted value, multiplier to original */
+        double val_norm = gsl_vector_get(x, var->i_v); /* This is the actual fitted value, multiplier to original */
         var->value_final = val_norm * var->value_orig; /* So we get final fitted value by multiplication */
         var->dvalue_dx = var->value_orig;
         *(var->value) = var->value_final;
