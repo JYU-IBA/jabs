@@ -96,6 +96,7 @@ script_command_status script_set_verbosity(script_session *s, struct script_args
 script_command_status script_test_reference(script_session *s, struct script_args *a);
 script_command_status script_test_roi(script_session *s, struct script_args *a);
 script_command_status script_split_sample_elements(script_session *s, struct script_args *a);
+script_command_status script_merge_sample_elements(script_session *s, struct script_args *a);
 script_command_status script_add_reaction(script_session *s, struct script_args *a);
 script_command_status script_add_sample_layer(script_session *s, struct script_args *a);
 script_command_status script_add_reactions(script_session *s, struct script_args *a);

@@ -1031,6 +1031,10 @@ script_command *script_commands_create(script_session *s) {
         "roi 2 [100:300]    # Detector 2";
     add(&head, "simulate", "Run a simulation.", script_simulate, NULL);
 
+    c = add(&head, "merge", "Merge something.", NULL, NULL);
+    c2 = add(&c->subcommands, "sample", "Merge something sample related.", NULL, NULL);
+    add(&c2->subcommands, "elements", "Split materials of the sample to elements and combine the same elements of different layers.", script_merge_sample_elements, NULL)->examples =
+        "add sample layer Si 100tfu; add sample layer SiO2 100tfu; merge sample elements  # Si of both layers in one column";
     c = add(&head, "split", "Split something.", NULL, NULL);
     c2 = add(&c->subcommands, "sample", "Split something sample related.", NULL, NULL);
     add(&c2->subcommands, "elements", "Split materials down to their constituent elements.", script_split_sample_elements, NULL);
@@ -1730,6 +1734,20 @@ script_command_status script_split_sample_elements(script_session *s, script_arg
     sample_model *sm = s->fit->sm;
     s->fit->sm = sample_model_split_elements(sm);
     sample_model_free(sm);
+    return SCRIPT_COMMAND_SUCCESS;
+}
+
+script_command_status script_merge_sample_elements(script_session *s, script_args *a) {
+    (void) a;
+    if(!s->fit->sm) {
+        jabs_message(MSG_ERROR, "No sample.\n");
+        return SCRIPT_COMMAND_FAILURE;
+    }
+    sample_model *split = sample_model_split_elements(s->fit->sm);
+    sample_model *sm = sample_model_merge_materials(split);
+    sample_model_free(split);
+    sample_model_free(s->fit->sm);
+    s->fit->sm = sm;
     return SCRIPT_COMMAND_SUCCESS;
 }
 

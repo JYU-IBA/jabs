@@ -45,3 +45,13 @@ set strict true
 if(sample.layer[1].thickness != 40tfu || abs(sample.layer[2].conc["O"] + sample.layer[2].conc["Si"] - 1) > 1e-12 || sample.layer[2].conc["O"] < 0.7) {
     exit error "writing fit variables failed"
 }
+
+# Same elements of different layers in one column
+reset sample
+add sample layer Si 100tfu
+add sample layer nosimplify SiO2 1000tfu
+add sample layer Si 20000tfu
+merge sample elements
+if(sample.n_layers != 3 || sample.layer[1].conc["Si"] != 1 || abs(sample.layer[2].conc["Si"] - 1.0/3.0) > 1e-12 || sample.layer[3].conc["O"] != 0) {
+    exit error "merge sample elements failed"
+}

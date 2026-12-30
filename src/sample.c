@@ -232,6 +232,41 @@ sample_model *sample_model_split_elements(const sample_model *sm) {
     return out;
 }
 
+sample_model *sample_model_merge_materials(const sample_model *sm) {
+    if(!sm) {
+        return NULL;
+    }
+    size_t *target = malloc(sm->n_materials * sizeof(size_t)); /* Material index in output */
+    size_t n = 0;
+    for(size_t i = 0; i < sm->n_materials; i++) {
+        target[i] = n;
+        for(size_t j = 0; j < i; j++) {
+            if(strcmp(sm->materials[i]->name, sm->materials[j]->name) == 0) {
+                target[i] = target[j];
+                break;
+            }
+        }
+        if(target[i] == n) {
+            n++;
+        }
+    }
+    sample_model *out = sample_model_alloc(n, sm->n_ranges);
+    out->type = sm->type;
+    for(size_t i = 0; i < sm->n_materials; i++) {
+        if(!out->materials[target[i]]) {
+            out->materials[target[i]] = jibal_material_copy(sm->materials[i]);
+        }
+        for(size_t i_range = 0; i_range < sm->n_ranges; i_range++) {
+            *sample_model_conc_bin(out, i_range, target[i]) += *sample_model_conc_bin(sm, i_range, i);
+        }
+    }
+    for(size_t i_range = 0; i_range < sm->n_ranges; i_range++) {
+        sample_range_copy(&out->ranges[i_range], &sm->ranges[i_range]);
+    }
+    free(target);
+    return out;
+}
+
 size_t sample_model_element_count(const sample_model *sm) {
     size_t n_elements = 0;
     for(size_t i_mat = 0; i_mat < sm->n_materials; i_mat++) {

@@ -81,6 +81,7 @@ int sample_model_sanity_check(const sample_model *sm);
 int sample_model_renormalize(sample_model *sm);
 void sample_renormalize(sample *sample);
 sample_model *sample_model_split_elements(const sample_model *sm);
+sample_model *sample_model_merge_materials(const sample_model *sm); /* Materials with the same name are combined */
 sample_model *sample_model_from_file(const jibal *jibal, const char *filename);
 extern const script_argdef sample_spec[]; /* E.g. "nosimplify Si 1000tfu rough 100tfu" */
 sample_model *sample_model_from_argvals(const jibal *jibal, script_argval *v, size_t n); /* Values bound to sample_spec, materials are taken */
