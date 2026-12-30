@@ -120,14 +120,19 @@ size_t calibration_inverse(const calibration *cal, double E, size_t ch_max) {
             const double a = calibration_get_param(cal, CALIBRATION_PARAM_OFFSET);
             const double b = calibration_get_param(cal, CALIBRATION_PARAM_SLOPE);
             const double c = calibration_get_param(cal, CALIBRATION_PARAM_QUAD);
-            double discriminant = pow2(b) - 4 * (a - E) * c;
-            if(c == 0.0) { /* This is annoying. */
+            const double discriminant = pow2(b) - 4.0 * (a - E) * c;
+            if(discriminant < 0.0) {
                 return 0;
             }
-            if(discriminant < 0) {
+            const double denom = b + sqrt(discriminant);
+            if(denom <= 0.0) {
                 return 0;
+            }
+            const double ch = 2.0 * (E - a) / denom; /* Root of c*ch^2 + b*ch + a - E on the rising branch, (-b + sqrt(D))/(2c) without cancellation, also c == 0 */
+            if(ch >= 0.0 && ch < ch_max) {
+                return (size_t) ch;
             } else {
-                return -b * sqrt(discriminant) / (2.0 * c);
+                return 0;
             }
         }
         size_t lo = 0, mi, hi = ch_max;

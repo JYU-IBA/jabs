@@ -2197,13 +2197,19 @@ script_command_status script_kinematics(script_session *s, script_args *a) {
                 sim_reaction_free(sim_r);
                 continue;
             }
-            size_t ch = calibration_inverse(detector_get_calibration(det, product->Z), E, CHANNELS_ABSOLUTE_MAX);
+            const calibration *cal = detector_get_calibration(det, product->Z);
+            int in_range = det->channels > 0 && E >= calibration_eval(cal, 0) && E < calibration_eval(cal, det->channels); /* Calibration is monotonous in these channels */
+            size_t ch = in_range ? calibration_inverse(cal, E, det->channels) : 0;
             double sigma = sim_r->cross_section ? sim_r->cross_section(sim_r, sim->beam_E) : 0.0;
             jabs_table_cell(t, "%s", detector_name(det));
             jabs_table_cell(t, "%g", det->theta / C_DEG);
             jabs_table_cell(t, "%s", product->name);
             jabs_table_cell(t, "%g", E / C_KEV);
-            jabs_table_cell(t, "%zu", ch);
+            if(in_range) {
+                jabs_table_cell(t, "%zu", ch);
+            } else {
+                jabs_table_cell(t, "-");
+            }
             jabs_table_cell(t, "%g", sigma / C_MB_SR);
             sim_reaction_free(sim_r);
         } else {
