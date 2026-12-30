@@ -217,7 +217,8 @@ QString CodeEditor::lineDiagnostics(int line) const
             continue;
         }
         static const char *prefix[] = {"Error", "Warning", "Note"};
-        messages.append(QString("<b>%1:</b> %2").arg(prefix[d.severity], d.message.toHtmlEscaped()));
+        QString text = d.message.toHtmlEscaped().replace("\n    ", "<br>&nbsp;&nbsp;&nbsp;&nbsp;").replace("\n", "<br>"); /* Long lists are on indented lines */
+        messages.append(QString("<b>%1:</b> %2").arg(prefix[d.severity], text));
     }
     return messages.join("<br>");
 }
@@ -305,10 +306,12 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
     if(ctrlSpace || (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier && !textCursor().hasSelection())) {
         QTextCursor tc = textCursor();
         QString before = tc.block().text().left(tc.positionInBlock());
-        if(ctrlSpace || !before.trimmed().isEmpty()) { /* Tab at the beginning of a line indents */
+        if(ctrlSpace || !before.trimmed().isEmpty()) {
             complete();
             return;
         }
+        tc.insertText(QString(4 - before.size() % 4, ' ')); /* Tab at the beginning of a line indents with spaces */
+        return;
     }
     QPlainTextEdit::keyPressEvent(event);
     if(popup) {

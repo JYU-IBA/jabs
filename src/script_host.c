@@ -432,9 +432,18 @@ static void hl_lexical(hl_list *h, const char *text, size_t len) { /* Comments, 
                     hl_add(h, t.loc.pos, lx.pos - t.loc.pos, SCRIPT_HL_COMMENT);
                     break;
                 }
-                stmt_start = script_is_keyword(w, t.loc.len);
-                if(stmt_start) {
-                    hl_add(h, t.loc.pos, t.loc.len, SCRIPT_HL_KEYWORD);
+                {
+                    size_t kw_len = 0; /* "if(x > 1)" is one word */
+                    while(kw_len < t.loc.len && script_is_ident_char(w[kw_len])) {
+                        kw_len++;
+                    }
+                    if(kw_len < t.loc.len && w[kw_len] != '(') {
+                        kw_len = t.loc.len;
+                    }
+                    stmt_start = kw_len > 0 && script_is_keyword(w, kw_len);
+                    if(stmt_start) {
+                        hl_add(h, t.loc.pos, kw_len, SCRIPT_HL_KEYWORD);
+                    }
                 }
                 break;
             default:

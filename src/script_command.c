@@ -2003,8 +2003,8 @@ script_command_status script_help(script_session *s, script_args *a) {
     size_t n_used;
     const script_command *c = command_path(s->commands, a, &n_used);
     if(!c || n_used != a->n) {
-        jabs_message(MSG_ERROR, "No help on \"%s\".\n", topic);
-        return SCRIPT_COMMAND_FAILURE;
+        jabs_message(MSG_INFO, "No help on \"%s\". \"help\" lists the topics, \"help functions\" the functions.\n", topic); /* Not an error, a script goes on */
+        return SCRIPT_COMMAND_SUCCESS;
     }
     char path[256] = "";
     const script_command *list = s->commands;

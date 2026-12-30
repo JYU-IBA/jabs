@@ -76,11 +76,20 @@ static const script_keydef aperture_keys[] = {
         {0}
 };
 
-const script_argdef aperture_spec[] = {
-        {.type = SCRIPT_ARGT_OPTION, .id = APERTURE_ARG_TYPE, .name = "shape", .flags = SCRIPT_ARG_OPTIONAL | SCRIPT_ARG_PREFIX, .options = aperture_option},
+static const script_argdef aperture_shape_args[] = { /* Shape, maybe with a size */
+        {.type = SCRIPT_ARGT_OPTION, .id = APERTURE_ARG_TYPE, .name = "shape", .flags = SCRIPT_ARG_PREFIX, .options = aperture_option},
         {.type = SCRIPT_ARGT_KEYED, .name = "size", .flags = SCRIPT_ARG_OPTIONAL | SCRIPT_ARG_PREFIX, .keys = aperture_keys},
         {0}
 };
+
+static const script_argdef aperture_size_args[] = { /* Size of the current shape */
+        {.type = SCRIPT_ARGT_KEYED, .name = "size", .flags = SCRIPT_ARG_PREFIX, .keys = aperture_keys},
+        {0}
+};
+
+static const script_argdef * const aperture_alts[] = {aperture_shape_args, aperture_size_args, NULL};
+
+const script_argdef aperture_spec[] = {{.type = SCRIPT_ARGT_ALT, .name = "aperture", .alts = aperture_alts}, {0}};
 
 aperture *aperture_set_from_argvals(aperture *a, const script_argval *v, size_t n) {
     if(!a) {

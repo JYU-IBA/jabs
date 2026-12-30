@@ -157,6 +157,8 @@ int script_args_bind_partial(const script_bind_ctx *ctx, const script_argdef *sp
 int script_args_bind_text(const script_bind_ctx *ctx, const script_argdef *spec, const char *text, script_args *out); /* E.g. "Si 1000tfu" */
 
 char *script_args_usage(const script_argdef *spec); /* E.g. "[<detector>] <file>" */
+void script_list_add(char **list, const char *word); /* "a, b, c", *list can be NULL */
+char *script_list_wrap(const char *list); /* For messages: as is if short, otherwise on indented lines after a newline */
 void script_args_print_keys(const script_argdef *spec); /* Keys of KEYED arguments with help */
 
 #ifdef __cplusplus

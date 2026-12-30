@@ -51,6 +51,41 @@ static int check_command(script_session *s, const script_command *c, const char 
     return fails;
 }
 
+static int has_span(const script_analysis *an, size_t pos, size_t len, script_hl_class cls) {
+    for(size_t i = 0; i < an->n_spans; i++) {
+        if(an->spans[i].pos == pos && an->spans[i].len == len && an->spans[i].cls == cls) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int check_highlight(void) { /* Keywords also directly followed by "(" */
+    const char *text = "if(x > 1) {\n}\nwhile (1) {\n}\n";
+    script_analysis *an = script_analyze(NULL, text, strlen(text), "test", 0);
+    int fails = !an || !has_span(an, 0, 2, SCRIPT_HL_KEYWORD) || !has_span(an, 14, 5, SCRIPT_HL_KEYWORD);
+    if(fails) {
+        fprintf(stderr, "keywords are not highlighted in \"%s\"\n", text);
+    }
+    script_analysis_free(an);
+    return fails;
+}
+
+static int check_rejected(script_session *s) { /* Must be errors */
+    const char *lines[] = {"set det aperture aperture circle diameter 5mm", "set det aperture", "set det aperture theta 160deg",
+                           "set aperture aperture circle diameter 5mm", "set det theta 160deg theta 150deg", "set aperture blah"};
+    int fails = 0;
+    for(size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+        script_analysis *an = script_analyze(s, lines[i], strlen(lines[i]), "test", 1);
+        if(!an || !script_diag_count(an->diags, SCRIPT_DIAG_ERROR)) {
+            fprintf(stderr, "\"%s\" was accepted\n", lines[i]);
+            fails++;
+        }
+        script_analysis_free(an);
+    }
+    return fails;
+}
+
 int main(void) {
     jibal *jibal = jibal_init(NULL);
     if(!jibal || jibal->error) {
@@ -63,7 +98,7 @@ int main(void) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
-    int fails = 0;
+    int fails = check_highlight() + check_rejected(s);
     size_t n_examples = 0;
     for(const script_command *c = s->commands; c; c = c->next) {
         fails += check_command(s, c, "", &n_examples);

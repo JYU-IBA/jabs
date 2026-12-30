@@ -41,7 +41,7 @@ static void set_role(const walk *w, size_t i, script_arg_role role) {
 static void error_at(walk *w, size_t i, const char *fmt, ...) {
     w->errors++;
     set_role(w, i, SCRIPT_ROLE_ERROR);
-    char msg[1024];
+    char msg[8192];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
@@ -75,22 +75,17 @@ static int command_matches(const script_command *list, const char *name, const s
     return n;
 }
 
-static void list_names(const script_command *list, const char *prefix, char *buf, size_t size) {
-    buf[0] = '\0';
+static char *list_names(const script_command *list, const char *prefix) { /* For messages, wrapped if long */
+    char *names = NULL;
     size_t len = prefix ? strlen(prefix) : 0;
     for(const script_command *c = list; c; c = c->next) {
-        if(prefix && strncmp(c->name, prefix, len) != 0) {
-            continue;
+        if(!prefix || strncmp(c->name, prefix, len) == 0) {
+            script_list_add(&names, c->name);
         }
-        if(strlen(buf) + strlen(c->name) + 8 >= size || strlen(buf) > 160) {
-            strcat(buf, ", ...");
-            break;
-        }
-        if(buf[0]) {
-            strcat(buf, ", ");
-        }
-        strcat(buf, c->name);
     }
+    char *wrapped = script_list_wrap(names);
+    free(names);
+    return wrapped;
 }
 
 static void path_append(char *path, size_t size, const char *name) {
@@ -101,7 +96,7 @@ static void path_append(char *path, size_t size, const char *name) {
 static script_command_status walk_run(walk *w) {
     const script_stmt *st = w->st;
     const script_command *cmds = w->s->commands, *parent = NULL, *last = NULL;
-    char path[256] = "", path_parent[256] = "", expected[256] = "";
+    char path[256] = "", path_parent[256] = "", expected[4096] = "";
     size_t i = 0;
     script_command_status status = SCRIPT_COMMAND_SUCCESS;
     while(i < st->n_args && status >= 0) {
@@ -117,19 +112,19 @@ static script_command_status walk_run(walk *w) {
         const script_command *c;
         int n = command_matches(cmds, a->text, &c);
         if(n != 1) {
-            char names[512];
-            list_names(cmds, n ? a->text : NULL, names, sizeof(names));
+            char *names = list_names(cmds, n ? a->text : NULL);
             if(n == 0 && last && expected[0]) {
                 error_at(w, i, "\"%s\" is not a valid %s", a->text, expected);
             } else if(n == 0 && last) {
                 error_at(w, i, "unexpected \"%s\" after \"%s\"", a->text, last->name);
             } else if(n == 0 && parent) {
-                error_at(w, i, "\"%s\" is not an option of \"%s\" (options: %s)", a->text, parent->name, names);
+                error_at(w, i, "\"%s\" is not an option of \"%s\". Options:%s", a->text, parent->name, names);
             } else if(n == 0) {
                 error_at(w, i, "unknown command \"%s\"", a->text);
             } else {
-                error_at(w, i, "ambiguous %s \"%s\" (matches: %s)", parent ? "option" : "command", a->text, names);
+                error_at(w, i, "ambiguous %s \"%s\". Matches:%s", parent ? "option" : "command", a->text, names);
             }
+            free(names);
             break;
         }
         set_role(w, i, c->prop ? SCRIPT_ROLE_PROPERTY : (parent ? SCRIPT_ROLE_OPTION : SCRIPT_ROLE_COMMAND));
@@ -145,13 +140,13 @@ static script_command_status walk_run(walk *w) {
             continue;
         }
         if(!c->f) {
-            char names[512];
-            list_names(c->subcommands, NULL, names, sizeof(names));
+            char *names = list_names(c->subcommands, NULL);
             if(i < st->n_args) {
-                error_at(w, i, "\"%s\" is not an option of \"%s\" (options: %s)", st->args[i].text, c->name, names);
+                error_at(w, i, "\"%s\" is not an option of \"%s\". Options:%s", st->args[i].text, c->name, names);
             } else {
-                error_at(w, i - 1, "\"%s\" needs more (options: %s)", c->name, names);
+                error_at(w, i - 1, "\"%s\" needs more. Options:%s", c->name, names);
             }
+            free(names);
             break;
         }
         script_args args = {.cmd = c};

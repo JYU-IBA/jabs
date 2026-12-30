@@ -41,7 +41,7 @@ typedef struct binder {
     size_t n_scopes;
     int (*stop)(const char *word, void *data); /* E.g. next command */
     void *stop_data;
-    char expected[256]; /* Where binding stopped */
+    char expected[4096]; /* Where binding stopped */
     const script_keydef *key; /* Values belong to this key */
     script_arg_role *roles;
 } binder;
@@ -247,7 +247,7 @@ static void report(binder *b, script_diag_severity sev, const script_arg *a, con
     if(b->quiet || !b->ctx->diags) {
         return;
     }
-    char msg[1024];
+    char msg[8192];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(msg, sizeof(msg), fmt, ap);
@@ -310,18 +310,45 @@ static int find_option(const jibal_option *options, int prefix, const char *s, c
     return n;
 }
 
-static void list_options(const jibal_option *options, char *buf, size_t size) {
-    buf[0] = '\0';
-    for(const jibal_option *o = options; o && o->s; o++) {
-        if(strlen(buf) + strlen(o->s) + 8 >= size) {
-            strcat(buf, ", ...");
-            break;
-        }
-        if(buf[0]) {
-            strcat(buf, ", ");
-        }
-        strcat(buf, o->s);
+void script_list_add(char **list, const char *word) {
+    asprintf_append(list, "%s%s", *list ? ", " : "", word);
+}
+
+char *script_list_wrap(const char *list) {
+    const size_t width = 100, indent = 4;
+    if(!list || !*list) {
+        return strdup("");
     }
+    if(strlen(list) <= 80) {
+        char *out = NULL;
+        asprintf_append(&out, " %s", list);
+        return out;
+    }
+    char *out = NULL;
+    size_t col = width;
+    for(const char *w = list; *w;) {
+        const char *end = strstr(w, ", ");
+        size_t len = end ? (size_t)(end - w) + 1 : strlen(w); /* With the comma */
+        if(col + 1 + len > width) {
+            asprintf_append(&out, "\n%*s", (int)indent, "");
+            col = indent;
+        } else {
+            asprintf_append(&out, " ");
+            col++;
+        }
+        asprintf_append(&out, "%.*s", (int)len, w);
+        col += len;
+        w += len + (end ? 1 : 0);
+    }
+    return out;
+}
+
+static char *list_options(const jibal_option *options) {
+    char *list = NULL;
+    for(const jibal_option *o = options; o && o->s; o++) {
+        script_list_add(&list, o->s);
+    }
+    return list ? list : strdup("");
 }
 
 static const script_keydef *find_key(const script_argdef *d, const char *s, int *ambiguous) {
@@ -357,21 +384,14 @@ static const script_keydef *find_entry(const script_argdef *d) {
     return NULL;
 }
 
-static void list_keys(const script_argdef *d, char *buf, size_t size) {
-    buf[0] = '\0';
+static char *list_keys(const script_argdef *d) {
+    char *list = NULL;
     for(const script_keydef *k = d->keys; k->key || k->args; k++) {
-        if(!k->key) {
-            continue;
+        if(k->key) {
+            script_list_add(&list, k->key);
         }
-        if(strlen(buf) + strlen(k->key) + 8 >= size || strlen(buf) > 200) {
-            strcat(buf, ", ...");
-            break;
-        }
-        if(buf[0]) {
-            strcat(buf, ", ");
-        }
-        strcat(buf, k->key);
     }
+    return list ? list : strdup("");
 }
 
 static int is_scope_key(const binder *b, const char *s) {
@@ -575,6 +595,8 @@ static int bind_keyed(binder *b, const script_argdef *d) {
     const script_keydef *entry = find_entry(d);
     size_t n_entries = 0, n_keys = 0;
     int error = 0;
+    const script_keydef *given[64]; /* Keys since the last entry, each can be given once */
+    size_t n_given = 0;
     const script_arg *a;
     while((a = cur(b))) {
         const script_keydef *k = NULL;
@@ -582,9 +604,11 @@ static int bind_keyed(binder *b, const script_argdef *d) {
             int ambiguous;
             k = find_key(d, a->text, &ambiguous);
             if(ambiguous) {
-                char keys[512];
-                list_keys(d, keys, sizeof(keys));
-                report(b, SCRIPT_DIAG_ERROR, a, "ambiguous %s \"%s\" (%s: %s)", def_name(d), a->text, def_name(d), keys);
+                char *keys = list_keys(d);
+                char *wrapped = script_list_wrap(keys);
+                report(b, SCRIPT_DIAG_ERROR, a, "ambiguous %s \"%s\". Valid:%s", def_name(d), a->text, wrapped);
+                free(keys);
+                free(wrapped);
                 error = 1;
                 break;
             }
@@ -597,6 +621,22 @@ static int bind_keyed(binder *b, const script_argdef *d) {
         }
         if(!k) {
             break;
+        }
+        if(k->key) {
+            int twice = 0;
+            for(size_t j = 0; j < n_given; j++) {
+                twice |= (given[j] == k);
+            }
+            if(twice) {
+                report(b, SCRIPT_DIAG_ERROR, a, "%s \"%s\" is given twice", def_name(d), k->key);
+                error = 1;
+                break;
+            }
+            if(n_given < sizeof(given) / sizeof(given[0])) {
+                given[n_given++] = k;
+            }
+        } else {
+            n_given = 0;
         }
         size_t i_key = b->n_v;
         push(b, NULL, k, a);
@@ -622,28 +662,30 @@ static int bind_keyed(binder *b, const script_argdef *d) {
         return -1;
     }
     expect(b, d, n_entries > 0);
-    char keys[512];
-    list_keys(d, keys, sizeof(keys));
+    char *keys = list_keys(d);
+    char *wrapped = script_list_wrap(keys);
+    free(keys);
     if(entry) {
-        snprintf(b->expected, sizeof(b->expected), "%s or %s (%s)", def_name(&entry->args[0]), def_name(d), keys);
+        snprintf(b->expected, sizeof(b->expected), "%s or %s. Valid %ss:%s", def_name(&entry->args[0]), def_name(d), def_name(d), wrapped);
     } else {
-        snprintf(b->expected, sizeof(b->expected), "%s (%s)", def_name(d), keys);
+        snprintf(b->expected, sizeof(b->expected), "%s. Valid:%s", def_name(d), wrapped);
     }
+    int r = 0;
     if(!(d->flags & SCRIPT_ARG_OPTIONAL)) {
         if(entry && n_entries == 0) {
             report(b, SCRIPT_DIAG_ERROR, cur(b), cur(b) ? "\"%s\" is not a valid %s" : "%s%s needed", cur(b) ? cur(b)->text : "", def_name(&entry->args[0]));
-            return -1;
-        }
-        if(!entry && n_keys == 0) {
+            r = -1;
+        } else if(!entry && n_keys == 0) {
             if(cur(b)) {
-                report(b, SCRIPT_DIAG_ERROR, cur(b), "\"%s\" is not a valid %s (%s)", cur(b)->text, def_name(d), keys);
+                report(b, SCRIPT_DIAG_ERROR, cur(b), "\"%s\" is not a valid %s. Valid:%s", cur(b)->text, def_name(d), wrapped);
             } else {
-                report(b, SCRIPT_DIAG_ERROR, NULL, "%s needed (%s)", def_name(d), keys);
+                report(b, SCRIPT_DIAG_ERROR, NULL, "%s needed. Valid:%s", def_name(d), wrapped);
             }
-            return -1;
+            r = -1;
         }
     }
-    return 0;
+    free(wrapped);
+    return r;
 }
 
 static int can_continue(const binder *b) { /* Next argument (if any) can be bound by someone else */
@@ -684,6 +726,33 @@ static int bind_alt(binder *b, const script_argdef *d) {
         b->i = i0;
         free_values_from(b, n0);
     }
+    if(best_i == i0) { /* No alternative got anywhere */
+        char *first = NULL; /* Words that can start an alternative */
+        for(const script_argdef * const *alt = d->alts; *alt; alt++) {
+            const script_argdef *f = *alt;
+            if(f->type == SCRIPT_ARGT_OPTION) {
+                for(const jibal_option *o = f->options; o && o->s; o++) {
+                    script_list_add(&first, o->s);
+                }
+            } else if(f->type == SCRIPT_ARGT_KEYED) {
+                char *keys = list_keys(f);
+                script_list_add(&first, keys);
+                free(keys);
+            } else if(f->type == SCRIPT_ARGT_KEYWORD) {
+                script_list_add(&first, f->name);
+            } else {
+                char what[128];
+                snprintf(what, sizeof(what), "<%s>", def_name(f));
+                script_list_add(&first, what);
+            }
+        }
+        char *wrapped = script_list_wrap(first);
+        const script_arg *a = cur(b);
+        report(b, SCRIPT_DIAG_ERROR, a, a ? "\"%s\" is not a valid %s. Valid:%s" : "%s%s needed. Valid:%s", a ? a->text : "", def_name(d), wrapped);
+        free(first);
+        free(wrapped);
+        return -1;
+    }
     if(best && bind_seq(b, best) == 0) { /* Errors of the best alternative */
         report(b, SCRIPT_DIAG_ERROR, cur(b), "\"%s\" is not valid here", cur(b) ? cur(b)->text : "");
     }
@@ -722,6 +791,16 @@ static int bind_seq(binder *b, const script_argdef *defs) {
             }
             if(!a) {
                 report(b, SCRIPT_DIAG_ERROR, NULL, "missing %s%s%s", (!d->name && b->key) ? b->key->key : "", (!d->name && b->key) ? " " : "", def_name(d));
+                return -1;
+            }
+            if(d->type == SCRIPT_ARGT_OPTION && a->kind == SCRIPT_ARG_WORD && !match(b, d, a)) { /* Checked here, an alternative must not take it */
+                const jibal_option *o;
+                int n = find_option(d->options, d->flags & SCRIPT_ARG_PREFIX, a->text, &o);
+                char *valid = list_options(d->options);
+                char *wrapped = script_list_wrap(valid);
+                report(b, SCRIPT_DIAG_ERROR, a, "%s: \"%s\" is %s. Valid:%s", (!d->name && b->key) ? b->key->key : def_name(d), a->text, n ? "ambiguous" : "not valid", wrapped);
+                free(valid);
+                free(wrapped);
                 return -1;
             }
             int named_detector = (d->type == SCRIPT_ARGT_DETECTOR && a->kind != SCRIPT_ARG_EXPR);
@@ -1126,9 +1205,11 @@ static int resolve(binder *b, script_argval *v) {
             }
             int n = find_option(d->options, d->flags & SCRIPT_ARG_PREFIX, s, &o);
             if(n != 1) {
-                char valid[256];
-                list_options(d->options, valid, sizeof(valid));
-                report(b, SCRIPT_DIAG_ERROR, a, "%s: \"%s\" is %s (valid: %s)", value_name(v), s, n ? "ambiguous" : "not valid", valid);
+                char *valid = list_options(d->options);
+                char *wrapped = script_list_wrap(valid);
+                report(b, SCRIPT_DIAG_ERROR, a, "%s: \"%s\" is %s. Valid:%s", value_name(v), s, n ? "ambiguous" : "not valid", wrapped);
+                free(valid);
+                free(wrapped);
                 free(s);
                 return -1;
             }
@@ -1281,13 +1362,13 @@ static void usage_one(char **out, const script_argdef *d) {
             break;
     }
     if(d->type == SCRIPT_ARGT_OPTION && d->options) {
-        char valid[256];
-        list_options(d->options, valid, sizeof(valid));
+        char *valid = list_options(d->options);
         for(char *p = valid; (p = strstr(p, ", ")); ) {
             *p = '|';
             memmove(p + 1, p + 2, strlen(p + 2) + 1);
         }
         asprintf_append(out, optional ? "[%s]" : "%s", valid);
+        free(valid);
     } else {
         asprintf_append(out, optional ? "[<%s>]" : "<%s>", name);
     }
