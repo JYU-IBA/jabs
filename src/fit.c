@@ -1001,7 +1001,7 @@ static lm_eval_status fit_lm_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_FAILED;
 }
 
-static int fit_deriv_two_sided(const gsl_vector *x, fit_data *fit, gsl_matrix *J) { /* Simulated spectra have small jumps (e.g. number of integration steps changes). A difference step across one gives a too large derivative, a jump is rarely on both sides. */
+static int fit_deriv_central(const gsl_vector *x, fit_data *fit, gsl_matrix *J) { /* Central differences do not use f(x), which may be off (simulated spectra have small jumps), and halve the effect of a jump on one side */
     gsl_matrix *J_back = gsl_matrix_alloc(J->size1, J->size2);
     if(!J_back) {
         return GSL_FAILURE;
@@ -1013,46 +1013,27 @@ static int fit_deriv_two_sided(const gsl_vector *x, fit_data *fit, gsl_matrix *J
         fit->df_backward = FALSE;
     }
     if(status == GSL_SUCCESS) {
-        for(size_t j = 0; j < J->size2; j++) {
-            gsl_vector_view fwd = gsl_matrix_column(J, j);
-            gsl_vector_view back = gsl_matrix_column(J_back, j);
-            double n_fwd = gsl_blas_dnrm2(&fwd.vector);
-            double n_back = gsl_blas_dnrm2(&back.vector);
-            gsl_vector_sub(&back.vector, &fwd.vector); /* back - fwd */
-            double n_diff = gsl_blas_dnrm2(&back.vector);
-            gsl_vector_scale(&back.vector, 0.5);
-            gsl_vector_add(&back.vector, &fwd.vector); /* Central difference, does not use f(x) */
-            double n_central = gsl_blas_dnrm2(&back.vector);
-            if(n_diff <= FIT_DF_AGREEMENT * GSL_MAX_DBL(n_fwd, n_back) || (n_central <= n_fwd && n_central <= n_back)) { /* Also when f(x) itself is off (a narrow dip): both one-sided differences are too large */
-                gsl_vector_memcpy(&fwd.vector, &back.vector);
-            } else if(n_back < n_fwd) { /* Jump on the forward side */
-                gsl_vector_scale(&back.vector, 2.0);
-                gsl_vector_sub(&back.vector, &fwd.vector); /* 2 * central - fwd = back */
-                gsl_vector_memcpy(&fwd.vector, &back.vector);
-            }
-            if(n_diff > FIT_DF_AGREEMENT * GSL_MAX_DBL(n_fwd, n_back)) {
-                jabs_message(MSG_VERBOSE, "Forward and backward differences of %s disagree (norms %g and %g, central %g), the smallest is used.\n", fit->jspace[j].var->name, n_fwd, n_back, n_central);
-            }
-        }
+        gsl_matrix_add(J, J_back);
+        gsl_matrix_scale(J, 0.5);
     }
     gsl_matrix_free(J_back);
     return status;
 }
 
-static gsl_matrix *fit_jacobian_for_covariance(fit_data *fit, const gsl_vector *x, const double *weights) { /* Weighted, two-sided Jacobian at the result (f_iter), NULL on failure */
+static gsl_matrix *fit_jacobian_for_covariance(fit_data *fit, const gsl_vector *x, const double *weights) { /* Weighted Jacobian with central differences at the result, NULL on failure */
     const size_t n = fit->f_iter->size;
     gsl_matrix *J = gsl_matrix_alloc(n, x->size);
     if(!J) {
         return NULL;
     }
-    int status = fit_deriv_two_sided(x, fit, J);
+    int status = fit_deriv_central(x, fit, J);
     fit->stats.n_spectra += fit->stats.n_spectra_iter;
     fit->stats.cputime_cumul += fit->stats.cputime_iter;
     fit->stats.n_spectra_iter = 0;
     fit->stats.cputime_iter = 0.0;
     if(status != GSL_SUCCESS) {
         fit->stats.error = FIT_ERROR_NONE; /* Fit itself was successful */
-        jabs_message(MSG_WARNING, "Two-sided Jacobian for uncertainties could not be calculated, Jacobian of the last iteration is used.\n");
+        jabs_message(MSG_WARNING, "Jacobian with central differences for uncertainties could not be calculated, Jacobian of the last iteration is used.\n");
         gsl_matrix_free(J);
         return NULL;
     }
@@ -1063,29 +1044,23 @@ static gsl_matrix *fit_jacobian_for_covariance(fit_data *fit, const gsl_vector *
     return J;
 }
 
-static lm_eval_status fit_lm_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+static lm_eval_status fit_lm_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
     fit_lm_context *ctx = data;
-    const double h_df = ctx->fit->h_df;
-    int ok;
-    if(retry && !gsl_vector_equal(x, ctx->x_eval)) { /* Last evaluation was a rejected trial step */
+    int ok = TRUE;
+    if(careful) {
+        jabs_message(MSG_VERBOSE, "Steps were rejected, Jacobian is calculated again with central differences.\n");
+    }
+    if(careful && !gsl_vector_equal(x, ctx->x_eval)) { /* Last evaluation was a rejected trial step, simulation must be at x */
         gsl_vector *f = gsl_vector_alloc(ctx->fit->f_iter->size);
         gsl_vector_memcpy(ctx->x_eval, x);
         ok = f && fit_function(x, ctx->fit, f) == GSL_SUCCESS;
-        if(f) {
-            gsl_vector_free(f);
-        }
-        if(!ok) {
-            return ctx->fit->stats.error == FIT_ERROR_ABORTED ? LM_EVAL_FATAL : LM_EVAL_FAILED;
-        }
+        gsl_vector_free(f);
     }
-    if(retry) {
-        ctx->fit->h_df *= pow(FIT_H_DF_RETRY_FACTOR, (double) (retry - 1));
-        jabs_message(MSG_VERBOSE, "Steps were rejected, Jacobian is calculated again with forward and backward differences (difference step %g times the normal).\n", ctx->fit->h_df / h_df);
-        ok = (fit_deriv_two_sided(x, ctx->fit, J) == GSL_SUCCESS);
-    } else {
+    if(ok && careful) {
+        ok = (fit_deriv_central(x, ctx->fit, J) == GSL_SUCCESS);
+    } else if(ok) {
         ok = (fit_deriv_function(x, ctx->fit, J) == GSL_SUCCESS);
     }
-    ctx->fit->h_df = h_df;
     if(ok) {
         return LM_EVAL_OK;
     }

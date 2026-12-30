@@ -38,8 +38,6 @@ extern "C" {
 
 #define FIT_YIELD_SLOPE_SCALE (1e-4) /* Per tfu, yield changes by one in 10000 tfu */
 #define FIT_CORRELATION_WARNING (0.999) /* |correlation coefficient| above this is warned about */
-#define FIT_H_DF_RETRY_FACTOR (10.0) /* Two-sided Jacobian at a point where steps were rejected: first with the normal difference step, then multiplied by this for each further recalculation */
-#define FIT_DF_AGREEMENT (0.1) /* Forward and backward differences of a variable agree (central difference is used) if they differ (norm) by less than this relative to the larger. Otherwise there is a jump of the simulation in one of them or at the point itself, the smallest of forward, backward and central is used. */
 #define FIT_POSITIVE_MIN (1e-6) /* Lower limit of variables that must be positive (resolution), in their units */
 #define FIT_SUCCESS_ROUGH (5)
 #define FIT_SUCCESS_STALLED (4)
@@ -134,7 +132,7 @@ typedef struct fit_data {
     int (*fit_iter_callback)(fit_stats stats);
     gsl_vector *f_iter;
     double h_df;
-    int df_backward; /* Jacobian with backward differences (fit_deriv_two_sided()) */
+    int df_backward; /* Jacobian with backward differences (fit_deriv_central()) */
     jacobian_space *jspace;
     gsl_matrix *covar; /* Covariance matrix */
 } fit_data;

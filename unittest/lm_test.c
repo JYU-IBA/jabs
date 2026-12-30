@@ -36,8 +36,8 @@ static lm_eval_status rosenbrock_f(const gsl_vector *x, gsl_vector *f, void *dat
     return LM_EVAL_OK;
 }
 
-static lm_eval_status rosenbrock_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
-    (void) retry;
+static lm_eval_status rosenbrock_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
+    (void) careful;
     (void) data;
     gsl_matrix_set(J, 0, 0, -20.0 * gsl_vector_get(x, 0));
     gsl_matrix_set(J, 0, 1, 10.0);
@@ -83,8 +83,8 @@ static lm_eval_status exp_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_OK;
 }
 
-static lm_eval_status exp_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
-    (void) retry;
+static lm_eval_status exp_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
+    (void) careful;
     (void) data;
     double A = gsl_vector_get(x, 0), lambda = gsl_vector_get(x, 1);
     for(size_t i = 0; i < EXP_N; i++) {
@@ -169,8 +169,8 @@ static lm_eval_status linear_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_OK;
 }
 
-static lm_eval_status linear_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
-    (void) retry;
+static lm_eval_status linear_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
+    (void) careful;
     (void) x;
     (void) data;
     gsl_matrix_set(J, 0, 0, 1.0);
@@ -210,8 +210,8 @@ static lm_eval_status log_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_OK;
 }
 
-static lm_eval_status log_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
-    (void) retry;
+static lm_eval_status log_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
+    (void) careful;
     fail_data *d = data;
     CHECK(gsl_vector_get(x, 0) == d->last_accepted); /* Jacobian only at accepted points */
     gsl_matrix_set(J, 0, 0, 1.0 / gsl_vector_get(x, 0));
@@ -276,8 +276,8 @@ static void test_evaluation_fails(void) {
 }
 
 /* Jacobian with the wrong sign: every step increases chi squared, also small ones */
-static lm_eval_status wrong_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
-    (void) retry;
+static lm_eval_status wrong_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
+    (void) careful;
     (void) data;
     gsl_matrix_set(J, 0, 0, -1.0 / gsl_vector_get(x, 0));
     return LM_EVAL_OK;
@@ -296,15 +296,15 @@ static void test_no_progress(void) {
     lm_free(w);
 }
 
-/* Wrong sign, except when the Jacobian is calculated again after rejected steps */
-static lm_eval_status wrong_unless_retry_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+/* Wrong sign, except when calculated carefully */
+static lm_eval_status wrong_unless_careful_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
     (void) data;
-    gsl_matrix_set(J, 0, 0, (retry ? 1.0 : -1.0) / gsl_vector_get(x, 0));
+    gsl_matrix_set(J, 0, 0, (careful ? 1.0 : -1.0) / gsl_vector_get(x, 0));
     return LM_EVAL_OK;
 }
 
-static void test_jacobian_retry(void) {
-    lm_problem prob = {.n = 1, .p = 1, .f = log_f, .df = wrong_unless_retry_df};
+static void test_careful_jacobian(void) {
+    lm_problem prob = {.n = 1, .p = 1, .f = log_f, .df = wrong_unless_careful_df};
     lm_workspace *w = lm_alloc(&prob);
     gsl_vector *x = gsl_vector_alloc(1);
     gsl_vector_set(x, 0, 20.0);
@@ -313,9 +313,6 @@ static void test_jacobian_retry(void) {
     CHECK(is_success(s));
     CHECK_NEAR(gsl_vector_get(x, 0), 2.0, 1e-3);
     CHECK(lm_get_info(w)->n_jacobian_retries > 0);
-    params.max_jacobian_retries = 0;
-    gsl_vector_set(x, 0, 20.0);
-    CHECK_STATUS(lm_solve(w, &params, x), LM_ERROR_NO_PROGRESS);
     gsl_vector_free(x);
     lm_free(w);
 }
@@ -329,9 +326,9 @@ static lm_eval_status dip_f(const gsl_vector *x, gsl_vector *f, void *data) {
     return LM_EVAL_OK;
 }
 
-static lm_eval_status dip_df(const gsl_vector *x, gsl_matrix *J, size_t retry, void *data) {
+static lm_eval_status dip_df(const gsl_vector *x, gsl_matrix *J, int careful, void *data) {
     (void) x;
-    (void) retry;
+    (void) careful;
     (void) data;
     gsl_matrix_set(J, 0, 0, 1.0);
     gsl_matrix_set(J, 1, 0, 0.0);
@@ -410,7 +407,7 @@ int main(void) {
     test_failing_region();
     test_evaluation_fails();
     test_no_progress();
-    test_jacobian_retry();
+    test_careful_jacobian();
     test_dip();
     test_abort();
     test_maxiter();

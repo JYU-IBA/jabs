@@ -57,8 +57,7 @@ lm_params lm_params_default(void) {
         .mu_max = 1e10,
         .damp_floor = 1e-6,
         .bound_fraction = 0.5,
-        .damp_max = 1,
-        .max_jacobian_retries = 2
+        .damp_max = 1
     };
     return p;
 }
@@ -182,16 +181,16 @@ static double weighted_chisq(const lm_workspace *w, const gsl_vector *f) {
     return sum;
 }
 
-static lm_status at_point(lm_workspace *w, size_t retry) { /* w->x and w->f are the new current point: Jacobian, damping and QR there */
+static lm_status at_point(lm_workspace *w, int careful) { /* w->x and w->f are the new current point: Jacobian, damping and QR there */
     const size_t n = w->prob.n, p = w->prob.p;
-    if(w->prob.accept) {
+    if(w->prob.accept && !careful) { /* Careful: same point again */
         w->prob.accept(w->x, w->f, w->prob.data);
     }
     for(size_t i = 0; i < n; i++) {
         gsl_vector_set(w->r, i, gsl_vector_get(w->sw, i) * gsl_vector_get(w->f, i));
     }
     gsl_blas_ddot(w->r, w->r, &w->chisq);
-    lm_eval_status s = w->prob.df(w->x, w->J, retry, w->prob.data);
+    lm_eval_status s = w->prob.df(w->x, w->J, careful, w->prob.data);
     w->info.n_jacobians++;
     if(s == LM_EVAL_FATAL) {
         return LM_ERROR_FATAL;
@@ -380,9 +379,26 @@ static int step_is_zero(const lm_workspace *w) {
     return 1;
 }
 
-static lm_status give_up(lm_workspace *w, const lm_params *params, size_t n_rejected, size_t n_failed, int progress) { /* Too many consecutive rejections at the current point, also after recalculating the Jacobian. Progress: earlier steps were accepted. */
+static lm_status recalculate_carefully(lm_workspace *w, const lm_params *params, int first) { /* Jacobian at the current point again, its column norms replace those of the earlier one in damping */
+    w->info.n_jacobian_retries++;
+    lm_status status = at_point(w, 1);
+    if(status) {
+        return status;
+    }
+    if(!first) {
+        gsl_vector_memcpy(w->D_max, w->D_max_prev);
+    }
+    apply_damp_floor(w, params->damp_floor, params->damp_max, first);
+    return 0;
+}
+
+static lm_status give_up(lm_workspace *w, const lm_params *params, size_t n_rejected, size_t n_failed, double increase_last, double pred_last, int progress) { /* Too many consecutive rejections at the current point, also with a carefully calculated Jacobian. Last (smallest) evaluated trial step increased chi squared by increase_last, pred_last was predicted. Progress: earlier steps were accepted. */
     if(n_failed == n_rejected) {
         return LM_ERROR_EVAL;
+    }
+    if(increase_last > LM_JUMP_RATIO * GSL_MAX_DBL(pred_last, 0.0) && increase_last > 0.0) { /* A smooth model would change by about pred_last */
+        w->info.chisq_jump = increase_last;
+        return LM_SUCCESS_ROUGH;
     }
     double pred;
     if(!trial_step(w, LM_MU_TINY, params->bound_fraction, &pred) && pred <= params->chisq_tol * w->chisq) {
@@ -416,8 +432,7 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
         return status;
     }
     apply_damp_floor(w, params->damp_floor, params->damp_max, 1);
-    double mu_point = params->mu_init; /* Damping at the time the current point was reached */
-    size_t retry = 0;
+    int careful = 0; /* Jacobian at the current point was calculated carefully, after rejected steps */
     w->info.chisq0 = w->chisq;
     double mu = params->mu_init, nu = 2.0;
     w->info.mu = mu;
@@ -468,29 +483,19 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
             mu *= nu;
             nu *= 2.0;
             if(n_rejected >= params->max_rejects || mu > params->mu_max) {
-                if(increase_last > 0.0 && pred_last <= params->chisq_tol * w->chisq && increase_last > LM_JUMP_RATIO * pred_last) { /* A smooth model would change by about pred_last */
-                    w->info.chisq_jump = increase_last;
-                    status = LM_SUCCESS_ROUGH;
-                    goto done;
-                }
-                if(n_failed < n_rejected && retry < params->max_jacobian_retries) { /* Jacobian may be wrong, e.g. a jump in the model inside the difference step */
-                    retry++;
-                    w->info.n_jacobian_retries++;
-                    status = at_point(w, retry);
+                if(n_failed < n_rejected && !careful) { /* Jacobian may be wrong, e.g. a jump of the model inside the difference step */
+                    careful = 1;
+                    status = recalculate_carefully(w, params, iter == 1);
                     if(status) {
                         goto done;
                     }
-                    if(iter > 1) {
-                        gsl_vector_memcpy(w->D_max, w->D_max_prev);
-                    }
-                    apply_damp_floor(w, params->damp_floor, params->damp_max, iter == 1);
-                    mu = mu_point;
+                    mu = params->mu_init; /* Damping of the earlier Jacobian is not relevant */
                     nu = 2.0;
                     n_rejected = 0;
                     n_failed = 0;
                     continue;
                 }
-                status = give_up(w, params, n_rejected, n_failed, iter > 1);
+                status = give_up(w, params, n_rejected, n_failed, increase_last, pred_last, iter > 1);
                 goto done;
             }
         }
@@ -501,28 +506,35 @@ lm_status lm_solve(lm_workspace *w, const lm_params *params, gsl_vector *x) {
         gsl_vector_swap(w->x, w->x_trial);
         gsl_vector_swap(w->f, w->f_trial);
         gsl_vector_memcpy(w->D_max_prev, w->D_max);
-        retry = 0;
-        status = at_point(w, 0);
+        const int step_careful = careful;
+        careful = 0;
+        status = at_point(w, careful);
         if(status) {
             goto done;
         }
         apply_damp_floor(w, params->damp_floor, params->damp_max, 0);
         w->info.iter = iter;
         w->info.mu = mu;
-        mu_point = mu;
         w->info.n_rejected = n_rejected;
         w->info.n_failed = n_failed;
         if(w->prob.iter && w->prob.iter(&w->info, w->prob.data)) {
             status = LM_ERROR_ABORTED;
             goto done;
         }
-        if(delta_converged(w, params)) { /* w->delta is still the accepted step */
-            status = LM_SUCCESS_DELTA;
-            goto done;
-        }
-        if(chisq_old > 0.0 && (chisq_old - w->chisq) / chisq_old < params->chisq_tol) {
-            status = LM_SUCCESS_CHISQ;
-            goto done;
+        const int small_delta = delta_converged(w, params); /* w->delta is still the accepted step */
+        const int small_change = chisq_old > 0.0 && (chisq_old - w->chisq) / chisq_old < params->chisq_tol;
+        if(small_delta || small_change) {
+            if(mu <= params->mu_init || step_careful) {
+                status = small_delta ? LM_SUCCESS_DELTA : LM_SUCCESS_CHISQ;
+                goto done;
+            }
+            careful = 1; /* With strong damping (e.g. a wrong Jacobian), a small step is not convergence. One more step from a careful Jacobian decides. */
+            status = recalculate_carefully(w, params, 0);
+            if(status) {
+                goto done;
+            }
+            mu = params->mu_init;
+            nu = 2.0;
         }
         status = LM_ERROR_MAXITER;
     }
@@ -558,7 +570,7 @@ const char *lm_status_str(lm_status status) {
         case LM_SUCCESS_ROUGH:
             return "minimum within the accuracy of the model (chi squared increases also for vanishingly small steps)";
         case LM_SUCCESS_STALLED:
-            return "steps were rejected although chi squared should decrease, also with recalculated Jacobians";
+            return "steps were rejected although chi squared should decrease, also with a carefully calculated Jacobian";
         case LM_ERROR_MAXITER:
             return "maximum number of iterations reached";
         case LM_ERROR_NO_PROGRESS:
