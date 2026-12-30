@@ -78,6 +78,18 @@ static const test_case cases[] = {
     {"a = 1\nb = 2\nset energy ", "a b myvar", NULL, 0, -1},
     {"set ds ", "true false myvar", "det[ sim. pi", 0, -1},
     {"set energy ", "myvar det[ sim. fit.", "det sim", 0, -1},
+    {"ass", "assert(", NULL, 0, 1}, /* Functions as "name(", also at the start of a statement */
+    {"x = sq", "sqrt(", NULL, 0, 1},
+    {"x = 1 + ap", "append(", NULL, 0, 1},
+    {"x = co", "const. cos( counts(", NULL, 0, 3}, /* Built-in and host functions */
+    {"x = er", "err(", NULL, 0, 1},
+    {"function foo(a) = {\n}\nx = fo", "foo( fopen(", NULL, 0, 2}, /* Defined in the text */
+    {"g(x) = x\ng", "g( gprintf(", NULL, 0, -1},
+    {"set det theta (sq", "sqrt(", NULL, 0, 1},
+    {"set det theta ", "script. const.", "sqrt( sin( true pi", 0, -1}, /* Words, not calls */
+    {"if(x == f", "false", NULL, 0, -1},
+    {"x = script.", "script.file script.line script.function", NULL, 0, 3},
+    {"x = tr", "true trim(", NULL, 0, 2},
     {"set energy det[1].th", "det[1].theta", NULL, 0, 1},
     {"set ds_grazing_angle det[", "1]. \"my\\ det\"]. myvar].", "det[ sim. pi", 0, 3},
     {"x = det[1", "1].", NULL, 0, 1},

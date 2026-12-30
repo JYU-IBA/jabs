@@ -533,7 +533,7 @@ static void test_eval_word_and_names(void) {
     CHECK(strstr(err, "t2") != NULL);
     CHECK(h.n_errors == 0); /* Quiet */
     script_diag *d = NULL;
-    const char *text = "x = 1\nprint x + y\ndo for [i=1:2] { print i }\nif (exists(\"z\")) { print z }\nprint sim.energy, pi, t\n";
+    const char *text = "x = 1\nprint x + y\ndo for [i=1:2] { print i }\nif (exists(\"z\")) { print z }\nprint sim.energy, true, t\n";
     script_program *prog = script_parse(text, strlen(text), NULL, &d);
     CHECK(prog && !d);
     script_names *names = script_names_new();

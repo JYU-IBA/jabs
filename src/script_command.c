@@ -1931,7 +1931,7 @@ static const struct help_topic topics[] = {
              "\n"
              "Operators: + - * / % ** (power), == != < <= > >=, && || !, ?: (condition ? a : b),\n"
              "\".\" (joins strings or lists), eq ne (compare strings), s[i:j] (substring, first character is 1).\n"
-             "Constants: true, false, pi.\n"
+             "Constants: true, false. Physical constants (e.g. const.pi) are in the const namespace, see below.\n"
              "Functions: sqrt exp log log10 sin cos tan asin acos atan atan2 abs floor ceil int min max,\n"
              "strlen substr strstrt words word trim sprintf gprintf, exists(\"name\"), value(q [, \"unit\"]),\n"
              "dim(q) (dimension as a string), number(s), isnumber(s), pm(x, dx [, \"unit\"]) (e.g. \"32.62 +/- 0.24 tfu\",\n"

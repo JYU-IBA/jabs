@@ -73,7 +73,36 @@ static void add_variables(cctx *cc) {
     script_diag_free(diags);
 }
 
+static void add_function_def(const script_stmt *s, void *data) { /* Defined in the text being completed */
+    if((s->kind == SCRIPT_STMT_FUNCTION || s->kind == SCRIPT_STMT_FUNCTION_BLOCK) && s->var) {
+        char *w = malloc(strlen(s->var) + 2);
+        sprintf(w, "%s(", s->var);
+        add(data, w);
+        free(w);
+    }
+}
+
+static void add_functions(cctx *cc) { /* As "name(", calls are written without a space */
+    const char **names = NULL;
+    size_t n = script_interp_function_names(cc->s ? cc->s->interp : NULL, &names);
+    for(size_t i = 0; i < n; i++) {
+        char *w = malloc(strlen(names[i]) + 2);
+        sprintf(w, "%s(", names[i]);
+        add(cc, w);
+        free(w);
+    }
+    free(names);
+    script_diag *diags = NULL;
+    script_program *prog = script_parse(cc->text, cc->len, NULL, &diags);
+    if(prog) {
+        script_stmt_walk(prog->body, add_function_def, cc);
+    }
+    script_program_free(prog);
+    script_diag_free(diags);
+}
+
 static void add_ns_roots(cctx *cc) { /* Incomplete: "sim." or "det[" */
+    add(cc, "script.");
     add(cc, "fitvar.");
     add(cc, "sample.");
     add(cc, "const.");
@@ -93,7 +122,6 @@ static void add_values(cctx *cc, int values) {
     add_variables(cc);
     if(values & VALUES_EXPRESSIONS) {
         add_ns_roots(cc);
-        add(cc, "pi");
     }
 }
 
@@ -126,6 +154,14 @@ static void add_ns_members(cctx *cc, const char *base, size_t base_len) { /* bas
             add_member(cc, base, base_len, p->vars[i].name);
         }
         fit_params_free(p);
+        return;
+    }
+    if(is_root(base, root_len, "script")) {
+        if(!nested) {
+            add_member(cc, base, base_len, "file");
+            add_member(cc, base, base_len, "line");
+            add_member(cc, base, base_len, "function");
+        }
         return;
     }
     if(is_root(base, root_len, "const")) {
@@ -367,6 +403,9 @@ static void complete_expression(cctx *cc, size_t word_start, size_t cursor) {
         add_ns_members(cc, cc->text + start, (size_t)(dot - (cc->text + start)));
     } else {
         add_values(cc, VALUES_VARIABLES | VALUES_EXPRESSIONS);
+        add(cc, "true");
+        add(cc, "false");
+        add_functions(cc);
     }
 }
 
@@ -600,6 +639,7 @@ script_completion *script_complete(script_session *s, const char *text, size_t l
                 }
                 add_variables(&cc);
                 add_ns_roots(&cc);
+                add_functions(&cc);
             }
         } else {
             script_diag *diags = NULL;

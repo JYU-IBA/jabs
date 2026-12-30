@@ -1352,6 +1352,37 @@ static const builtin_def special_forms[] = { /* Arguments are expressions, not v
     {NULL, 0, 0, NULL, NULL, NULL}
 };
 
+size_t script_interp_function_names(const script_interp *in, const char ***names) {
+    size_t n = 0, cap = 64;
+    const char **v = malloc(sizeof(char *) * cap);
+    for(int table = 0; table < 2; table++) {
+        for(const builtin_def *b = table ? special_forms : builtins; b->name; b++) {
+            if(n == cap) {
+                v = realloc(v, sizeof(char *) * (cap *= 2));
+            }
+            v[n++] = b->name;
+        }
+    }
+    for(const func_entry *f = in ? in->funcs : NULL; f; f = f->next) {
+        if(n == cap) {
+            v = realloc(v, sizeof(char *) * (cap *= 2));
+        }
+        v[n++] = f->name;
+    }
+    for(const user_func *f = in ? in->ufuncs : NULL; f; f = f->next) {
+        if(f->removed) {
+            continue;
+        }
+        if(n == cap) {
+            v = realloc(v, sizeof(char *) * (cap *= 2));
+        }
+        v[n++] = f->name;
+    }
+    qsort(v, n, sizeof(char *), cmp_str_ptr);
+    *names = v;
+    return n;
+}
+
 static const builtin_def *builtin_find(const char *name) {
     for(const builtin_def *b = builtins; b->name; b++) {
         if(strcmp(b->name, name) == 0) {
@@ -2327,8 +2358,6 @@ static int eval(script_interp *in, const script_expr *e, script_value *out) {
                 *out = script_value_copy(v);
             } else if(is_ns_root(in, e->name)) {
                 r = eval_ns(in, e, out);
-            } else if(strcmp(e->name, "pi") == 0) {
-                *out = script_value_dimensionless(3.14159265358979323846);
             } else if(strcmp(e->name, "true") == 0) {
                 *out = script_value_dimensionless(1.0);
             } else if(strcmp(e->name, "false") == 0) {
@@ -3242,7 +3271,7 @@ void script_names_free(script_names *n) {
 }
 
 int script_names_known(script_interp *in, const script_names *n, const char *name) {
-    if(script_interp_var_get(in, name) || is_ns_root(in, name) || strcmp(name, "pi") == 0 || strcmp(name, "true") == 0 || strcmp(name, "false") == 0) {
+    if(script_interp_var_get(in, name) || is_ns_root(in, name) || strcmp(name, "true") == 0 || strcmp(name, "false") == 0) {
         return 1;
     }
     for(size_t i = 0; n && i < n->n; i++) {

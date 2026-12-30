@@ -58,7 +58,7 @@ assert(value(2MV*const.e, "MeV") == 2)
 assert(abs(value(const.e**2/(4*const.pi*const.eps0)/1fm, "MeV")/1.439964548 - 1) <= 1e-9)
 assert(abs(const.r_e/2.8179403262e-15m - 1) <= 1e-9)
 assert(abs(value(const.m_p*const.c**2, "MeV")/938.27208816 - 1) <= 1e-10)
-assert(const.pi == pi)
+assert(abs(4*atan(1)/1rad - const.pi) < 1e-15)
 
 # Masses and kinematics
 assert(abs(value(mass("28Si"), "u")/27.976927 - 1) <= 1e-7)

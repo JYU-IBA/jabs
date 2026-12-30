@@ -33,7 +33,7 @@ typedef enum {
     SCRIPT_HL_VARIABLE,
     SCRIPT_HL_NAMESPACE, /* E.g. sim.energy */
     SCRIPT_HL_FUNCTION,
-    SCRIPT_HL_NUMBER, /* Also constants (true, false, pi) */
+    SCRIPT_HL_NUMBER, /* Also constants (true, false) */
     SCRIPT_HL_UNIT, /* Unit of a number, e.g. "keV" in "2keV" */
     SCRIPT_HL_STRING,
     SCRIPT_HL_N /* Number of classes */

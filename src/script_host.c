@@ -473,7 +473,7 @@ static void hl_ns_base(hl_list *h, const script_expr *e, const check_ctx *known)
 }
 
 static int is_constant(const char *name) {
-    return strcmp(name, "true") == 0 || strcmp(name, "false") == 0 || strcmp(name, "pi") == 0;
+    return strcmp(name, "true") == 0 || strcmp(name, "false") == 0;
 }
 
 static void hl_number(hl_list *h, script_loc loc) {
