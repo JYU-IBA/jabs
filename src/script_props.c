@@ -163,6 +163,7 @@ const script_prop script_props[] = {
     SIM(JIBAL_CONFIG_VAR_OPTION, "cs_ds", NULL, 0, cs_ds, jabs_cs_types, "Model for scatterings of dual scattering that are not reactions (auto: same as cs_rbs, none: no dual scattering)"),
     {NULL, "table_style", "table_style", JIBAL_CONFIG_VAR_OPTION, NULL, 0, SCRIPT_PROP_BASE_SESSION, offsetof(script_session, table_style), table_style_option, 0, NULL, "Tables in files other than .csv and .tsv (e.g. save sample): pipes (columns separated by |) or spaces"},
     {NULL, "strict", "strict", JIBAL_CONFIG_VAR_BOOL, NULL, 0, SCRIPT_PROP_BASE_SESSION, offsetof(script_session, strict), NULL, 0, NULL, "Namespace members (e.g. sim.energy) are read-only"},
+    {NULL, "echo", "echo", JIBAL_CONFIG_VAR_BOOL, NULL, 0, SCRIPT_PROP_BASE_SESSION, offsetof(script_session, echo), NULL, 0, NULL, "Show each line of a script (jabs> ...) as it is run"},
     GET("sim", SCRIPT_PROP_BASE_SIM, "ion", get_ion, "Incident ion (isotope)"),
     GET("sim", SCRIPT_PROP_BASE_SIM, "n_det", get_n_det, "Number of detectors"),
     STAT(JIBAL_CONFIG_VAR_DOUBLE, "chisq", chisq, "Chi squared of the last fit iteration"),

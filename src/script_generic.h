@@ -46,6 +46,7 @@ typedef struct script_session {
     struct script_command *commands;
     struct script_interp *interp;
     int strict;
+    int echo; /* Statements of scripts are shown (jabs> ...) */
     int table_style; /* jabs_table_format of tables in files: text (|) or plain (spaces) */
     int echo_depth_min;
     const struct script_program *echo_prog;
