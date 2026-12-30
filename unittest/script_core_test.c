@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
+#include <unistd.h>
 #include <math.h>
 #include "script/units.h"
 #include "script/value.h"
@@ -767,6 +769,73 @@ static void test_lists(void) {
     script_interp_free(in);
 }
 
+static char *str_printf(const char *fmt, ...) { /* Allocated */
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    char *s = malloc((size_t)n + 1);
+    va_start(ap, fmt);
+    vsnprintf(s, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    return s;
+}
+
+static void test_files(void) {
+    test_host h;
+    memset(&h, 0, sizeof(h));
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty_eval};
+    script_interp *in = script_interp_new(&host);
+    CHECK(run(&h, in, "print(1, 2keV, \"a\")\nprint (3), 4\nprint (5) + 1, 6\nprint()\n") == SCRIPT_EXEC_OK); /* print(a, b) */
+    CHECK_STR(h.out, "1 2 keV a\n3 4\n6 6\n\n");
+    CHECK(run(&h, in, "print sprintf(\"a\\tb\\\\c C:\\data\\x%d.dat\", 3)\n") == SCRIPT_EXEC_OK); /* \t and \\ in formats, other backslashes are kept */
+    CHECK_STR(h.out, "a\tb\\c C:\\data\\x3.dat\n");
+
+    const char *tmp = getenv("TMPDIR");
+    char *path = str_printf("%s/jabs_script_core_test_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    close(fd);
+    char *script = str_printf("f = fopen(\"%s\", \"w\")\nn = fprintf(f, \"%%g,%%s\\n\", 1.5, \"x\")\nfprint(f, 1keV, [1, 2], \"b\")\nfclose(f)\ng = fopen(\"%s\", \"a\")\nfprint(g)\nfclose(g)\nprint n, f, g\n", path, path);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "6 1 2\n");
+    FILE *f = fopen(path, "r");
+    char content[256] = "";
+    CHECK(f && fread(content, 1, sizeof(content) - 1, f) > 0);
+    if(f) {
+        fclose(f);
+    }
+    CHECK_STR(content, "1.5,x\n1 keV [1, 2] b\n\n");
+    const char *bad[][2] = {
+        {"fprint(f, 1)\n", "1 is not an open file"}, /* Closed, handles are not reused */
+        {"fprintf(7, \"x\")\n", "7 is not an open file"},
+        {"x = fopen(\"/nonexistent_dir/x\", \"w\")\n", "can not open"},
+        {"x = fopen(\"x\", \"r\")\n", "mode is \"w\""},
+        {"print err(fprint(1, sim.energy))\n", "err: fprint() writes a file"},
+        {"w(x) = fprint(1, x) + x\nprint result(w(1))\n", "function w is not pure: fprint() writes a file"},
+    };
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run(&h, in, bad[i][0]) == SCRIPT_EXEC_ERROR);
+        if(!strstr(h.diags, bad[i][1])) {
+            fprintf(stderr, "%s: got \"%s\", expected \"%s\"\n", bad[i][0], h.diags, bad[i][1]);
+            CHECK(0);
+        }
+    }
+    free(script);
+    script = str_printf("r = fopen(\"%s\", \"w\")\n", path); /* Closed by reset */
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    CHECK(script_interp_files_close(in) == 1);
+    CHECK(script_interp_files_close(in) == 0);
+    CHECK(run(&h, in, "fprint(r, 1)\n") == SCRIPT_EXEC_ERROR);
+    free(script);
+    script = str_printf("k = fopen(\"%s\", \"w\")\n", path); /* Left open: closed when the interpreter is freed */
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    free(script);
+    script_interp_free(in);
+    unlink(path);
+    free(path);
+}
+
 static void test_jumps(void) {
     test_host h;
     script_interp *in = th_new(&h);
@@ -801,6 +870,7 @@ int main(void) {
     test_functions();
     test_jumps();
     test_lists();
+    test_files();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
     return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
 }

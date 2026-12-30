@@ -82,6 +82,7 @@ const script_value *script_interp_var_get(const script_interp *in, const char *n
 int script_interp_var_set(script_interp *in, const char *name, const script_value *v);
 int script_interp_var_unset(script_interp *in, const char *name);
 void script_interp_vars_clear(script_interp *in); /* Also user functions */
+size_t script_interp_files_close(script_interp *in); /* Files opened by fopen(), returns the number closed. Handles are not reused. */
 int script_interp_function_unset(script_interp *in, const char *name);
 size_t script_interp_function_list(const script_interp *in, const char ***texts, int **pure); /* Definitions as written (blocks: first line), whether usable in err(). Caller frees the arrays only */
 size_t script_interp_var_names(const script_interp *in, const char ***names); /* Caller frees the array only */

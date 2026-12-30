@@ -1326,6 +1326,10 @@ script_command_status script_reset(script_session *s, script_args *a) { /* a can
     jibal_gsto_assign_clear_all(s->jibal->gsto);
     if(s->interp) {
         script_interp_vars_clear(s->interp);
+        size_t n_files = script_interp_files_close(s->interp);
+        if(n_files) {
+            jabs_message(MSG_INFO, "Closed %zu open file%s.\n", n_files, n_files == 1 ? "" : "s");
+        }
     }
     return SCRIPT_COMMAND_SUCCESS;
 }
@@ -1874,12 +1878,20 @@ static const struct help_topic topics[] = {
              "  E = 2 MeV                        Numbers with units are quantities. Units can be combined (keV/ns, at/cm2).\n"
              "  t = \"30 tfu\"                     Strings are converted to quantities when needed (t*2 is 60 tfu).\n"
              "  print E/1keV, value(E, \"keV\")    Both give 2000. Dimensions are checked (1 m/m is 1, 1 keV + 1 m is an error).\n"
-             "  print \"E = \", E                  Prints values separated by spaces, quantities in a suitable unit.\n"
+             "  print \"E = \", E                  Prints values separated by spaces, quantities in a suitable unit. print(a, b) too.\n"
              "  E += 100keV                      Same as E = E + 100keV, also -= *= /= %= and .= (strings and lists).\n"
              "  i++, i--                         Adds or subtracts 1, i must be an integer (number or string). In an expression\n"
              "                                   the value is i before the change, as in C: print i++, while(i++ < 3).\n"
              "  undefine E                       Removes a variable (or a function).\n"
              "Strings are in double quotes (\"a\\\"b\") or single quotes ('it''s').\n"
+             "\n"
+             "Files:\n"
+             "  f = fopen(\"out.csv\", \"w\")       Opens a file for writing (\"a\" appends), f is a handle.\n"
+             "  fprint(f, th, E)                 Writes like print: values separated by spaces and a newline.\n"
+             "  fprintf(f, \"%g,%g\\n\", th, E)     Formatted like sprintf(), as in C: no newline unless \"\\n\" is given.\n"
+             "  fclose(f)                        Closes the file (files are also closed by \"reset\" and when JaBS exits).\n"
+             "Formats of sprintf() and fprintf() understand \\n, \\t and \\\\, other backslashes are kept (paths).\n"
+             "File functions can not be used in err() or result().\n"
              "\n"
              "Lists:\n"
              "  th = [150deg, 160deg, 170deg]    Elements are numbers, strings or lists. [] is an empty list.\n"

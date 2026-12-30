@@ -126,3 +126,15 @@ do for [t in th] {
 if(len(signal) != 3 || signal[2] != v160 || sum(signal) != signal[1] + signal[2] + signal[3] || find(th, 160deg) != 2 || max(signal) != signal[1]) {
     exit error "list scan is wrong: " . join(signal)
 }
+
+# Files
+f = fopen("language_c_out.txt", "w")
+n = fprintf(f, "%g,%s\n", 1.5, "x")
+fprint(f, th, len(th))
+fclose(f)
+f = fopen("language_c_out.txt", "a")
+fprint(f)
+fclose(f)
+if(n != 6 || f != 2) {
+    exit error "file functions are wrong"
+}

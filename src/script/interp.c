@@ -18,6 +18,7 @@
 #include <stdarg.h>
 #include <ctype.h>
 #include <math.h>
+#include <errno.h>
 #include "interp.h"
 #include "parser.h"
 
@@ -84,6 +85,8 @@ struct script_interp {
     char *top_filename;
     int error_line; /* First error, as a line of the top level program */
     char *capture; /* If set, the first error goes here and nothing is reported */
+    FILE **files; /* fopen(), handle i is files[i - 1], NULL if closed */
+    size_t n_files;
 };
 
 static char *str_dup(const char *s) {
@@ -1037,9 +1040,13 @@ static int format_values(const char *fmt, const script_value *args, size_t n, ch
     size_t ai = 0;
     const char *p = fmt;
     while(*p) {
+        if(*p == '\\' && (p[1] == 'n' || p[1] == 't' || p[1] == '\\')) { /* Escapes of C formats, other backslashes (paths) are kept */
+            sb_append(&b, p[1] == 'n' ? "\n" : (p[1] == 't' ? "\t" : "\\"), 1);
+            p += 2;
+            continue;
+        }
         if(*p != '%') {
-            const char *q = strchr(p, '%');
-            size_t l = q ? (size_t)(q - p) : strlen(p);
+            size_t l = strcspn(p + 1, "%\\") + 1;
             sb_append(&b, p, l);
             p += l;
             continue;
@@ -1143,11 +1150,127 @@ static int fn_sprintf(script_interp *in, const script_value *a, size_t n, script
     return 0;
 }
 
+static char *print_line(const script_value *v, size_t n) { /* Like print: values separated by spaces, newline */
+    strbuf b = {0};
+    sb_append(&b, "", 0);
+    for(size_t i = 0; i < n; i++) {
+        char *str = script_value_to_string(&v[i]);
+        if(i) {
+            sb_append(&b, " ", 1);
+        }
+        sb_append(&b, str, strlen(str));
+        free(str);
+    }
+    sb_append(&b, "\n", 1);
+    return b.s;
+}
+
+static int file_arg(script_interp *in, const script_value *v, FILE **f, char *err) {
+    double d;
+    if(script_value_to_number(v, &d, NULL) || d != floor(d) || d < 1 || d > (double)in->n_files || !in->files[(size_t)d - 1]) {
+        char *s = script_value_to_string(v);
+        snprintf(err, SCRIPT_ERR_LEN, "%s is not an open file (use the value returned by fopen())", s);
+        free(s);
+        return -1;
+    }
+    *f = in->files[(size_t)d - 1];
+    return 0;
+}
+
+static int no_side_effects(script_interp *in, char *err) {
+    if(in->pure_only) {
+        BERR("not allowed while err() evaluates");
+    }
+    return 0;
+}
+
+static int fn_fopen(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)n;
+    if(no_side_effects(in, err)) {
+        return -1;
+    }
+    char *name = script_value_to_string(&a[0]);
+    char *mode = script_value_to_string(&a[1]);
+    if(strcmp(mode, "w") != 0 && strcmp(mode, "a") != 0) {
+        free(name);
+        free(mode);
+        BERR("mode is \"w\" (write, the file is emptied first) or \"a\" (append)");
+    }
+    FILE *f = fopen(name, mode);
+    if(!f) {
+        snprintf(err, SCRIPT_ERR_LEN, "can not open \"%s\": %s", name, strerror(errno));
+        free(name);
+        free(mode);
+        return -1;
+    }
+    free(name);
+    free(mode);
+    in->files = realloc(in->files, sizeof(FILE *) * (in->n_files + 1)); /* Handles are not reused: a closed one stays invalid */
+    in->files[in->n_files++] = f;
+    *out = script_value_dimensionless((double)in->n_files);
+    return 0;
+}
+
+static int fn_fclose(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)n;
+    FILE *f;
+    if(no_side_effects(in, err) || file_arg(in, &a[0], &f, err)) {
+        return -1;
+    }
+    double d;
+    script_value_to_number(&a[0], &d, NULL);
+    in->files[(size_t)d - 1] = NULL;
+    int r = fclose(f);
+    *out = script_value_dimensionless(r ? -1.0 : 0.0);
+    if(r) {
+        BERR("closing failed: %s", strerror(errno));
+    }
+    return 0;
+}
+
+static int write_file(FILE *f, const char *s, script_value *out, char *err) {
+    size_t l = strlen(s);
+    if(fwrite(s, 1, l, f) != l) {
+        BERR("writing failed: %s", strerror(errno));
+    }
+    *out = script_value_dimensionless((double)l);
+    return 0;
+}
+
+static int fn_fprintf(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    FILE *f;
+    if(no_side_effects(in, err) || file_arg(in, &a[0], &f, err)) {
+        return -1;
+    }
+    char *fmt = script_value_to_string(&a[1]);
+    char *s;
+    int e = format_values(fmt, a + 2, n - 2, &s, err);
+    free(fmt);
+    if(e) {
+        return -1;
+    }
+    e = write_file(f, s, out, err);
+    free(s);
+    return e;
+}
+
+static int fn_fprint(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    FILE *f;
+    if(no_side_effects(in, err) || file_arg(in, &a[0], &f, err)) {
+        return -1;
+    }
+    char *s = print_line(a + 1, n - 1);
+    int e = write_file(f, s, out, err);
+    free(s);
+    return e;
+}
+
 typedef struct {
     const char *name;
     int n_min, n_max;
     script_builtin_fn fn;
     const char *usage, *help;
+    int impure; /* Side effects: not in err() or result() */
 } builtin_def;
 
 static const builtin_def builtins[] = {
@@ -1176,6 +1299,10 @@ static const builtin_def builtins[] = {
     {"find", 2, 2, fn_find, "find(l, x)", "Index of the first element of list l equal to x (the first element is 1), 0 if not found"},
     {"split", 1, 2, fn_split, "split(s [, sep])", "List of the words of a string, or of its parts between separators sep"},
     {"join", 1, 2, fn_join, "join(l [, sep])", "String of the elements of a list, separated by sep (a space if not given)"},
+    {"fopen", 2, 2, fn_fopen, "fopen(\"file\", \"w\")", "Opens a file for writing (\"w\", emptied first) or appending (\"a\"), the value is a handle for fprintf(), fprint() and fclose()", 1},
+    {"fprintf", 2, -1, fn_fprintf, "fprintf(f, format, ...)", "Writes a formatted string to file f, like sprintf() (no newline is added, use \"\\n\")", 1},
+    {"fprint", 1, -1, fn_fprint, "fprint(f, a, b, ...)", "Writes the values to file f like print: separated by spaces, with a newline", 1},
+    {"fclose", 1, 1, fn_fclose, "fclose(f)", "Closes file f (files are also closed by \"reset\" and when JaBS exits)", 1},
     {"strlen", 1, 1, fn_strlen, "strlen(s)", "Length of a string"},
     {"substr", 3, 3, fn_substr, "substr(s, i, j)", "Characters i to j of a string, the first character is 1 (same as s[i:j])"},
     {"strstrt", 2, 2, fn_strstrt, "strstrt(s, t)", "Position of string t in s (first character is 1), 0 if not found"},
@@ -1198,6 +1325,15 @@ static const builtin_def special_forms[] = { /* Arguments are expressions, not v
     {"result", 1, 2, NULL, "result(expression [, \"unit\"])", "Value of the expression with its uncertainty from the last fit, same as pm(expression, err(expression) [, \"unit\"])"},
     {NULL, 0, 0, NULL, NULL, NULL}
 };
+
+static const builtin_def *builtin_find(const char *name) {
+    for(const builtin_def *b = builtins; b->name; b++) {
+        if(strcmp(b->name, name) == 0) {
+            return b;
+        }
+    }
+    return NULL;
+}
 
 static int cmp_function_info(const void *a, const void *b) {
     const char *x = ((const script_function_info *)a)->name, *y = ((const script_function_info *)b)->name;
@@ -1267,12 +1403,26 @@ script_interp *script_interp_new(const script_host *host) {
     return in;
 }
 
+size_t script_interp_files_close(script_interp *in) {
+    size_t n = 0;
+    for(size_t i = 0; i < in->n_files; i++) {
+        if(in->files[i]) {
+            fclose(in->files[i]);
+            in->files[i] = NULL;
+            n++;
+        }
+    }
+    return n;
+}
+
 void script_interp_free(script_interp *in) {
     if(!in) {
         return;
     }
     script_interp_vars_clear(in);
     free(in->top_filename);
+    script_interp_files_close(in);
+    free(in->files);
     func_entry *f = in->funcs;
     while(f) {
         func_entry *next = f->next;
@@ -1485,15 +1635,14 @@ static int eval_index(script_interp *in, const script_expr *e, script_value *out
 }
 
 static script_exec_status assign_element(script_interp *in, const script_expr *t, const script_value *v, int from_ns) { /* l[i][j] = v */
-    const script_expr *chain[SCRIPT_PATH_INDEX_MAX * 4];
     size_t n = 0;
     const script_expr *x = t;
     for(; x->kind == SCRIPT_EXPR_INDEX; x = x->a) {
-        if(x->is_range || n == sizeof(chain) / sizeof(chain[0])) {
-            script_interp_error(in, x->loc, x->is_range ? "a slice can not be assigned to, only an element" : "too many indices");
+        if(x->is_range) {
+            script_interp_error(in, x->loc, "a slice can not be assigned to, only an element");
             return SCRIPT_EXEC_ERROR;
         }
-        chain[n++] = x; /* Outermost first */
+        n++;
     }
     if(x->kind != SCRIPT_EXPR_VAR) {
         script_interp_error(in, t->loc, "can not assign to this (only variables, list elements and namespace members can be assigned to)");
@@ -1505,20 +1654,26 @@ static script_exec_status assign_element(script_interp *in, const script_expr *t
         script_interp_error(in, x->loc, "undefined variable \"%s\"", x->name);
         return SCRIPT_EXEC_ERROR;
     }
+    const script_expr **chain = malloc(sizeof(script_expr *) * n); /* Outermost first */
+    size_t j = 0;
+    for(const script_expr *y = t; y != x; y = y->a) {
+        chain[j++] = y;
+    }
     script_value whole = script_value_copy(cur);
     script_value *target = &whole;
     char err[SCRIPT_ERR_LEN];
-    for(size_t k = n; k-- > 0;) {
+    int fail = 0;
+    for(size_t k = n; k-- > 0 && !fail;) {
         if(target->type != SCRIPT_VALUE_LIST) {
             script_interp_error(in, chain[k]->loc, "only elements of a list can be assigned to (got %s)", script_value_type_name(target));
-            script_value_free(&whole);
-            return SCRIPT_EXEC_ERROR;
+            fail = 1;
+            break;
         }
         script_value iv;
         long i;
         if(eval(in, chain[k]->b, &iv)) {
-            script_value_free(&whole);
-            return SCRIPT_EXEC_ERROR;
+            fail = 1;
+            break;
         }
         int r = arg_int(&iv, &i, err);
         script_value_free(&iv);
@@ -1526,16 +1681,19 @@ static script_exec_status assign_element(script_interp *in, const script_expr *t
             script_interp_error(in, chain[k]->b->loc, "%s", err);
         }
         if(r || list_index(in, chain[k]->b, target->list->n, i, 0)) {
-            script_value_free(&whole);
-            return SCRIPT_EXEC_ERROR;
+            fail = 1;
+            break;
         }
         target = &target->list->items[i - 1];
     }
-    script_value_free(target);
-    *target = script_value_copy(v);
-    int r = var_assign(in, x->name, &whole, from_ns || var_from_ns, t->loc);
+    free(chain);
+    if(!fail) {
+        script_value_free(target);
+        *target = script_value_copy(v);
+        fail = var_assign(in, x->name, &whole, from_ns || var_from_ns, t->loc);
+    }
     script_value_free(&whole);
-    return r ? SCRIPT_EXEC_ERROR : SCRIPT_EXEC_OK;
+    return fail ? SCRIPT_EXEC_ERROR : SCRIPT_EXEC_OK;
 }
 
 static const user_func *user_func_find_const(const script_interp *in, const char *name);
@@ -1762,6 +1920,14 @@ static int impure_expr(purity *pu, const script_expr *e, const user_func *owner,
             return impure_found(pu, owner, owner->block ? owner_loc : e->loc, "\"%s\" changes a global variable or member", e->op == SCRIPT_OP_ADD ? "++" : "--") || 1;
         }
         snprintf(pu->msg, sizeof(pu->msg), "\"%s\" changes \"%s\"", e->op == SCRIPT_OP_ADD ? "++" : "--", name);
+        return 1;
+    }
+    const builtin_def *bd = e->kind == SCRIPT_EXPR_CALL && !user_func_find_const(pu->in, e->name) ? builtin_find(e->name) : NULL;
+    if(bd && bd->impure) {
+        if(owner) {
+            return impure_found(pu, owner, owner->block ? owner_loc : e->loc, "%s() writes a file", e->name);
+        }
+        snprintf(pu->msg, sizeof(pu->msg), "%s() writes a file", e->name);
         return 1;
     }
     const user_func *g = e->kind == SCRIPT_EXPR_CALL ? user_func_find_const(pu->in, e->name) : NULL;
@@ -2454,31 +2620,28 @@ static script_exec_status exec_for_in(script_interp *in, const script_stmt *s) {
 }
 
 static script_exec_status exec_print(script_interp *in, const script_stmt *s) {
-    strbuf b = {0};
-    sb_append(&b, "", 0);
+    script_value *v = calloc(s->n_exprs ? s->n_exprs : 1, sizeof(script_value));
+    script_exec_status st = SCRIPT_EXEC_OK;
+    for(size_t i = 0; i < s->n_exprs && st == SCRIPT_EXEC_OK; i++) {
+        if(eval(in, s->exprs[i], &v[i])) {
+            st = SCRIPT_EXEC_ERROR;
+        }
+    }
+    if(st == SCRIPT_EXEC_OK) {
+        char *line = print_line(v, s->n_exprs);
+        if(in->pure_only) { /* err() evaluates many times */
+        } else if(in->host.output) {
+            in->host.output(in->host.ctx, line);
+        } else {
+            fputs(line, stdout);
+        }
+        free(line);
+    }
     for(size_t i = 0; i < s->n_exprs; i++) {
-        script_value v;
-        if(eval(in, s->exprs[i], &v)) {
-            free(b.s);
-            return SCRIPT_EXEC_ERROR;
-        }
-        char *str = script_value_to_string(&v);
-        script_value_free(&v);
-        if(i) {
-            sb_append(&b, " ", 1);
-        }
-        sb_append(&b, str, strlen(str));
-        free(str);
+        script_value_free(&v[i]);
     }
-    sb_append(&b, "\n", 1);
-    if(in->pure_only) { /* err() evaluates many times */
-    } else if(in->host.output) {
-        in->host.output(in->host.ctx, b.s);
-    } else {
-        fputs(b.s, stdout);
-    }
-    free(b.s);
-    return SCRIPT_EXEC_OK;
+    free(v);
+    return st;
 }
 
 static void block_names_cb(const script_stmt *s, void *data) { /* Globals and locals of a function block */

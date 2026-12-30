@@ -551,6 +551,33 @@ static int is_step(parser *p, const script_token *t) { /* After a target: ++ or 
     return result;
 }
 
+static int is_print_call(parser *p) { /* Lookahead: ( ... ) and the end of the statement. print (a) + 1, b is not one. */
+    script_lexer save = p->lx;
+    script_token t;
+    take(p, &t);
+    int depth = (t.type == SCRIPT_TOK_LPAREN);
+    int result = 0;
+    while(depth > 0) {
+        script_token_free(&t);
+        take(p, &t);
+        if(t.type == SCRIPT_TOK_LPAREN) {
+            depth++;
+        } else if(t.type == SCRIPT_TOK_RPAREN) {
+            depth--;
+        } else if(t.type == SCRIPT_TOK_EOF || t.type == SCRIPT_TOK_NEWLINE || t.type == SCRIPT_TOK_ERROR) {
+            break;
+        }
+    }
+    if(depth == 0 && t.type == SCRIPT_TOK_RPAREN) {
+        script_token_free(&t);
+        peek(p, &t);
+        result = is_end_of_statement(&t);
+    }
+    script_token_free(&t);
+    p->lx = save;
+    return result;
+}
+
 static int is_assignment(parser *p) { /* Lookahead: ident ( .ident | [ ... ] )* = (or +=, ..., ++, --) */
     script_lexer save = p->lx;
     script_token t;
@@ -1169,6 +1196,23 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
             return PARSE_OK;
         }
         script_token_free(&t2);
+        if(is_print_call(p)) { /* print(a, b) */
+            script_expr *call = script_expr_new(SCRIPT_EXPR_CALL, t.loc);
+            skip(p);
+            if(parse_call_args(p, call)) {
+                script_expr_free(call);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            s->exprs = call->args;
+            s->n_exprs = call->n_args;
+            call->args = NULL;
+            call->n_args = 0;
+            s->loc = loc_span(s->loc, call->loc);
+            script_expr_free(call);
+            *out = s;
+            return PARSE_OK;
+        }
         while(1) {
             script_expr *e = parse_expr(p);
             if(!e) {
