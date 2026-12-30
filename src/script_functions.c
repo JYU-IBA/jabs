@@ -213,9 +213,13 @@ static int fn_kin_nra(script_interp *in, const script_value *a, size_t n, script
 }
 
 void script_functions_register(script_interp *in) {
-    script_interp_register_function(in, "mass", 1, 1, fn_mass);
-    script_interp_register_function(in, "Z", 1, 1, fn_Z);
-    script_interp_register_function(in, "kin_rbs", 3, 4, fn_kin_rbs);
-    script_interp_register_function(in, "kin_erd", 3, 3, fn_kin_erd);
-    script_interp_register_function(in, "kin_nra", 5, 6, fn_kin_nra);
+    script_interp_register_function(in, "mass", 1, 1, fn_mass, "mass(\"isotope\")",
+                                    "Mass of an isotope (\"28Si\") or average mass of an element (\"Si\")");
+    script_interp_register_function(in, "Z", 1, 1, fn_Z, "Z(\"element\")", "Atomic number of an element or an isotope");
+    script_interp_register_function(in, "kin_rbs", 3, 4, fn_kin_rbs, "kin_rbs(m1, m2, theta [, \"-\"])",
+                                    "Kinematic factor of elastic scattering of m1 from m2 at angle theta. Masses are isotopes (\"4He\"), elements (\"Si\") or masses (4.0026u). \"-\" is the lower energy solution (ion heavier than target). E.g. 2MeV*kin_rbs(\"4He\", \"197Au\", 165deg)");
+    script_interp_register_function(in, "kin_erd", 3, 3, fn_kin_erd, "kin_erd(m1, m2, theta)",
+                                    "Kinematic factor of m2 recoiled by m1 to angle theta (below 90 deg). Masses as in kin_rbs");
+    script_interp_register_function(in, "kin_nra", 5, 6, fn_kin_nra, "kin_nra(incident, target, product, theta, E [, Q])",
+                                    "Energy of the product of a nuclear reaction at angle theta, beam energy E. Isotopes, e.g. kin_nra(\"2H\", \"16O\", \"1H\", 150deg, 900keV). The residual follows from conservation of Z and A, Q from masses unless given (e.g. for excited states)");
 }

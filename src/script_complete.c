@@ -380,6 +380,18 @@ static void complete_help(cctx *cc, const script_stmt *st) { /* help [command pa
         list = c->subcommands;
     }
     add_commands(cc, list);
+    if(st->n_args == 1) { /* Topics and functions */
+        const char *topic;
+        for(size_t i = 0; (topic = script_help_topic_name(i)); i++) {
+            add(cc, topic);
+        }
+        script_function_info *funcs;
+        size_t n = script_interp_functions(cc->s->interp, &funcs);
+        for(size_t i = 0; i < n; i++) {
+            add(cc, funcs[i].name);
+        }
+        free(funcs);
+    }
 }
 
 static void complete_command(cctx *cc, const script_stmt *st, size_t word_start, size_t cursor, int quoted) {

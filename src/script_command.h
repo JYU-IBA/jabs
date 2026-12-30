@@ -103,6 +103,7 @@ script_command_status script_add_reactions(script_session *s, struct script_args
 script_command_status script_add_detector_default(script_session *s, struct script_args *a);
 script_command_status script_add_fit_range(script_session *s, struct script_args *a);
 script_command_status script_help(script_session *s, struct script_args *a);
+const char *script_help_topic_name(size_t i); /* NULL after the last topic */
 script_command_status script_help_version(script_session *s, struct script_args *a);
 script_command_status script_help_commands(script_session *s, struct script_args *a);
 script_command_status script_cwd(script_session *s, struct script_args *a);

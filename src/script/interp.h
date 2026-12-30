@@ -83,7 +83,15 @@ void script_interp_vars_clear(script_interp *in); /* Also user functions */
 int script_interp_function_unset(script_interp *in, const char *name);
 size_t script_interp_function_list(const script_interp *in, const char ***texts); /* Definitions as written, caller frees the array only */
 size_t script_interp_var_names(const script_interp *in, const char ***names); /* Caller frees the array only */
-int script_interp_register_function(script_interp *in, const char *name, int n_min, int n_max, script_builtin_fn fn);
+int script_interp_register_function(script_interp *in, const char *name, int n_min, int n_max, script_builtin_fn fn, const char *usage, const char *help); /* usage and help are static strings */
+
+typedef struct script_function_info {
+    const char *name;
+    const char *usage; /* E.g. "value(q [, \"unit\"])", definition of a user function */
+    const char *help;
+    int user;
+} script_function_info;
+size_t script_interp_functions(const script_interp *in, script_function_info **out); /* All functions sorted by name, caller frees the array only */
 
 void script_interp_error(script_interp *in, script_loc loc, const char *fmt, ...);
 void script_interp_warning(script_interp *in, script_loc loc, const char *fmt, ...);

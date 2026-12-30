@@ -67,6 +67,8 @@ static const test_case cases[] = {
     {"fit fluence,det1_s", "fluence,det1_solid", NULL, 0, 1},
     {"fit det1_calib_", "det1_calib_offset det1_calib_resolution det1_calib_slope", NULL, 0, 3},
     {"help set d", "detector ds", "energy", 0, -1},
+    {"help kin_", "kin_erd kin_nra kin_rbs", NULL, 0, 3},
+    {"help syn", "syntax", NULL, 0, 1},
     {"show var", "variable", NULL, 0, 1},
     {"x = sim.ene", "sim.energy sim.energy_broad", NULL, 0, 2},
     {"x = det[1].th", "det[1].theta", NULL, 0, 1},

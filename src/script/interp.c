@@ -35,6 +35,7 @@ typedef struct func_entry {
     char *name;
     int n_min, n_max; /* n_max < 0: unlimited */
     script_builtin_fn fn;
+    const char *usage, *help; /* Static */
     struct func_entry *next;
 } func_entry;
 
@@ -802,28 +803,98 @@ typedef struct {
     const char *name;
     int n_min, n_max;
     script_builtin_fn fn;
+    const char *usage, *help;
 } builtin_def;
 
 static const builtin_def builtins[] = {
-    {"sqrt", 1, 1, fn_sqrt}, {"exp", 1, 1, fn_exp}, {"log", 1, 1, fn_log}, {"log10", 1, 1, fn_log10},
-    {"sin", 1, 1, fn_sin}, {"cos", 1, 1, fn_cos}, {"tan", 1, 1, fn_tan},
-    {"asin", 1, 1, fn_asin}, {"acos", 1, 1, fn_acos}, {"atan", 1, 1, fn_atan}, {"atan2", 2, 2, fn_atan2},
-    {"abs", 1, 1, fn_abs}, {"floor", 1, 1, fn_floor}, {"ceil", 1, 1, fn_ceil}, {"int", 1, 1, fn_int},
-    {"min", 1, -1, fn_min}, {"max", 1, -1, fn_max},
-    {"strlen", 1, 1, fn_strlen}, {"substr", 3, 3, fn_substr}, {"strstrt", 2, 2, fn_strstrt},
-    {"words", 1, 1, fn_words}, {"word", 2, 2, fn_word}, {"trim", 1, 1, fn_trim},
-    {"sprintf", 1, -1, fn_sprintf}, {"gprintf", 2, 2, fn_sprintf},
-    {"exists", 1, 1, fn_exists}, {"value", 1, 2, fn_value}, {"dim", 1, 1, fn_dim}, {"pm", 2, 3, fn_pm},
-    {"number", 1, 1, fn_number}, {"isnumber", 1, 1, fn_isnumber},
-    {NULL, 0, 0, NULL}
+    {"sqrt", 1, 1, fn_sqrt, "sqrt(x)", "Square root, also of quantities with even unit exponents (sqrt(4m2) is 2 m)"},
+    {"exp", 1, 1, fn_exp, "exp(x)", "Exponential function of a dimensionless number"},
+    {"log", 1, 1, fn_log, "log(x)", "Natural logarithm of a dimensionless number"},
+    {"log10", 1, 1, fn_log10, "log10(x)", "Base 10 logarithm of a dimensionless number"},
+    {"sin", 1, 1, fn_sin, "sin(angle)", "Sine of an angle (e.g. 30deg) or a number (radians)"},
+    {"cos", 1, 1, fn_cos, "cos(angle)", "Cosine of an angle (e.g. 30deg) or a number (radians)"},
+    {"tan", 1, 1, fn_tan, "tan(angle)", "Tangent of an angle (e.g. 30deg) or a number (radians)"},
+    {"asin", 1, 1, fn_asin, "asin(x)", "Inverse sine, an angle"},
+    {"acos", 1, 1, fn_acos, "acos(x)", "Inverse cosine, an angle"},
+    {"atan", 1, 1, fn_atan, "atan(x)", "Inverse tangent, an angle"},
+    {"atan2", 2, 2, fn_atan2, "atan2(y, x)", "Angle of the point (x, y), y and x have the same dimension"},
+    {"abs", 1, 1, fn_abs, "abs(x)", "Absolute value"},
+    {"floor", 1, 1, fn_floor, "floor(x)", "Largest integer not greater than x"},
+    {"ceil", 1, 1, fn_ceil, "ceil(x)", "Smallest integer not less than x"},
+    {"int", 1, 1, fn_int, "int(x)", "Integer part of x (rounded towards zero)"},
+    {"min", 1, -1, fn_min, "min(a, b, ...)", "Smallest of the values (same dimension)"},
+    {"max", 1, -1, fn_max, "max(a, b, ...)", "Largest of the values (same dimension)"},
+    {"strlen", 1, 1, fn_strlen, "strlen(s)", "Length of a string"},
+    {"substr", 3, 3, fn_substr, "substr(s, i, j)", "Characters i to j of a string, the first character is 1 (same as s[i:j])"},
+    {"strstrt", 2, 2, fn_strstrt, "strstrt(s, t)", "Position of string t in s (first character is 1), 0 if not found"},
+    {"words", 1, 1, fn_words, "words(s)", "Number of words (separated by spaces) in a string"},
+    {"word", 2, 2, fn_word, "word(s, i)", "Word i of a string, the first word is 1"},
+    {"trim", 1, 1, fn_trim, "trim(s)", "String without leading and trailing spaces"},
+    {"sprintf", 1, -1, fn_sprintf, "sprintf(format, ...)", "Formatted string, C style (e.g. sprintf(\"theta_%g.csv\", th))"},
+    {"gprintf", 2, 2, fn_sprintf, "gprintf(format, x)", "Formatted string of one value"},
+    {"exists", 1, 1, fn_exists, "exists(\"name\")", "True if a variable is defined"},
+    {"value", 1, 2, fn_value, "value(q [, \"unit\"])", "Number of a quantity in a unit (value(2MeV, \"keV\") is 2000), in SI units if no unit is given"},
+    {"dim", 1, 1, fn_dim, "dim(q)", "Dimension of a quantity as a string (e.g. \"energy\")"},
+    {"pm", 2, 3, fn_pm, "pm(x, dx [, \"unit\"])", "Value with uncertainty as a string, e.g. \"32.62 +/- 0.24 tfu\" (unit can also be \"%\")"},
+    {"number", 1, 1, fn_number, "number(s)", "Quantity from a string (number(\"2 MeV\") is 2 MeV)"},
+    {"isnumber", 1, 1, fn_isnumber, "isnumber(s)", "True if the string is a number or a quantity"},
+    {NULL, 0, 0, NULL, NULL, NULL}
 };
 
-int script_interp_register_function(script_interp *in, const char *name, int n_min, int n_max, script_builtin_fn fn) {
+static const builtin_def special_forms[] = { /* Arguments are expressions, not values */
+    {"err", 1, 1, NULL, "err(expression)", "Uncertainty of the expression from the last fit, propagated using covariances of the fit variables. Give the expression (or a function), not a variable computed from it"},
+    {"result", 1, 2, NULL, "result(expression [, \"unit\"])", "Value of the expression with its uncertainty from the last fit, same as pm(expression, err(expression) [, \"unit\"])"},
+    {NULL, 0, 0, NULL, NULL, NULL}
+};
+
+static int cmp_function_info(const void *a, const void *b) {
+    const char *x = ((const script_function_info *)a)->name, *y = ((const script_function_info *)b)->name;
+    for(; *x && tolower((unsigned char)*x) == tolower((unsigned char)*y); x++, y++) {
+    }
+    return tolower((unsigned char)*x) - tolower((unsigned char)*y);
+}
+
+size_t script_interp_functions(const script_interp *in, script_function_info **out) {
+    size_t n = 0;
+    for(const builtin_def *b = builtins; b->name; b++) {
+        n++;
+    }
+    for(const builtin_def *b = special_forms; b->name; b++) {
+        n++;
+    }
+    for(const func_entry *f = in->funcs; f; f = f->next) {
+        n++;
+    }
+    for(const user_func *f = in->ufuncs; f; f = f->next) {
+        n++;
+    }
+    script_function_info *info = calloc(n ? n : 1, sizeof(script_function_info));
+    size_t i = 0;
+    for(const builtin_def *b = builtins; b->name; b++) {
+        info[i++] = (script_function_info) {.name = b->name, .usage = b->usage, .help = b->help};
+    }
+    for(const builtin_def *b = special_forms; b->name; b++) {
+        info[i++] = (script_function_info) {.name = b->name, .usage = b->usage, .help = b->help};
+    }
+    for(const func_entry *f = in->funcs; f; f = f->next) {
+        info[i++] = (script_function_info) {.name = f->name, .usage = f->usage ? f->usage : f->name, .help = f->help ? f->help : ""};
+    }
+    for(const user_func *f = in->ufuncs; f; f = f->next) {
+        info[i++] = (script_function_info) {.name = f->name, .usage = f->text, .help = "User function", .user = 1};
+    }
+    qsort(info, n, sizeof(script_function_info), cmp_function_info);
+    *out = info;
+    return n;
+}
+
+int script_interp_register_function(script_interp *in, const char *name, int n_min, int n_max, script_builtin_fn fn, const char *usage, const char *help) {
     if(!in || !name || !fn) {
         return -1;
     }
     func_entry *f = calloc(1, sizeof(func_entry));
     f->name = str_dup(name);
+    f->usage = usage;
+    f->help = help;
     f->n_min = n_min;
     f->n_max = n_max;
     f->fn = fn;

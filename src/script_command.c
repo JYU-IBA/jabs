@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #ifdef WIN32
 #include <direct.h> // getcwd
 #else
@@ -1845,12 +1846,12 @@ static const script_command *command_path(const script_command *commands, const 
     return c;
 }
 
-script_command_status script_help(script_session *s, script_args *a) {
-    static const struct help_topic topics[] = {
-            {"help", "Help is available on following topics (e.g. help \"help\") and on commands (e.g. help set detector):\n"},
+static const struct help_topic topics[] = {
+            {"help", "Help is available on following topics (e.g. help \"help\"), on commands (e.g. help set detector) and on functions (e.g. help kin_rbs):\n"},
             {"simulate", "Simulate (or \"sim\") command will run a simulation.\nYou need to set sample with \"set sample\" and override defaults (run \"show sim\" ) first and, optionally, define reactions.\nSee also \"help reactions\", \"help sample\""},
             {"reactions", "Run \"help add reaction\" to see help on \"add reaction\".\nYou can see added reactions with \"show reactions\".\nRBS and ERDA reactions are added automatically if no reactions are added before running a simulation/fit."},
             {"sample", "Run \"help set sample\" to see help on set sample. You can also \"load sample\"."},
+            {"functions", NULL}, /* List of functions, also help <function> */
             {"syntax",
              "Statements are separated by newlines or \";\". A line ending with \"\\\" continues on the next line.\n"
              "Comments start with \"#\" (outside strings).\n"
@@ -1892,6 +1893,8 @@ script_command_status script_help(script_session *s, script_args *a) {
              "  eval \"set energy 2MeV\"           Runs a string as a script.\n"
              "  exit, exit error \"message\"       Stops the script, with an error if \"error\" is given.\n"
              "\n"
+             "See \"help functions\" for all functions, e.g. \"help kin_rbs\".\n"
+             "\n"
              "Simulation, fit, detectors and sample can be accessed as values (see \"show members\"):\n"
              "  sim.energy, det[1].theta, det[\"name\"].theta   Simulation and detectors\n"
              "  fitvar.thick1, fitvar.thick1.err             Fit variables (see \"show fit variables\") and errors of the last fit\n"
@@ -1910,7 +1913,13 @@ script_command_status script_help(script_session *s, script_args *a) {
              "\n"
              "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},
             {NULL, NULL}
-    };
+};
+
+const char *script_help_topic_name(size_t i) {
+    return i < sizeof(topics) / sizeof(topics[0]) ? topics[i].name : NULL;
+}
+
+script_command_status script_help(script_session *s, script_args *a) {
     const char *topic = a->n ? script_argval_string(&a->v[0]) : "help";
     if(a->n == 0) {
         jabs_message(MSG_INFO, "These are possible subcommands of help:\n\n");
@@ -1920,6 +1929,39 @@ script_command_status script_help(script_session *s, script_args *a) {
         }
         jabs_message(MSG_INFO, "\n");
     }
+    script_function_info *funcs;
+    size_t n_funcs = script_interp_functions(s->interp, &funcs);
+    if(strcmp(topic, "functions") == 0) {
+        size_t w = 0;
+        for(size_t i = 0; i < n_funcs; i++) {
+            w = GSL_MAX(w, strlen(funcs[i].usage));
+        }
+        w = GSL_MIN(w, 40);
+        jabs_message(MSG_INFO, "Functions (\"help <function>\" shows one, user functions are defined like f(x) = x*x):\n");
+        for(size_t i = 0; i < n_funcs; i++) {
+            const char *help = funcs[i].help;
+            const char *end = help;
+            while((end = strstr(end, ". ")) && !isupper((unsigned char)end[2])) { /* First sentence, not "e.g. 30deg" */
+                end++;
+            }
+            int len = end ? (int)(end - help) : (int)strlen(help);
+            if(strlen(funcs[i].usage) > w) {
+                jabs_message(MSG_INFO, "  %s\n  %-*s  %.*s\n", funcs[i].usage, (int)w, "", len, help);
+            } else {
+                jabs_message(MSG_INFO, "  %-*s  %.*s\n", (int)w, funcs[i].usage, len, help);
+            }
+        }
+        free(funcs);
+        return SCRIPT_COMMAND_SUCCESS;
+    }
+    for(size_t i = 0; a->n == 1 && i < n_funcs; i++) {
+        if(strcmp(funcs[i].name, topic) == 0) {
+            jabs_message(MSG_INFO, "%s\n\n%s.\n", funcs[i].usage, funcs[i].help);
+            free(funcs);
+            return SCRIPT_COMMAND_SUCCESS;
+        }
+    }
+    free(funcs);
     for(const struct help_topic *t = topics; t->name != NULL; t++) {
         if(strcmp(t->name, topic) != 0) {
             continue;
