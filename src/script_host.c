@@ -41,6 +41,10 @@ static int host_ns_set(void *ctx, script_interp *in, const script_path_segment *
     return script_ns_set(ctx, path, n, v, err);
 }
 
+static int host_uncertainty(void *ctx, script_interp *in, const script_expr *e, script_value *out, char *err) {
+    return script_ns_uncertainty(ctx, in, e, out, err);
+}
+
 static script_exec_status host_command(void *ctx, script_interp *in, const script_stmt *cmd) {
     script_session *s = ctx;
     script_command_status status = script_command_run(s, cmd);
@@ -336,6 +340,7 @@ script_interp *script_host_interp_new(script_session *s) {
         .ctx = s,
         .command = host_command,
         .ns_is_root = host_ns_is_root,
+        .uncertainty = host_uncertainty,
         .ns_get = host_ns_get,
         .ns_set = host_ns_set,
         .abort_requested = host_abort_requested,

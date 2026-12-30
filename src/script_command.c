@@ -1407,11 +1407,20 @@ script_command_status script_show_fit_ranges(script_session *s, script_args *a) 
 
 script_command_status script_show_fit_correlation(script_session *s, script_args *a) {
     (void) a;
-    if(!s->fit->covar) {
-        jabs_message(MSG_ERROR, "No correlation coefficients to show. Maybe do a fit first?\n");
+    const char *changed;
+    fit_params *p = fit_params_last(s->fit, &changed);
+    if(!p) {
+        if(changed) {
+            jabs_message(MSG_ERROR, "Fit variable %s has changed after the last fit.\n", changed);
+        } else {
+            jabs_message(MSG_ERROR, "No correlation coefficients to show. Maybe do a fit first?\n");
+        }
         return SCRIPT_COMMAND_FAILURE;
     }
-    fit_correlation_print(s->fit->covar, MSG_INFO);
+    gsl_matrix *cov = fit_covariance_matrix(s->fit, p);
+    fit_correlation_print(cov, MSG_INFO);
+    gsl_matrix_free(cov);
+    fit_params_free(p);
     return SCRIPT_COMMAND_SUCCESS;
 }
 
@@ -1858,7 +1867,7 @@ script_command_status script_help(script_session *s, script_args *a) {
              "Constants: true, false, pi.\n"
              "Functions: sqrt exp log log10 sin cos tan asin acos atan atan2 abs floor ceil int min max,\n"
              "strlen substr strstrt words word trim sprintf gprintf, exists(\"name\"), value(q [, \"unit\"]),\n"
-             "dim(q) (dimension as a string), number(s), isnumber(s).\n"
+             "dim(q) (dimension as a string), number(s), isnumber(s), pm(x, dx) (e.g. \"32.62 +/- 0.24 tfu\").\n"
              "\n"
              "Flow control:\n"
              "  if (x > 1) { ... } else { ... }\n"
@@ -1874,7 +1883,11 @@ script_command_status script_help(script_session *s, script_args *a) {
              "  fitvar.thick1, fitvar.thick1.err             Fit variables (see \"show fit variables\") and errors of the last fit\n"
              "  fit.chisq, fit.vars                          Fit results, variables of the last fit (separated by spaces)\n"
              "  fit.covar[a][b], fit.corr[a][b]              Covariance, correlation (a and b: e.g. \"thick1\" or 2 in fit.vars)\n"
-             "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"]\n"
+             "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"], sample.layer[1].areal[\"Si\"],\n"
+             "  sample.areal[\"Au\"] (sum of layers)\n"
+             "err(expression) is the uncertainty of the expression from the last fit (propagated using covariances of the\n"
+             "fit variables), e.g. print pm(sample.areal[\"Au\"], err(sample.areal[\"Au\"])). Give err() the expression,\n"
+             "not a variable: variables are constants.\n"
              "Simulation, detectors and fit variables can be written (e.g. fitvar.thick1 = 30tfu) after \"set strict false\".\n"
              "\n"
              "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},

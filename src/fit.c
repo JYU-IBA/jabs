@@ -1069,6 +1069,135 @@ void fit_report_results(const fit_data *fit, const gsl_multifit_nlinear_workspac
 }
 
 
+int fit_variable_conc(const sample_model *sm, const fit_variable *var, size_t *i_range, size_t *i_mat) {
+    for(size_t i = 0; sm && i < sm->n_ranges; i++) {
+        for(size_t j = 0; j < sm->n_materials; j++) {
+            if(sample_model_conc_bin(sm, i, j) == var->value) {
+                *i_range = i;
+                *i_mat = j;
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+
+static double range_conc_sum(const sample_model *sm, size_t i_range) {
+    double sum = 0.0;
+    for(size_t j = 0; j < sm->n_materials; j++) {
+        sum += *sample_model_conc_bin(sm, i_range, j);
+    }
+    return sum;
+}
+
+double fit_variable_value(const fit_data *fit, const fit_variable *var) {
+    size_t i_range, i_mat;
+    if(fit_variable_conc(fit->sm, var, &i_range, &i_mat)) {
+        double sum = range_conc_sum(fit->sm, i_range);
+        return sum > 0.0 ? *var->value / sum : 0.0;
+    }
+    return *var->value;
+}
+
+static void fit_variable_gradient(const fit_data *fit, const fit_params *params, const fit_variable *var, gsl_vector *g) { /* Derivatives of value with respect to active fit parameters */
+    gsl_vector_set_zero(g);
+    size_t i_range, i_mat;
+    if(!fit_variable_conc(fit->sm, var, &i_range, &i_mat)) {
+        gsl_vector_set(g, var->i_v, var->dvalue_dx);
+        return;
+    }
+    double sum = range_conc_sum(fit->sm, i_range); /* c = w / sum */
+    for(size_t k = 0; k < params->n; k++) {
+        const fit_variable *v = &params->vars[k];
+        size_t r, m;
+        if(!v->active || !fit_variable_conc(fit->sm, v, &r, &m) || r != i_range) {
+            continue;
+        }
+        double dc_dw = ((m == i_mat ? sum : 0.0) - *var->value) / (sum * sum);
+        gsl_vector_set(g, v->i_v, gsl_vector_get(g, v->i_v) + dc_dw * v->dvalue_dx);
+    }
+}
+
+gsl_matrix *fit_covariance_matrix(const fit_data *fit, const fit_params *params) {
+    if(!fit->covar || !params || params->n_active != fit->covar->size1) {
+        return NULL;
+    }
+    size_t n = params->n_active;
+    gsl_matrix *G = gsl_matrix_alloc(n, n);
+    gsl_vector *g = gsl_vector_alloc(n);
+    for(size_t i = 0; i < params->n; i++) {
+        const fit_variable *var = &params->vars[i];
+        if(!var->active) {
+            continue;
+        }
+        fit_variable_gradient(fit, params, var, g);
+        gsl_matrix_set_row(G, var->i_v, g);
+    }
+    gsl_matrix *GC = gsl_matrix_alloc(n, n);
+    gsl_matrix *cov = gsl_matrix_alloc(n, n);
+    gsl_blas_dgemm(CblasNoTrans, CblasNoTrans, 1.0, G, fit->covar, 0.0, GC);
+    gsl_blas_dgemm(CblasNoTrans, CblasTrans, GSL_MAX_DBL(1.0, fit->stats.chisq_dof), GC, G, 0.0, cov); /* Scaled like errors */
+    gsl_matrix_free(G);
+    gsl_matrix_free(GC);
+    gsl_vector_free(g);
+    return cov;
+}
+
+fit_params *fit_params_last(fit_data *fit, const char **changed) {
+    *changed = NULL;
+    const fit_params *last = fit->fit_params;
+    if(!last || last->n_active == 0 || !fit->covar || fit->stats.error < 0) {
+        return NULL;
+    }
+    fit_params *p = fit_params_all(fit);
+    if(!p) {
+        return NULL;
+    }
+    size_t n_found = 0;
+    for(size_t i = 0; i < last->n; i++) {
+        const fit_variable *v_last = &last->vars[i];
+        if(!v_last->active) {
+            continue;
+        }
+        fit_variable *v = NULL;
+        for(size_t j = 0; j < p->n; j++) {
+            if(strcmp(p->vars[j].name, v_last->name) == 0) {
+                v = &p->vars[j];
+                break;
+            }
+        }
+        if(!v || *v->value != v_last->value_final) {
+            *changed = v_last->name;
+            fit_params_free(p);
+            return NULL;
+        }
+        double *value = v->value;
+        char *name = v->name;
+        *v = *v_last;
+        v->value = value;
+        v->name = name;
+        n_found++;
+    }
+    p->n_active = n_found;
+    return p;
+}
+
+void fit_errors_update(fit_data *fit) {
+    gsl_matrix *cov = fit_covariance_matrix(fit, fit->fit_params);
+    if(!cov) {
+        return;
+    }
+    for(size_t i = 0; i < fit->fit_params->n; i++) {
+        fit_variable *var = &fit->fit_params->vars[i];
+        if(!var->active) {
+            continue;
+        }
+        var->err = sqrt(gsl_matrix_get(cov, var->i_v, var->i_v));
+        var->err_rel = var->value_final != 0.0 ? fabs(var->err / var->value_final) : 0.0;
+    }
+    gsl_matrix_free(cov);
+}
+
 void fit_correlation_print(const gsl_matrix *covar, jabs_msg_level msg_level) {
     if(!covar) {
         return;
@@ -1368,9 +1497,12 @@ int fit_do(fit_data *fit) {
         if(sample_model_renormalize(fit->sm)) {
             jabs_message(MSG_WARNING, "Could not renormalize concentrations of sample model after the fit.\n");
         }
-        fit_parameters_update_changed(fit_params); /* sample_model_renormalize() can and will change concentration values, this will recompute error (assuming relative error stays the same) */
+        fit_parameters_update_changed(fit_params); /* sample_model_renormalize() can and will change concentration values */
+        fit_errors_update(fit); /* Errors of normalized concentrations depend on the other concentrations of the layer */
         fit_params_print_final(fit_params);
-        fit_correlation_print(fit->covar, MSG_VERBOSE);
+        gsl_matrix *cov = fit_covariance_matrix(fit, fit_params);
+        fit_correlation_print(cov, MSG_VERBOSE);
+        gsl_matrix_free(cov);
         fit_data_print(fit, MSG_VERBOSE);
         if(fit->cl) { /* Calculate confidence limits */
 #ifdef DEBUG

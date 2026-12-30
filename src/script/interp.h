@@ -56,6 +56,7 @@ typedef struct script_host {
     void (*output)(void *ctx, const char *text);
     void (*diagnostic)(void *ctx, const script_diag *d);
     void (*check)(void *ctx, script_interp *in, const script_program *prog, script_diag **diags); /* Optional, errors prevent running */
+    int (*uncertainty)(void *ctx, script_interp *in, const script_expr *e, script_value *out, char *err); /* err(expr), optional. Errors of evaluation are reported, others go to err */
 } script_host;
 
 typedef int (*script_builtin_fn)(script_interp *in, const script_value *args, size_t n, script_value *out, char *err);

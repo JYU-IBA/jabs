@@ -236,6 +236,19 @@ static fit_variable *fit_variable_find(fit_params *p, const char *name) {
     return NULL;
 }
 
+static fit_params *fit_params_last_or_error(fit_data *fit, char *err) {
+    const char *changed;
+    fit_params *p = fit_params_last(fit, &changed);
+    if(!p) {
+        if(changed) {
+            SET_ERR("%s has changed after the last fit", changed);
+        } else {
+            SET_ERR("no fit results (the last fit failed or there is no fit)");
+        }
+    }
+    return p;
+}
+
 static int fit_results_available(const fit_data *fit, char *err) {
     if(!fit->fit_params || fit->fit_params->n_active == 0 || !fit->covar || fit->stats.error < 0) {
         SET_ERR("no fit results (the last fit failed or there is no fit)");
@@ -303,7 +316,7 @@ static int fitvar_get(script_session *s, const script_path_segment *path, size_t
     if(n == 3) {
         r = fitvar_err(s, var, out, err);
     } else {
-        *out = script_value_number(*var->value, fit_variable_dim(var));
+        *out = script_value_number(fit_variable_value(s->fit, var), fit_variable_dim(var));
     }
     fit_params_free(all);
     return r;
@@ -389,21 +402,24 @@ static int fit_member_get(script_session *s, const script_path_segment *path, si
         SET_ERR("fit.%s needs two fit variables, e.g. fit.%s[\"fluence\"][\"thick1\"] or fit.%s[1][2] (see fit.vars)", name, name, name);
         return -1;
     }
-    if(!fit_results_available(fit, err)) {
-        return -1;
-    }
     size_t i, j;
-    if(fit_var_index(fit->fit_params, &path[1].index[0], &i, err) || fit_var_index(fit->fit_params, &path[1].index[1], &j, err)) {
+    fit_params *p = fit_params_last_or_error(fit, err);
+    if(!p) {
         return -1;
     }
-    double c = gsl_matrix_get(fit->covar, i, j) / sqrt(gsl_matrix_get(fit->covar, i, i) * gsl_matrix_get(fit->covar, j, j));
-    if(corr) {
-        *out = script_value_dimensionless(c);
-        return 0;
+    if(fit_var_index(p, &path[1].index[0], &i, err) || fit_var_index(p, &path[1].index[1], &j, err)) {
+        fit_params_free(p);
+        return -1;
     }
-    const fit_variable *a = fit_params_find_active(fit->fit_params, i);
-    const fit_variable *b = fit_params_find_active(fit->fit_params, j);
-    *out = script_value_number(c * a->err * b->err, script_dim_mul(fit_variable_dim(a), fit_variable_dim(b))); /* Consistent with errors: sqrt(covar[a][a]) == err */
+    gsl_matrix *cov = fit_covariance_matrix(fit, p);
+    double c = gsl_matrix_get(cov, i, j);
+    if(corr) {
+        *out = script_value_dimensionless(c / sqrt(gsl_matrix_get(cov, i, i) * gsl_matrix_get(cov, j, j)));
+    } else {
+        *out = script_value_number(c, script_dim_mul(fit_variable_dim(fit_params_find_active(p, i)), fit_variable_dim(fit_params_find_active(p, j))));
+    }
+    gsl_matrix_free(cov);
+    fit_params_free(p);
     return 0;
 }
 
@@ -421,6 +437,32 @@ static const sample_model *layered_sample(script_session *s, char *err) {
         return NULL;
     }
     return sm;
+}
+
+static int layer_conc(const sample_model *sm, size_t i_range, const char *elem, double *conc) { /* Normalized (atomic fraction), -1 if elem is not in the sample */
+    double sum = 0.0, c = 0.0;
+    int found = 0;
+    for(size_t i_mat = 0; i_mat < sm->n_materials; i_mat++) {
+        const jibal_material *mat = sm->materials[i_mat];
+        double w = *sample_model_conc_bin(sm, i_range, i_mat);
+        sum += w;
+        for(size_t i_elem = 0; i_elem < mat->n_elements; i_elem++) {
+            if(strcmp(mat->elements[i_elem].name, elem) == 0) {
+                c += w * mat->concs[i_elem];
+                found = 1;
+            }
+        }
+    }
+    *conc = sum > 0.0 ? c / sum : 0.0;
+    return found ? 0 : -1;
+}
+
+static const char *element_index(const script_path_segment *seg, const char *path, char *err) { /* conc["Si"] */
+    if(seg->n_index != 1 || seg->index[0].type != SCRIPT_VALUE_STRING) {
+        SET_ERR("%s needs an element, e.g. %s[\"Si\"]", seg->name, path);
+        return NULL;
+    }
+    return seg->index[0].str;
 }
 
 static int sample_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
@@ -441,8 +483,28 @@ static int sample_get(script_session *s, const script_path_segment *path, size_t
         *out = script_value_dimensionless((double)n_layers);
         return 0;
     }
+    if(n == 2 && strcmp(path[1].name, "areal") == 0) { /* Sum of layers */
+        const char *elem = element_index(&path[1], "sample.areal", err);
+        if(!elem) {
+            return -1;
+        }
+        double areal = 0.0, conc;
+        for(size_t i = 0; i < n_layers; i++) {
+            if(layer_conc(sm, i, elem, &conc)) {
+                SET_ERR("there is no %s in the sample", elem);
+                return -1;
+            }
+            areal += conc * sm->ranges[i].x;
+        }
+        if(!n_layers) {
+            SET_ERR("there is no sample");
+            return -1;
+        }
+        *out = script_value_number(areal, script_dim_areal_density);
+        return 0;
+    }
     if(n < 2 || strcmp(path[1].name, "layer") != 0) {
-        SET_ERR("\"sample\" members are n_layers and layer[i] (e.g. sample.layer[1].thickness)");
+        SET_ERR("\"sample\" members are n_layers, areal[\"element\"] and layer[i] (e.g. sample.layer[1].thickness)");
         return -1;
     }
     if(n != 3 || path[1].n_index != 1) {
@@ -469,32 +531,91 @@ static int sample_get(script_session *s, const script_path_segment *path, size_t
         *out = script_value_number(sm->ranges[i_range].x, script_dim_areal_density);
         return 0;
     }
-    if(strcmp(member, "conc") == 0) {
-        if(path[2].n_index != 1 || path[2].index[0].type != SCRIPT_VALUE_STRING) {
-            SET_ERR("conc needs an element, e.g. sample.layer[%zu].conc[\"Si\"]", i_range + 1);
+    int areal = (strcmp(member, "areal") == 0);
+    if(areal || strcmp(member, "conc") == 0) {
+        char p[64];
+        snprintf(p, sizeof(p), "sample.layer[%zu].%s", i_range + 1, member);
+        const char *elem = element_index(&path[2], p, err);
+        if(!elem) {
             return -1;
         }
-        const char *elem = path[2].index[0].str;
-        double conc = 0.0;
-        int found = 0;
-        for(size_t i_mat = 0; i_mat < sm->n_materials; i_mat++) {
-            const jibal_material *mat = sm->materials[i_mat];
-            for(size_t i_elem = 0; i_elem < mat->n_elements; i_elem++) {
-                if(strcmp(mat->elements[i_elem].name, elem) == 0) {
-                    conc += *sample_model_conc_bin(sm, i_range, i_mat) * mat->concs[i_elem];
-                    found = 1;
-                }
-            }
-        }
-        if(!found) {
+        double conc;
+        if(layer_conc(sm, i_range, elem, &conc)) {
             SET_ERR("there is no %s in the sample", elem);
             return -1;
         }
-        *out = script_value_dimensionless(conc);
+        *out = areal ? script_value_number(conc * sm->ranges[i_range].x, script_dim_areal_density) : script_value_dimensionless(conc);
         return 0;
     }
-    SET_ERR("sample.layer[%zu] has no member \"%s\" (members are thickness and conc[\"element\"])", i_range + 1, member);
+    SET_ERR("sample.layer[%zu] has no member \"%s\" (members are thickness, conc[\"element\"] and areal[\"element\"])", i_range + 1, member);
     return -1;
+}
+
+/* err(expr): uncertainty of an expression from the covariances of the last fit (linear propagation, numerical derivatives) */
+
+static int eval_quantity(script_interp *in, const script_expr *e, script_quantity *q, char *err) {
+    script_value v;
+    if(script_interp_eval(in, e, &v)) {
+        return -1;
+    }
+    int r = script_value_to_quantity(&v, q, err);
+    script_value_free(&v);
+    return r;
+}
+
+int script_ns_uncertainty(script_session *s, script_interp *in, const script_expr *e, script_value *out, char *err) {
+    fit_data *fit = s->fit;
+    fit_params *p = fit_params_last_or_error(fit, err);
+    if(!p) {
+        return -1;
+    }
+    script_quantity q0;
+    if(eval_quantity(in, e, &q0, err)) {
+        fit_params_free(p);
+        return -1;
+    }
+    size_t n = p->n_active;
+    double *u = calloc(n, sizeof(double)); /* Derivatives with respect to fit parameters */
+    int r = 0, depends = 0;
+    for(size_t i = 0; i < p->n && r == 0; i++) {
+        fit_variable *var = &p->vars[i];
+        double sigma_x = var->active ? sqrt(gsl_matrix_get(fit->covar, var->i_v, var->i_v)) : 0.0;
+        if(!(sigma_x > 0.0)) {
+            continue;
+        }
+        double h = 1e-3 * sigma_x;
+        double value = *var->value;
+        script_quantity q_plus, q_minus;
+        *var->value = value + h * var->dvalue_dx;
+        r = eval_quantity(in, e, &q_plus, err);
+        *var->value = value - h * var->dvalue_dx;
+        if(r == 0) {
+            r = eval_quantity(in, e, &q_minus, err);
+        }
+        *var->value = value;
+        if(r) {
+            break;
+        }
+        u[var->i_v] = (q_plus.value - q_minus.value) / (2.0 * h);
+        depends |= (u[var->i_v] != 0.0);
+    }
+    if(r == 0 && !depends) {
+        SET_ERR("the value does not depend on the variables of the last fit (%s). Note: a variable assigned from an expression is a constant, give err() the expression itself.", "see fit.vars");
+        r = -1;
+    }
+    if(r == 0) {
+        double var = 0.0;
+        for(size_t k = 0; k < n; k++) {
+            for(size_t l = 0; l < n; l++) {
+                var += u[k] * u[l] * gsl_matrix_get(fit->covar, k, l);
+            }
+        }
+        var *= GSL_MAX_DBL(1.0, fit->stats.chisq_dof); /* Scaled like errors */
+        *out = script_value_number(sqrt(var), q0.dim);
+    }
+    free(u);
+    fit_params_free(p);
+    return r;
 }
 
 int script_ns_is_root(const char *name) {
@@ -830,6 +951,25 @@ void script_ns_print_members(script_session *s) {
                 }
                 snprintf(path, sizeof(path), "sample.layer[%zu].conc[\"%s\"]", i + 1, mat->elements[i_elem].name);
                 member_row(s, t, path, "Atomic concentration", 1);
+                snprintf(path, sizeof(path), "sample.layer[%zu].areal[\"%s\"]", i + 1, mat->elements[i_elem].name);
+                member_row(s, t, path, "Areal density of the element", 1);
+            }
+        }
+    }
+    for(size_t i_mat = 0; sm && i_mat < sm->n_materials; i_mat++) { /* Each element once */
+        const jibal_material *mat = sm->materials[i_mat];
+        for(size_t i_elem = 0; i_elem < mat->n_elements; i_elem++) {
+            const char *name = mat->elements[i_elem].name;
+            int seen = 0;
+            for(size_t j = 0; j <= i_mat && !seen; j++) {
+                for(size_t k = 0; k < (j == i_mat ? i_elem : sm->materials[j]->n_elements); k++) {
+                    seen |= (strcmp(sm->materials[j]->elements[k].name, name) == 0);
+                }
+            }
+            if(!seen) {
+                char path[64];
+                snprintf(path, sizeof(path), "sample.areal[\"%s\"]", name);
+                member_row(s, t, path, "Areal density of the element in the sample", 1);
             }
         }
     }

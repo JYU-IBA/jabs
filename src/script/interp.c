@@ -531,6 +531,26 @@ static int fn_value(script_interp *in, const script_value *a, size_t n, script_v
     return 0;
 }
 
+static int fn_pm(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in;
+    (void)n;
+    script_quantity x, dx;
+    if(script_value_to_quantity(&a[0], &x, err) || script_value_to_quantity(&a[1], &dx, err)) {
+        return -1;
+    }
+    if(!script_dim_equal(x.dim, dx.dim)) {
+        char d1[64], d2[64];
+        script_dim_to_string(x.dim, d1, sizeof(d1));
+        script_dim_to_string(dx.dim, d2, sizeof(d2));
+        snprintf(err, SCRIPT_ERR_LEN, "value and uncertainty have different dimensions (%s, %s)", d1, d2);
+        return -1;
+    }
+    char buf[128];
+    script_quantity_format_pm(x, dx.value, buf, sizeof(buf));
+    *out = script_value_string(buf);
+    return 0;
+}
+
 static int fn_dim(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
     (void)in; (void)n;
     script_quantity q;
@@ -702,7 +722,7 @@ static const builtin_def builtins[] = {
     {"strlen", 1, 1, fn_strlen}, {"substr", 3, 3, fn_substr}, {"strstrt", 2, 2, fn_strstrt},
     {"words", 1, 1, fn_words}, {"word", 2, 2, fn_word}, {"trim", 1, 1, fn_trim},
     {"sprintf", 1, -1, fn_sprintf}, {"gprintf", 2, 2, fn_sprintf},
-    {"exists", 1, 1, fn_exists}, {"value", 1, 2, fn_value}, {"dim", 1, 1, fn_dim},
+    {"exists", 1, 1, fn_exists}, {"value", 1, 2, fn_value}, {"dim", 1, 1, fn_dim}, {"pm", 2, 2, fn_pm},
     {"number", 1, 1, fn_number}, {"isnumber", 1, 1, fn_isnumber},
     {NULL, 0, 0, NULL}
 };
@@ -907,7 +927,30 @@ static int eval_index(script_interp *in, const script_expr *e, script_value *out
     return 0;
 }
 
+static int eval_uncertainty(script_interp *in, const script_expr *e, script_value *out) { /* err(expr): expr is evaluated by the host, many times */
+    if(e->n_args != 1) {
+        script_interp_error(in, e->loc, "function err takes 1 argument, %zu given", e->n_args);
+        return -1;
+    }
+    if(!in->host.uncertainty) {
+        script_interp_error(in, e->loc, "err() is not available");
+        return -1;
+    }
+    char err[SCRIPT_ERR_LEN] = "";
+    *out = script_value_none();
+    if(in->host.uncertainty(in->host.ctx, in, e->args[0], out, err)) {
+        if(err[0]) {
+            script_interp_error(in, e->loc, "err: %s", err);
+        }
+        return -1;
+    }
+    return 0;
+}
+
 static int eval_call(script_interp *in, const script_expr *e, script_value *out) {
+    if(strcmp(e->name, "err") == 0) {
+        return eval_uncertainty(in, e, out);
+    }
     script_builtin_fn fn = NULL;
     int n_min = 0, n_max = 0;
     for(func_entry *f = in->funcs; f; f = f->next) {

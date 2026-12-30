@@ -356,6 +356,10 @@ static void test_interp(void) {
     CHECK_STR(h.out, "2000 2 0.5 45 deg\n");
     CHECK(run(&h, in, "print 2.5MeV == 2500keV, 1.7mm == 1700um, 1e15at/cm2 == 1tfu, value(1700um, \"mm\") == 1.7, \"2.5 MeV\" == 2.5e3keV\n") == SCRIPT_EXEC_OK); /* Same values, not just close */
     CHECK_STR(h.out, "1 1 1 1 1\n");
+    CHECK(run(&h, in, "print pm(32.6167tfu, 0.242726tfu), \"|\", pm(2.0661e13, 6.3e10), \"|\", pm(2027keV, 1.234keV), \"|\", pm(1234567, 2345), \"|\", pm(2, 0)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "32.62 +/- 0.24 tfu | (2.0661 +/- 0.0063)e13 | 2027.0 +/- 1.2 keV | (1.2346 +/- 0.0023)e6 | 2 +/- 0\n");
+    CHECK(run(&h, in, "print pm(1keV, 1tfu)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "print err(1)\n") == SCRIPT_EXEC_ERROR); /* No host support */
     CHECK(run(&h, in, "eval \"q = 3\" . \"; print q*2\"\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "6\n");
     CHECK(run(&h, in, "z = 1\nundefine z\nprint exists(\"z\"), exists(\"q\")\n") == SCRIPT_EXEC_OK);

@@ -131,9 +131,11 @@ static void add_ns_members(cctx *cc, const char *base, size_t base_len) { /* bas
         if(nested) {
             add_member(cc, base, base_len, "thickness");
             add_member(cc, base, base_len, "conc[");
+            add_member(cc, base, base_len, "areal[");
         } else {
             add_member(cc, base, base_len, "n_layers");
             add_member(cc, base, base_len, "layer[");
+            add_member(cc, base, base_len, "areal[");
         }
         return;
     }

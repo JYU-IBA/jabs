@@ -516,6 +516,44 @@ const char *script_unit_preferred(script_dim d, double *factor) {
     return di->unit;
 }
 
+void script_quantity_format_pm(script_quantity q, double dq, char *buf, size_t n) {
+    double factor = 1.0;
+    const char *unit = script_unit_preferred(q.dim, &factor);
+    char si[64] = "";
+    if(!unit && !script_dim_is_none(q.dim)) {
+        dim_to_si_string(q.dim, si, sizeof(si));
+        unit = si;
+        factor = 1.0;
+    }
+    const char *sp = unit ? " " : "";
+    unit = unit ? unit : "";
+    double v = q.value / factor, d = fabs(dq / factor);
+    if(!(d > 0.0) || !isfinite(d) || !isfinite(v)) {
+        snprintf(buf, n, "%g +/- %g%s%s", v, d, sp, unit);
+        return;
+    }
+    double ref = fabs(v) > d ? fabs(v) : d;
+    int e10 = (int)floor(log10(ref));
+    if(e10 > 5 || e10 < -3) { /* Common exponent, e.g. (2.0661 +/- 0.0063)e13 */
+        v /= pow(10.0, e10);
+        d /= pow(10.0, e10);
+    } else {
+        e10 = 0;
+    }
+    int dec = 1 - (int)floor(log10(d)); /* Two significant digits in the uncertainty */
+    if(dec < 0) {
+        double r = pow(10.0, -dec);
+        v = round(v / r) * r;
+        d = round(d / r) * r;
+        dec = 0;
+    }
+    if(e10) {
+        snprintf(buf, n, "(%.*f +/- %.*f)e%d%s%s", dec, v, dec, d, e10, sp, unit);
+    } else {
+        snprintf(buf, n, "%.*f +/- %.*f%s%s", dec, v, dec, d, sp, unit);
+    }
+}
+
 void script_quantity_format(script_quantity q, char *buf, size_t n) {
     if(!buf || n == 0) {
         return;

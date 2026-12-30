@@ -37,6 +37,15 @@ if(fitvar.thick1 != sample.layer[1].thickness || fitvar.conc2_O != sample.layer[
     exit error "fitvar and sample differ"
 }
 
+# Uncertainties from the fit: err() agrees with errors of fit variables (also concentrations, normalized), unfitted Si gets its error from conc2_O
+if(abs(err(fitvar.thick1)/fitvar.thick1.err - 1) > 1e-6 || abs(err(sample.layer[2].conc["O"])/fitvar.conc2_O.err - 1) > 1e-6 || abs(err(sample.layer[2].conc["Si"])/fitvar.conc2_O.err - 1) > 1e-6) {
+    exit error "err() does not agree with errors of fit variables"
+}
+if(abs(fitvar.conc2_O.err/sqrt(fit.covar["conc2_O"]["conc2_O"]) - 1) > 1e-12 || sample.areal["Si"] != sample.layer[2].areal["Si"] + sample.layer[3].areal["Si"] + sample.layer[4].areal["Si"]) {
+    exit error "covariances or areal densities are wrong"
+}
+print "Au", pm(sample.areal["Au"], err(sample.areal["Au"])), "O/Si", pm(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"], err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]))
+
 # Fit variables can be written when strict mode is off, concentrations are renormalized
 set strict false
 fitvar.thick1 = 40tfu

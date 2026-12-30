@@ -75,6 +75,7 @@ int fit_params_add_parameter(fit_params *p, fit_variable_type type, double *valu
     var->value_orig = 0.0;
     var->value_final = 0.0;
     var->err = 0.0;
+    var->dvalue_dx = 0.0;
     var->err_rel = 0.0;
     var->sigmas = 0.0;
     var->name = strdup_non_null(name);
@@ -174,6 +175,7 @@ void fit_parameters_update(const fit_params *fit_params, const gsl_multifit_nlin
         assert(var->i_v < fit_params->n_active);
         double val_norm = gsl_vector_get(w->x, var->i_v); /* This is the actual fitted value, multiplier to original */
         var->value_final = val_norm * var->value_orig; /* So we get final fitted value by multiplication */
+        var->dvalue_dx = var->value_orig;
         *(var->value) = var->value_final;
         double err_norm = c * sqrt(gsl_matrix_get(covar, var->i_v, var->i_v)); /* This is the absolute error of the actual fitted value */
         var->err_rel =  err_norm / val_norm; /* Relative error is simple */
@@ -191,6 +193,7 @@ void fit_parameters_update_changed(const fit_params *fit_params) {
             double scale = *(var->value) / var->value_final;
             var->value_final = (*var->value);
             var->err *= scale;
+            var->dvalue_dx *= scale;
             /* var->err_rel stays the same */
         }
     }

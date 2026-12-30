@@ -34,6 +34,7 @@ typedef struct fit_variable {
     double value_orig;
     double value_final;
     double err; /* Error estimate of fit will be stored here. */
+    double dvalue_dx; /* Change of value per change of the (normalized) fit parameter, changes when values are rescaled (renormalization) */
     double err_rel; /* Relative error */
     double sigmas; /* Change, relative to error */
     char *name;

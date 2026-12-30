@@ -58,6 +58,7 @@ int script_ns_is_root(const char *name);
 int script_ns_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err);
 int script_ns_set(script_session *s, const script_path_segment *path, size_t n, const script_value *v, char *err);
 void script_ns_print_members(script_session *s);
+int script_ns_uncertainty(script_session *s, script_interp *in, const script_expr *e, script_value *out, char *err); /* err(expr) */
 
 #ifdef __cplusplus
 }

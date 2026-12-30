@@ -23,6 +23,14 @@ set sample Au 30tfu rough 20tfu n_rough 20 SiO2 6500tfu Si 20000tfu
 #or loaded from a file (tabular data)
 #load sample "sample.txt"
 
+reset sample #partial reset, just the sample
+#building sample layer-by-layer, densities can be given to convert results to nm
+add sample layer Au 30tfu rough 20tfu n_rough 20 density 19.3g/cm3
+add sample layer SiO2 6500tfu density 2.2g/cm3
+add sample layer Si 20000tfu density 2.33g/cm3
+
+#exit
+
 load script "detector.jbs" #Scripts can be loaded (run). It is convenient to store detector in a separate script.
 #The following line can be uncommented after this script is run. We save the detector calibration at the end of the script.
 #load script "calibration_out.jbs"
@@ -48,6 +56,12 @@ save sample "sample_out.txt" #fitted sample can be saved (and loaded back in lat
 #show detector
 #show fit
 #show fit correlation
-#show sample profile
+show sample
+
+show sample profile
 show fit ranges
+
+#Uncertainties of results from the fit: err() takes an expression and propagates the covariances of the fitted variables (also through concentrations that were not fitted, e.g. Si). pm() formats value and uncertainty.
+print "There is", pm(sample.areal["Au"], err(sample.areal["Au"])), "of gold in the sample."
+print "O/Si ratio in SiO2 is", pm(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"], err(sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]))
 #roi [1060:1092]

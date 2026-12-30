@@ -160,6 +160,11 @@ size_t fit_data_ranges_calculate_number_of_channels(const fit_data *fit);
 fit_stats fit_stats_init(void);
 int fit_do(fit_data *fit);
 void fit_correlation_print(const gsl_matrix *covar, jabs_msg_level msg_level);
+int fit_variable_conc(const sample_model *sm, const fit_variable *var, size_t *i_range, size_t *i_mat); /* TRUE if var is a concentration of sm */
+double fit_variable_value(const fit_data *fit, const fit_variable *var); /* Current value, concentrations are normalized */
+gsl_matrix *fit_covariance_matrix(const fit_data *fit, const fit_params *params); /* Covariances of current values of active variables (concentrations normalized), scaled like errors. NULL if no fit results */
+fit_params *fit_params_last(fit_data *fit, const char **changed); /* Variables of the last fit pointing to current values. NULL if no results, or a fitted value has changed (name in changed) */
+void fit_errors_update(fit_data *fit); /* Errors from fit_covariance_matrix() */
 int fit_uncertainty_spectra(const fit_data *fit, const gsl_matrix *J, const gsl_matrix *covar, const gsl_vector *f, const gsl_vector *w, const char *filename); /* Calculates +/- uncertainty spectra and copies them to fit. If filename is not null, writes (debug) output in it. */
 int fit_parameters_set_from_vector(fit_data *fit, const gsl_vector *x); /* Updates values in fit params as they are varied by the fit algorithm. */
 int fit_function(const gsl_vector *x, void *params, gsl_vector *f);
