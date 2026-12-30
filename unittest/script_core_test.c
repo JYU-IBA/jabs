@@ -449,6 +449,17 @@ static void test_interp(void) {
     CHECK(run(&h, in, "}\n") == SCRIPT_EXEC_ERROR);
     CHECK(run(&h, in, "else { }\n") == SCRIPT_EXEC_ERROR);
 
+    /* Line continuation: "\\" at the very end of a line */
+    CHECK(run(&h, in, "x = 1 + \\\n    2\nprint x, \\\n  x*2\nset ion \\\r\n  4He\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "3 6\n");
+    CHECK_STR(h.cmds, "set ion 4He\n");
+    const char *spaced[] = {"x = 1 + \\ \n  2\n", "set ion \\\t\n  4He\n", "print 1 \\  "};
+    for(size_t i = 0; i < sizeof(spaced) / sizeof(spaced[0]); i++) {
+        CHECK(run(&h, in, spaced[i]) == SCRIPT_EXEC_ERROR);
+        CHECK(strstr(h.diags, "remove the spaces") != NULL);
+        CHECK_STR(h.cmds, "");
+    }
+
     /* Recursion with a depth limit */
     FILE *f = fopen("recursive_test.jbs", "w");
     if(f) {
@@ -476,6 +487,12 @@ static void test_parser_incomplete(void) {
     p = script_parse(t, strlen(t), "x", &d);
     CHECK(!p->incomplete && d == NULL);
     script_program_free(p);
+    t = "x = 1 + \\"; /* Interactive: the next line of input continues */
+    p = script_parse(t, strlen(t), "x", &d);
+    CHECK(p->incomplete);
+    script_program_free(p);
+    script_diag_free(d);
+    d = NULL;
 }
 
 static void test_exact(void) {

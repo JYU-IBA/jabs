@@ -204,6 +204,29 @@ static void lex_comment(script_lexer *lx, script_token *tok) {
     tok_end(lx, tok);
 }
 
+static int is_spaced_continuation(const script_lexer *lx) { /* "\\" with only spaces after it: not a line continuation */
+    if(cur(lx) != '\\') {
+        return 0;
+    }
+    size_t n = 1;
+    while(peek(lx, n) == ' ' || peek(lx, n) == '\t') {
+        n++;
+    }
+    char c = peek(lx, n);
+    return n > 1 && (c == '\n' || c == '\r' || c == '\0');
+}
+
+static int lex_spaced_continuation(script_lexer *lx, script_token *tok) {
+    if(!is_spaced_continuation(lx)) {
+        return 0;
+    }
+    tok_begin(lx, tok, SCRIPT_TOK_ERROR);
+    tok->err = "\"\\\" continues a line only at the very end of it, remove the spaces after it";
+    advance(lx, 1);
+    tok_end(lx, tok);
+    return 1;
+}
+
 static void lex_word(script_lexer *lx, script_token *tok) {
     tok_begin(lx, tok, SCRIPT_TOK_WORD);
     int depth = 0;
@@ -401,6 +424,9 @@ int script_lexer_next(script_lexer *lx, script_lex_mode mode, script_token *tok)
         if(c == ';' || c == '{' || c == '}') {
             return lex_op(lx, tok);
         }
+        if(lex_spaced_continuation(lx, tok)) {
+            return 0;
+        }
         lex_word(lx, tok);
         return 0;
     }
@@ -417,6 +443,9 @@ int script_lexer_next(script_lexer *lx, script_lex_mode mode, script_token *tok)
         return 0;
     }
     if(lex_op(lx, tok) == 0) {
+        return 0;
+    }
+    if(lex_spaced_continuation(lx, tok)) {
         return 0;
     }
     tok_begin(lx, tok, SCRIPT_TOK_ERROR);
