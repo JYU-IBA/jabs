@@ -21,6 +21,7 @@
 #include "script_argdef.h"
 #include "script_props.h"
 #include "script_complete.h"
+#include "script_functions.h"
 #include "fit.h"
 #include "simulation.h"
 
@@ -204,6 +205,132 @@ static void add_ns_members(cctx *cc, const char *base, size_t base_len) { /* bas
     }
 }
 
+static int is_ident_char(char c) {
+    return isalnum((unsigned char)c) || c == '_';
+}
+
+static int is_ns_name(const char *base, size_t root_len) {
+    for(const char **r = (const char *[]) {"fitvar", "script", "const", "sample", "fit", NULL}; *r; r++) {
+        if(is_root(base, root_len, *r)) {
+            return 1;
+        }
+    }
+    char *root = strndup(base, root_len);
+    int ns = script_ns_is_root(root);
+    free(root);
+    return ns;
+}
+
+static void add_value_fields(cctx *cc, const char *base, size_t base_len, const script_value *v, const script_shape **seen) { /* Of records in v, any depth */
+    if(v->type == SCRIPT_VALUE_RECORD) {
+        if(v->list->shape != *seen) {
+            *seen = v->list->shape;
+            for(size_t i = 0; i < v->list->shape->n; i++) {
+                add_member(cc, base, base_len, v->list->shape->names[i]);
+            }
+        }
+    }
+    if(v->type == SCRIPT_VALUE_RECORD || v->type == SCRIPT_VALUE_LIST) {
+        for(size_t i = 0; i < v->list->n; i++) {
+            add_value_fields(cc, base, base_len, &v->list->items[i], seen);
+        }
+    }
+}
+
+static void add_text_fields(cctx *cc, const char *base, size_t base_len) { /* ".name" and "{name:" in the text, strings and comments skipped */
+    const char *t = cc->text;
+    size_t n = cc->len;
+    for(size_t i = 0; i < n; i++) {
+        if(t[i] == '"' || t[i] == '\'') {
+            char q = t[i];
+            for(i++; i < n && t[i] != q && t[i] != '\n'; i++) {}
+            continue;
+        }
+        if(t[i] == '#') {
+            for(; i < n && t[i] != '\n'; i++) {}
+            continue;
+        }
+        size_t k = i + 1;
+        if(t[i] == '.' && i > 0 && (is_ident_char(t[i - 1]) || t[i - 1] == ']' || t[i - 1] == ')' || t[i - 1] == '}')) {
+            size_t b = i;
+            while(b > 0 && is_ident_char(t[b - 1])) {
+                b--;
+            }
+            if(b < i && isdigit((unsigned char)t[b])) {
+                continue; /* Number */
+            }
+        } else if(t[i] == '{' || t[i] == ',') {
+            while(k < n && isspace((unsigned char)t[k])) {
+                k++;
+            }
+        } else {
+            continue;
+        }
+        if(k >= n || !(isalpha((unsigned char)t[k]) || t[k] == '_')) {
+            continue;
+        }
+        size_t end = k;
+        while(end < n && is_ident_char(t[end])) {
+            end++;
+        }
+        if(t[i] != '.') {
+            size_t c = end;
+            while(c < n && (t[c] == ' ' || t[c] == '\t')) {
+                c++;
+            }
+            if(c >= n || t[c] != ':') {
+                continue;
+            }
+        }
+        if(t + i == base + base_len) {
+            continue; /* The field being completed */
+        }
+        char *name = strndup(t + k, end - k);
+        add_member(cc, base, base_len, name);
+        free(name);
+    }
+}
+
+static void add_fields(cctx *cc, const char *base, size_t base_len) { /* base: e.g. "p.inner" or "l[1]", not a namespace */
+    script_interp *in = cc->s ? cc->s->interp : NULL;
+    size_t root_len = 0;
+    while(root_len < base_len && is_ident_char(base[root_len])) {
+        root_len++;
+    }
+    char *root = strndup(base, root_len);
+    int exists = in && script_interp_var_get(in, root);
+    free(root);
+    if(exists && !memchr(base, '(', base_len)) { /* No calls: no side effects */
+        char *expr = strndup(base, base_len);
+        script_value v;
+        char err[SCRIPT_ERR_LEN];
+        int r = script_interp_eval_word(in, expr, &v, err);
+        free(expr);
+        if(!r) {
+            if(v.type == SCRIPT_VALUE_RECORD) {
+                for(size_t i = 0; i < v.list->shape->n; i++) {
+                    add_member(cc, base, base_len, v.list->shape->names[i]);
+                }
+            }
+            script_value_free(&v);
+            return; /* Known value: its fields, or nothing */
+        }
+    }
+    if(in) { /* Unknown: any field in sight */
+        const char **names = NULL;
+        size_t n = script_interp_var_names(in, &names);
+        for(size_t i = 0; i < n; i++) {
+            const script_shape *seen = NULL;
+            add_value_fields(cc, base, base_len, script_interp_var_get(in, names[i]), &seen);
+        }
+        free(names);
+    }
+    for(const char * const *f = script_functions_fields; *f; f++) {
+        add_member(cc, base, base_len, *f);
+    }
+    add_text_fields(cc, base, base_len);
+}
+
 static void add_fit_variables(cctx *cc) { /* Comma separated, only the last one is completed */
     if(!cc->s || !cc->s->fit || !cc->s->fit->sim) {
         return;
@@ -312,10 +439,6 @@ static int is_command(const char *word, void *data) {
     return script_command_find(data, word) != NULL;
 }
 
-static int is_ident_char(char c) {
-    return isalnum((unsigned char)c) || c == '_';
-}
-
 static size_t fragment_start(const char *text, size_t start, size_t cursor) { /* Of a name, e.g. det[1].theta, in an expression */
     size_t i = cursor;
     while(i > start) {
@@ -409,7 +532,17 @@ static void complete_expression(cctx *cc, size_t word_start, size_t cursor) {
         }
     }
     if(dot) {
-        add_ns_members(cc, cc->text + start, (size_t)(dot - (cc->text + start)));
+        const char *base = cc->text + start;
+        size_t base_len = (size_t)(dot - base);
+        size_t root_len = 0;
+        while(root_len < base_len && is_ident_char(base[root_len])) {
+            root_len++;
+        }
+        if(is_ns_name(base, root_len)) {
+            add_ns_members(cc, base, base_len);
+        } else {
+            add_fields(cc, base, base_len);
+        }
     } else {
         add_values(cc, VALUES_VARIABLES | VALUES_EXPRESSIONS);
         add(cc, "true");
@@ -547,6 +680,9 @@ static int is_assignment(const char *s, size_t len) { /* E.g. "x =", "det[1].the
     }
     while(i < len && (s[i] == ' ' || s[i] == '\t')) {
         i++;
+    }
+    if(i + 1 < len && strchr("+-*/%.", s[i]) && s[i + 1] == '=') { /* Compound, e.g. "t +=" */
+        return 1;
     }
     return i < len && s[i] == '=' && (i + 1 == len || s[i + 1] != '=');
 }

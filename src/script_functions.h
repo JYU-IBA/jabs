@@ -19,5 +19,6 @@
 #include "script_generic.h"
 
 void script_functions_register(script_interp *in); /* Host context of in is a script_session */
+extern const char * const script_functions_fields[]; /* Fields of records made by host functions, NULL terminated */
 
 #endif // JABS_SCRIPT_FUNCTIONS_H

@@ -411,11 +411,14 @@ static int fn_counts(script_interp *in, const script_value *a, size_t n, script_
 
 /* spectrum(), spectra(): a spectrum is a list of records {channel, energy, counts} */
 
+enum {F_CHANNEL, F_ENERGY, F_COUNTS, F_NAME, F_REACTION, F_DS, F_DATA};
+const char * const script_functions_fields[] = {"channel", "energy", "counts", "name", "reaction", "ds", "data", NULL}; /* In the order above */
+
 static script_value spectrum_data(const jabs_histogram *h, const detector *det) { /* Energies from the histogram, or from the default calibration of det */
     script_shape *shape = script_shape_new();
-    script_shape_add(&shape, "channel");
-    script_shape_add(&shape, "energy");
-    script_shape_add(&shape, "counts");
+    script_shape_add(&shape, script_functions_fields[F_CHANNEL]);
+    script_shape_add(&shape, script_functions_fields[F_ENERGY]);
+    script_shape_add(&shape, script_functions_fields[F_COUNTS]);
     script_value l = script_value_list();
     l.list->items = malloc(sizeof(script_value) * (h->n ? h->n : 1));
     l.list->cap = h->n ? h->n : 1;
@@ -522,10 +525,10 @@ static int fn_spectrum(script_interp *in, const script_value *a, size_t n, scrip
 
 static void spectra_add(script_value *l, const char *name, const char *reaction, int ds, script_value data) { /* Takes data */
     script_value sp = script_value_record();
-    script_value_record_add(&sp, "name", script_value_string(name ? name : ""));
-    script_value_record_add(&sp, "reaction", script_value_string(reaction));
-    script_value_record_add(&sp, "ds", script_value_dimensionless(ds ? 1.0 : 0.0));
-    script_value_record_add(&sp, "data", data);
+    script_value_record_add(&sp, script_functions_fields[F_NAME], script_value_string(name ? name : ""));
+    script_value_record_add(&sp, script_functions_fields[F_REACTION], script_value_string(reaction));
+    script_value_record_add(&sp, script_functions_fields[F_DS], script_value_dimensionless(ds ? 1.0 : 0.0));
+    script_value_record_add(&sp, script_functions_fields[F_DATA], data);
     script_value_list_append(l, sp);
 }
 

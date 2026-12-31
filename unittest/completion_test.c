@@ -89,9 +89,20 @@ static const test_case cases[] = {
     {"set det theta ", "script. const.", "sqrt( sin( true pi", 0, -1}, /* Words, not calls */
     {"if(x == f", "false", NULL, 0, -1},
     {"x = script.", "script.file script.line script.function", NULL, 0, 3},
+    {"t += sim.ene", "sim.energy", NULL, 0, -1}, /* Compound assignment */
+    {"x = rec.", "rec.name rec.inner", "rec.channel rec.q", 0, 2}, /* Fields of the value */
+    {"rec.in", "rec.inner", NULL, 0, 1},
+    {"x = rec.inner.", "rec.inner.depth rec.inner.width", NULL, 0, 2},
+    {"x = rl[1].", "rl[1].q", NULL, 0, 1},
+    {"x = rl[2].n", "rl[2].name", NULL, 0, 1},
+    {"x = myvar.", NULL, NULL, 0, 0}, /* Not a record */
+    {"do for [c in spectrum(\"sim\")] {t += c.", "c.channel c.energy c.counts c.data c.name c.q c.depth", "c.c", 0, -1}, /* Unknown: any field */
+    {"p = {mass: 1, Z: 2}; q = {a: 1}.b; print z.", "z.mass z.Z z.b z.a", NULL, 0, -1}, /* Fields in the text */
+    {"print 1.5 + z.", NULL, "z.5", 0, -1},
+    {"print \"s.str\" + z.", NULL, "z.str", 0, -1},
     {"x = tr", "true trim(", NULL, 0, 2},
     {"set energy det[1].th", "det[1].theta", NULL, 0, 1},
-    {"set ds_grazing_angle det[", "1]. \"my\\ det\"]. myvar].", "det[ sim. pi", 0, 3},
+    {"set ds_grazing_angle det[", "1]. \"my\\ det\"]. myvar]. rec]. rl].", "det[ sim. pi", 0, 5},
     {"x = det[1", "1].", NULL, 0, 1},
     {"show det ", "\"my\\ det\" first last", "my", 0, 3},
     {"sim.ene", "sim.energy sim.energy_broad", NULL, 0, 2},
@@ -171,7 +182,7 @@ int main(int argc, char **argv) {
         return EXIT_FAILURE;
     }
     script_session *s = script_session_init(jibal, NULL);
-    const char *setup = "myvar = 2MeV\nset det name \"my det\"\n";
+    const char *setup = "myvar = 2MeV\nset det name \"my det\"\nrec = {name: \"Au\", inner: {depth: 1, width: 2}}\nrl = [{q: 1}, rec]\n";
     script_interp_run_string(s->interp, setup, strlen(setup), "setup");
     int fails = 0;
     if(argc > 1) {
