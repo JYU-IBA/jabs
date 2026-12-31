@@ -110,10 +110,12 @@ static char **completion_attempt(const char *text, int start, int end) {
         char *f;
         for(int state = 0; (f = rl_filename_completion_function(text, state)); state++) {
             int dir = is_dir(f);
-            char *w = malloc(strlen(f) + 4);
-            sprintf(w, "%s%s%s", quoted ? "" : (char[]) {quote, '\0'}, f, dir ? "/" : "");
+            char *w;
+            int ok = asprintf(&w, "%s%s%s", quoted ? "" : (char[]) {quote, '\0'}, f, dir ? "/" : "") >= 0;
             free(f);
-            match_add(&l, w);
+            if(ok) {
+                match_add(&l, w);
+            }
         }
     }
     completion_words_free();
@@ -139,7 +141,9 @@ static char **completion_attempt(const char *text, int start, int end) {
             }
         } else if(len && w[len - 1] != '/') {
             l.m[1] = realloc(l.m[1], len + 3);
-            sprintf(l.m[1] + len, "%c ", quote);
+            l.m[1][len] = quote;
+            l.m[1][len + 1] = ' ';
+            l.m[1][len + 2] = '\0';
         }
         l.m[0] = l.m[1];
         l.m[1] = NULL;

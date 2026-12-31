@@ -75,10 +75,11 @@ static void add_variables(cctx *cc) {
 
 static void add_function_def(const script_stmt *s, void *data) { /* Defined in the text being completed */
     if((s->kind == SCRIPT_STMT_FUNCTION || s->kind == SCRIPT_STMT_FUNCTION_BLOCK) && s->var) {
-        char *w = malloc(strlen(s->var) + 2);
-        sprintf(w, "%s(", s->var);
-        add(data, w);
-        free(w);
+        char *w;
+        if(asprintf(&w, "%s(", s->var) >= 0) {
+            add(data, w);
+            free(w);
+        }
     }
 }
 
@@ -86,8 +87,10 @@ static void add_functions(cctx *cc) { /* As "name(", calls are written without a
     const char **names = NULL;
     size_t n = script_interp_function_names(cc->s ? cc->s->interp : NULL, &names);
     for(size_t i = 0; i < n; i++) {
-        char *w = malloc(strlen(names[i]) + 2);
-        sprintf(w, "%s(", names[i]);
+        char *w;
+        if(asprintf(&w, "%s(", names[i]) < 0) {
+            continue;
+        }
         add(cc, w);
         free(w);
     }
@@ -108,9 +111,11 @@ static void add_ns_roots(cctx *cc) { /* Incomplete: "sim." or "det[" */
     add(cc, "const.");
     for(const script_prop *p = script_props; p->name; p++) {
         if(p->ns) {
-            char w[64];
-            snprintf(w, sizeof(w), "%s%s", p->ns, p->base == SCRIPT_PROP_BASE_DET ? "[" : ".");
-            add(cc, w);
+            char *w;
+            if(asprintf(&w, "%s%s", p->ns, p->base == SCRIPT_PROP_BASE_DET ? "[" : ".") >= 0) {
+                add(cc, w);
+                free(w);
+            }
         }
     }
 }
@@ -224,10 +229,11 @@ static void add_word_or_string(cctx *cc, const char *s) { /* Quoted if it is not
     if(!s[strcspn(s, " \t\n\"'#;{}()[]")]) {
         add(cc, s);
     } else if(!strchr(s, '"')) {
-        char *q = malloc(strlen(s) + 3);
-        sprintf(q, "\"%s\"", s);
-        add(cc, q);
-        free(q);
+        char *q;
+        if(asprintf(&q, "\"%s\"", s) >= 0) {
+            add(cc, q);
+            free(q);
+        }
     }
 }
 
@@ -362,15 +368,18 @@ static int is_det_index(const cctx *cc, size_t start) { /* E.g. "det[" before st
 static void add_det_indices(cctx *cc) { /* Numbers and names (strings) */
     const simulation *sim = cc->s->fit ? cc->s->fit->sim : NULL;
     for(size_t i = 0; sim && i < sim->n_det; i++) {
-        char w[32];
-        snprintf(w, sizeof(w), "%zu].", i + 1);
-        add(cc, w);
+        char *w;
+        if(asprintf(&w, "%zu].", i + 1) >= 0) {
+            add(cc, w);
+            free(w);
+        }
         const detector *det = sim_det(sim, i);
         if(det && det->name && !strchr(det->name, '"')) {
-            char *q = malloc(strlen(det->name) + 5);
-            sprintf(q, "\"%s\"].", det->name);
-            add(cc, q);
-            free(q);
+            char *q;
+            if(asprintf(&q, "\"%s\"].", det->name) >= 0) {
+                add(cc, q);
+                free(q);
+            }
         }
     }
 }
