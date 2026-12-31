@@ -27,23 +27,32 @@ typedef enum {
     SCRIPT_VALUE_NONE = 0,
     SCRIPT_VALUE_NUMBER = 1,
     SCRIPT_VALUE_STRING = 2,
-    SCRIPT_VALUE_LIST = 3
+    SCRIPT_VALUE_LIST = 3,
+    SCRIPT_VALUE_RECORD = 4 /* Named fields, {name: "Au", E: 2 MeV} */
 } script_value_type;
 
 struct script_list;
+
+typedef struct script_shape { /* Field names of records, shared by records with the same fields */
+    size_t refs;
+    size_t n;
+    char **names;
+} script_shape;
 
 typedef struct script_value {
     script_value_type type;
     double num; /* SI */
     script_dim dim;
     char *str;
-    struct script_list *list; /* Owned, copied with the value */
+    struct script_list *list; /* Shared by copies (reference counted), see script_value_unshare(). Also fields of a record. */
 } script_value;
 
 typedef struct script_list {
     size_t n;
     size_t cap;
-    script_value *items;
+    script_value *items; /* Record: fields in the order of the shape, in the same allocation */
+    script_shape *shape; /* Record: names of the fields, NULL for a list */
+    size_t refs; /* Values sharing this */
 } script_list;
 
 typedef enum {
@@ -65,7 +74,18 @@ script_value script_value_string_take(char *s);
 script_value script_value_list(void); /* Empty list */
 void script_value_list_append(script_value *list, script_value item); /* Takes item */
 size_t script_value_list_len(const script_value *v); /* 0 if not a list */
-script_value script_value_copy(const script_value *v);
+script_shape *script_shape_new(void); /* No names, one reference */
+void script_shape_add(script_shape **shape, const char *name); /* Own copy if shared, name must be new */
+script_shape *script_shape_ref(script_shape *shape);
+void script_shape_release(script_shape *shape);
+long script_shape_index(const script_shape *shape, const char *name); /* -1 if there is no such field */
+script_value script_value_record(void); /* No fields */
+script_value script_value_record_new(script_shape *shape); /* Fields of shape, all undefined, set with script_value_record_set() */
+void script_value_record_set(script_value *rec, size_t i, script_value item); /* Takes item, field i of a new record */
+void script_value_record_add(script_value *rec, const char *name, script_value item); /* Takes item, name must be new */
+script_value *script_value_record_field(const script_value *rec, const char *name); /* NULL if there is no such field */
+script_value script_value_copy(const script_value *v); /* Lists and records are shared until changed */
+void script_value_unshare(script_value *v); /* Before changing a list or record in place: own copy if shared, elements stay shared */
 int script_value_equal(const script_value *a, const script_value *b); /* Deep, numbers with dimensions, no conversions */
 void script_value_free(script_value *v);
 const char *script_value_type_name(const script_value *v);

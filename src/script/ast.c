@@ -39,6 +39,8 @@ void script_expr_free(script_expr *e) {
         script_expr_free(e->args[i]);
     }
     free(e->args);
+    script_shape_release(e->shape);
+    script_shape_release(e->cache.shape);
     free(e);
 }
 
@@ -60,6 +62,7 @@ script_expr *script_expr_clone(const script_expr *e) {
             c->args[i] = script_expr_clone(e->args[i]);
         }
         c->n_args = e->n_args;
+        c->shape = script_shape_ref(e->shape);
     }
     return c;
 }

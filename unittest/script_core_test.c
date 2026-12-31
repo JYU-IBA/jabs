@@ -781,6 +781,50 @@ static char *str_printf(const char *fmt, ...) { /* Allocated */
     return s;
 }
 
+static void test_records(void) {
+    test_host h;
+    memset(&h, 0, sizeof(h));
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty_eval};
+    script_interp *in = script_interp_new(&host);
+    CHECK(run(&h, in, "p = {name: \"Au\", E: 2MeV, th: [150deg, 160deg]}\nprint p, p.name, p.th[2], fields(p)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "{name: \"Au\", E: 2000 keV, th: [150 deg, 160 deg]} Au 160 deg [\"name\", \"E\", \"th\"]\n");
+    CHECK(run(&h, in, "q = p\nq.E *= 2\nq.th[1] = 155deg\nq.th .= [170deg]\nprint p.E, p.th, q.E, q.th\n") == SCRIPT_EXEC_OK); /* Copies are independent */
+    CHECK_STR(h.out, "2000 keV [150 deg, 160 deg] 4000 keV [155 deg, 160 deg, 170 deg]\n");
+    CHECK(run(&h, in, "print {a: 1, b: 2} == {b: 2, a: 1}, {a: 1} == {a: 2}, {a: 1} != {b: 1}, {a: [1]} == {a: [1]}, [{a: 1}] == [{a: 1}]\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1 0 1 1 1\n");
+    CHECK(run(&h, in, "function f(r) = {\n  r.E = 1keV\n  return r\n}\nx = f(p)\nprint x.E, p.E\n") == SCRIPT_EXEC_OK); /* Arguments are values */
+    CHECK_STR(h.out, "1 keV 2000 keV\n");
+    CHECK(run(&h, in, "l = [{v: 1}, {v: 2}]\nm = l\nm[2].v++\nn = {inner: {v: 7}}\nk = n\nk.inner.v = 8\nprint l, m, n.inner.v, k.inner.v\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[{v: 1}, {v: 2}] [{v: 1}, {v: 3}] 7 8\n");
+    CHECK(run(&h, in, "s = [1]\nt = s\ns = append(s, 2)\ns .= [3]\nu = s\nu = append(u, u)\nprint t, s, u\n") == SCRIPT_EXEC_OK); /* Appending in place keeps copies */
+    CHECK_STR(h.out, "[1] [1, 2, 3] [1, 2, 3, [1, 2, 3]]\n");
+    CHECK(run(&h, in, "s = []\ndo for [i in range(1, 3)] {\n  s = append(s, {i: i})\n  s[i].i *= 10\n}\nt = 0\ndo for [c in s] {\n  t += c.i\n}\nprint t, find(s, {i: 20})\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "60 2\n");
+    CHECK(run(&h, in, "function g() = {\n  global gr\n  gr.v = 5\n}\ngr = {v: 1}\ng()\nprint gr\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "{v: 5}\n");
+    const char *bad[][2] = {
+        {"print {}\n", "a record needs at least one field"},
+        {"print {a: 1, a: 2}\n", "field \"a\" is given twice"},
+        {"print p.mass\n", "no field \"mass\" in the record (fields: name, E, th)"},
+        {"p.mass = 1\n", "no field \"mass\""},
+        {"x = 1\nprint x.a\n", "only records have fields (got number)"},
+        {"print p + 1\n", "can not be used with a record"},
+        {"if(p) {\n}\n", "a record can not be used as a condition"},
+        {"print p * 2keV\n", "can not be used with a record"},
+        {"print sin(p)\n", "record"},
+        {"print fields(1)\n", "fields: needs a record (got number)"},
+        {"sim.energy = p\n", "record"},
+    };
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run(&h, in, bad[i][0]) == SCRIPT_EXEC_ERROR);
+        if(!strstr(h.diags, bad[i][1])) {
+            fprintf(stderr, "%s: got \"%s\", expected \"%s\"\n", bad[i][0], h.diags, bad[i][1]);
+            CHECK(0);
+        }
+    }
+    script_interp_free(in);
+}
+
 static void test_files(void) {
     test_host h;
     memset(&h, 0, sizeof(h));
@@ -938,6 +982,7 @@ int main(void) {
     test_functions();
     test_jumps();
     test_lists();
+    test_records();
     test_files();
     test_args();
     test_assert();

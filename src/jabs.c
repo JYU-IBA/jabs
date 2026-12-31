@@ -609,14 +609,15 @@ int simulate_reaction(const ion *incident, const depth depth_start, sim_workspac
         b->E_0 = ion1.E;
         b->S_0 = ion1.S;
         sim_reaction_product_energy_and_straggling(sim_r, &ion1); /* sets sim_r->p */
-        double sigma_conc;
-
-        if(b_prev) {
+        double sigma_conc = 0.0;
+        if(b_prev && depth_diff(d_before, d_after) != 0.0) { /* Zero thickness brick: nothing */
             if(ws->ds_traj.lateral) { /* Mean cross section and concentration averaged over lateral spread */
                 sigma_conc = sim_r->cross_section(sim_r, (b_prev->E_0 + b->E_0) / 2.0) * ds_lateral_conc(ws, sample, sim_r->i_isotope, &ion1, (d_before.x + d_after.x) / 2.0);
             } else {
                 sigma_conc = cross_section_concentration_product(ws, sample, sim_r, b_prev->E_0, b->E_0, &d_before, &d_after, b_prev->S_0, b->S_0);
             }
+        }
+        if(b_prev) {
             if(sim_r->r->type == REACTION_FILE || ws->params->mean_energy_after_reaction_accurate)  {
                 sim_r->p.E = resonance_effect_mean_energy(sim_r, ws->w_int_cs_stragg, ws->params->int_cs_stragg_accuracy, ws->params->cs_stragg_pd, b->E_0, b->S_0);
                 DEBUGMSG("Computed mean energy after reaction with resonance_effect_mean_energy(), got %g keV", sim_r->p.E/C_KEV);

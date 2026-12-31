@@ -409,6 +409,151 @@ static int fn_counts(script_interp *in, const script_value *a, size_t n, script_
     return 0;
 }
 
+/* spectrum(), spectra(): a spectrum is a list of records {channel, energy, counts} */
+
+static script_value spectrum_data(const jabs_histogram *h, const detector *det) { /* Energies from the histogram, or from the default calibration of det */
+    script_shape *shape = script_shape_new();
+    script_shape_add(&shape, "channel");
+    script_shape_add(&shape, "energy");
+    script_shape_add(&shape, "counts");
+    script_value l = script_value_list();
+    l.list->items = malloc(sizeof(script_value) * (h->n ? h->n : 1));
+    l.list->cap = h->n ? h->n : 1;
+    for(size_t i = 0; i < h->n; i++) {
+        script_value c = script_value_record_new(shape);
+        script_value_record_set(&c, 0, script_value_dimensionless((double)i));
+        script_value_record_set(&c, 1, script_value_number(det ? detector_calibrated(det, JIBAL_ANY_Z, i) : h->range[i], script_dim_energy));
+        script_value_record_set(&c, 2, script_value_dimensionless(h->bin[i]));
+        script_value_list_append(&l, c);
+    }
+    script_shape_release(shape);
+    return l;
+}
+
+static char *spectrum_reaction(const result_spectrum *rs) { /* "RBS 197Au" as in commands, "" if not a reaction */
+    char *r = NULL;
+    if(!rs->target_isotope || rs->type == REACTION_NONE || asprintf(&r, "%s %s", reaction_type_to_string(rs->type), rs->target_isotope->name) < 0) {
+        return strdup("");
+    }
+    return r;
+}
+
+static const result_spectrum *reaction_spectrum(const script_session *s, size_t i_det, const char *name, char *err) { /* "RBS 197Au" or number of the reaction */
+    const result_spectra *sp = i_det < s->fit->n_det_spectra ? &s->fit->spectra[i_det] : NULL;
+    const reaction *r = NULL;
+    char *end;
+    long k = strtol(name, &end, 10);
+    if(*name && !*end) {
+        if(k < 1 || (size_t)k > s->fit->sim->n_reactions) {
+            SET_ERR("no reaction %li (there are %zu, see \"show reactions\")", k, s->fit->sim->n_reactions);
+            return NULL;
+        }
+        r = s->fit->sim->reactions[k - 1];
+    }
+    for(size_t i = RESULT_SPECTRA_N_FIXED; sp && i < sp->n_spectra; i++) {
+        const result_spectrum *rs = &sp->s[i];
+        if(rs->ds || !rs->histo || !rs->target_isotope) {
+            continue;
+        }
+        if(r) {
+            if(rs->type == r->type && rs->target_isotope == r->target) {
+                return rs;
+            }
+            continue;
+        }
+        char *rn = spectrum_reaction(rs);
+        int match = (strcmp(rn, name) == 0);
+        free(rn);
+        if(match) {
+            return rs;
+        }
+    }
+    if(!sp || sp->n_spectra <= RESULT_SPECTRA_N_FIXED) {
+        SET_ERR("no simulated spectra of reactions for this detector (simulate first)");
+        return NULL;
+    }
+    size_t len = 0;
+    char names[SCRIPT_ERR_LEN] = "";
+    for(size_t i = RESULT_SPECTRA_N_FIXED; i < sp->n_spectra && len < sizeof(names); i++) {
+        if(!sp->s[i].ds && sp->s[i].histo && sp->s[i].target_isotope) {
+            char *rn = spectrum_reaction(&sp->s[i]);
+            len += (size_t)snprintf(names + len, sizeof(names) - len, "%s\"%s\"", len ? ", " : "", rn);
+            free(rn);
+        }
+    }
+    SET_ERR("spectrum is \"exp\", \"sim\", \"ref\" or a reaction (%s) or its number, not \"%s\"", names, name);
+    return NULL;
+}
+
+static int fn_spectrum(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* spectrum(name [, detector]) */
+    const detector *det;
+    size_t i_det;
+    if(arg_detector(in, a, n, 1, &det, &i_det, err)) {
+        return -1;
+    }
+    script_session *s = script_interp_host_ctx(in);
+    char *name = script_value_to_string(&a[0]);
+    const jabs_histogram *h = NULL;
+    int calibrate = 0, r = 0;
+    if(strcmp(name, "exp") == 0 || strcmp(name, "ref") == 0) {
+        h = strcmp(name, "exp") == 0 ? fit_data_exp(s->fit, i_det) : s->fit->ref;
+        calibrate = 1;
+        if(!h) {
+            SET_ERR("no %s spectrum%s", strcmp(name, "exp") == 0 ? "experimental" : "reference", strcmp(name, "exp") == 0 ? " for this detector" : "");
+            r = -1;
+        }
+    } else if(strcmp(name, "sim") == 0) {
+        h = fit_data_histo_sum(s->fit, i_det);
+        if(!h) {
+            SET_ERR("no simulated spectrum for this detector (simulate first)");
+            r = -1;
+        }
+    } else {
+        const result_spectrum *rs = reaction_spectrum(s, i_det, name, err);
+        h = rs ? rs->histo : NULL;
+        r = rs ? 0 : -1;
+    }
+    free(name);
+    if(!r) {
+        *out = spectrum_data(h, calibrate ? det : NULL);
+    }
+    return r;
+}
+
+static void spectra_add(script_value *l, const char *name, const char *reaction, int ds, script_value data) { /* Takes data */
+    script_value sp = script_value_record();
+    script_value_record_add(&sp, "name", script_value_string(name ? name : ""));
+    script_value_record_add(&sp, "reaction", script_value_string(reaction));
+    script_value_record_add(&sp, "ds", script_value_dimensionless(ds ? 1.0 : 0.0));
+    script_value_record_add(&sp, "data", data);
+    script_value_list_append(l, sp);
+}
+
+static int fn_spectra(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* spectra([detector]) */
+    const detector *det;
+    size_t i_det;
+    if(arg_detector(in, a, n, 0, &det, &i_det, err)) {
+        return -1;
+    }
+    script_session *s = script_interp_host_ctx(in);
+    *out = script_value_list();
+    const jabs_histogram *exp = fit_data_exp(s->fit, i_det);
+    if(exp) {
+        spectra_add(out, "Experimental", "", 0, spectrum_data(exp, det));
+    }
+    const result_spectra *sp = i_det < s->fit->n_det_spectra ? &s->fit->spectra[i_det] : NULL;
+    for(size_t i = 0; sp && i < sp->n_spectra; i++) {
+        const result_spectrum *rs = &sp->s[i];
+        if(i == RESULT_SPECTRA_EXPERIMENTAL || i == RESULT_SPECTRA_UNCERTAINTY_NEGATIVE || i == RESULT_SPECTRA_UNCERTAINTY_POSITIVE || !rs->histo) {
+            continue;
+        }
+        char *reaction = spectrum_reaction(rs);
+        spectra_add(out, rs->name, reaction, rs->ds, spectrum_data(rs->histo, NULL));
+        free(reaction);
+    }
+    return 0;
+}
+
 static int fn_channel(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* channel(E [, detector]) */
     const detector *det;
     size_t i_det, ch;
@@ -443,6 +588,10 @@ void script_functions_register(script_interp *in) {
                                     "Differential cross section (lab) of elastic scattering of isotope m1 from isotope m2 at angle theta, beam energy E. Model is one of the cross section models (Rutherford, Andersen, LEcuyer, Universal, ThomasFermi, NLH), by default that of \"set cs_rbs\". E.g. sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV)");
     script_interp_register_function(in, "sigma_erd", 4, 5, fn_sigma_erd, "sigma_erd(m1, m2, theta, E [, \"model\"])",
                                     "Differential cross section (lab) of isotope m2 recoiled by isotope m1 to angle theta (below 90 deg), beam energy E. Model as in sigma_rbs, by default that of \"set cs_erd\"");
+    script_interp_register_function(in, "spectrum", 1, 2, fn_spectrum, "spectrum(name [, detector])",
+                                    "Spectrum as a list of records {channel, energy, counts}, one per channel. Name is \"exp\", \"sim\", \"ref\" or a reaction (e.g. \"RBS 197Au\", or its number in \"show reactions\"), energies from the calibration of the reaction (product Z) or of the detector. Detector a number or a name (default 1)");
+    script_interp_register_function(in, "spectra", 0, 1, fn_spectra, "spectra([detector])",
+                                    "All spectra of a detector as a list of records {name, reaction, ds, data}: experimental, simulated, reactions (reaction e.g. \"RBS 197Au\", \"\" if not a reaction), dual scattering (ds true), pile-up. Data is as in spectrum()");
     script_interp_register_function(in, "counts", 2, 4, fn_counts, "counts(low, high [, \"spectrum\"] [, detector])",
                                     "Number of counts in channels low to high (both included), like the roi command. Limits are channel numbers or energies (e.g. counts(1800keV, 1900keV), converted with the calibration of the detector). Spectrum is \"exp\" (default), \"sim\" or \"ref\", detector a number or a name (default 1). Simulated counts do not change in err()");
     script_interp_register_function(in, "channel", 1, 2, fn_channel, "channel(E [, detector])",

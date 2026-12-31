@@ -89,10 +89,93 @@ script_value script_value_list(void) {
     script_value v = script_value_none();
     v.type = SCRIPT_VALUE_LIST;
     v.list = calloc(1, sizeof(script_list));
+    v.list->refs = 1;
     return v;
 }
 
+script_shape *script_shape_new(void) {
+    script_shape *s = calloc(1, sizeof(script_shape));
+    s->refs = 1;
+    return s;
+}
+
+void script_shape_add(script_shape **shape, const char *name) {
+    script_shape *s = *shape;
+    if(s->refs > 1) {
+        script_shape *c = script_shape_new();
+        c->names = malloc(sizeof(char *) * (s->n + 1));
+        for(size_t i = 0; i < s->n; i++) {
+            c->names[i] = str_dup(s->names[i]);
+        }
+        c->n = s->n;
+        s->refs--;
+        s = c;
+    } else {
+        s->names = realloc(s->names, sizeof(char *) * (s->n + 1));
+    }
+    s->names[s->n++] = str_dup(name);
+    *shape = s;
+}
+
+script_shape *script_shape_ref(script_shape *shape) {
+    if(shape) {
+        shape->refs++;
+    }
+    return shape;
+}
+
+void script_shape_release(script_shape *shape) {
+    if(!shape || --shape->refs) {
+        return;
+    }
+    for(size_t i = 0; i < shape->n; i++) {
+        free(shape->names[i]);
+    }
+    free(shape->names);
+    free(shape);
+}
+
+long script_shape_index(const script_shape *shape, const char *name) {
+    for(size_t i = 0; i < shape->n; i++) {
+        if(strcmp(shape->names[i], name) == 0) {
+            return (long)i;
+        }
+    }
+    return -1;
+}
+
+static script_list *record_alloc(script_shape *shape) { /* Takes a reference of shape, fields undefined */
+    script_list *l = calloc(1, sizeof(script_list) + sizeof(script_value) * shape->n);
+    l->refs = 1;
+    l->n = l->cap = shape->n;
+    l->items = (script_value *)(l + 1);
+    l->shape = shape;
+    return l;
+}
+
+void script_value_unshare(script_value *v) {
+    if((v->type != SCRIPT_VALUE_LIST && v->type != SCRIPT_VALUE_RECORD) || v->list->refs == 1) {
+        return;
+    }
+    const script_list *old = v->list;
+    script_list *l;
+    if(old->shape) {
+        l = record_alloc(script_shape_ref(old->shape));
+    } else {
+        l = calloc(1, sizeof(script_list));
+        l->refs = 1;
+        l->n = l->cap = old->n;
+        l->items = malloc(sizeof(script_value) * (l->cap ? l->cap : 1));
+    }
+    for(size_t i = 0; i < old->n; i++) {
+        l->items[i] = script_value_copy(&old->items[i]);
+    }
+    v->list->refs--;
+    v->list = l;
+}
+
 void script_value_list_append(script_value *list, script_value item) {
+    script_value_unshare(list);
     script_list *l = list->list;
     if(l->n == l->cap) {
         l->cap = l->cap ? 2 * l->cap : 4;
@@ -105,15 +188,53 @@ size_t script_value_list_len(const script_value *v) {
     return v->type == SCRIPT_VALUE_LIST ? v->list->n : 0;
 }
 
+script_value script_value_record_new(script_shape *shape) {
+    script_value v = script_value_none();
+    v.type = SCRIPT_VALUE_RECORD;
+    v.list = record_alloc(script_shape_ref(shape));
+    return v;
+}
+
+script_value script_value_record(void) {
+    script_shape *s = script_shape_new();
+    script_value v = script_value_record_new(s);
+    script_shape_release(s);
+    return v;
+}
+
+void script_value_record_set(script_value *rec, size_t i, script_value item) {
+    script_value_free(&rec->list->items[i]);
+    rec->list->items[i] = item;
+}
+
+void script_value_record_add(script_value *rec, const char *name, script_value item) { /* A new record with one more field */
+    const script_list *old = rec->list;
+    script_shape *shape = script_shape_ref(old->shape);
+    script_shape_add(&shape, name);
+    script_list *l = record_alloc(shape);
+    for(size_t i = 0; i < old->n; i++) {
+        l->items[i] = script_value_copy(&old->items[i]);
+    }
+    l->items[old->n] = item;
+    script_value_free(rec);
+    rec->type = SCRIPT_VALUE_RECORD;
+    rec->list = l;
+}
+
+script_value *script_value_record_field(const script_value *rec, const char *name) {
+    if(rec->type != SCRIPT_VALUE_RECORD) {
+        return NULL;
+    }
+    long i = script_shape_index(rec->list->shape, name);
+    return i < 0 ? NULL : &rec->list->items[i];
+}
+
 script_value script_value_copy(const script_value *v) {
     script_value out = *v;
     if(v->type == SCRIPT_VALUE_STRING) {
         out.str = str_dup(v->str);
-    } else if(v->type == SCRIPT_VALUE_LIST) {
-        out = script_value_list();
-        for(size_t i = 0; i < v->list->n; i++) {
-            script_value_list_append(&out, script_value_copy(&v->list->items[i]));
-        }
+    } else if(v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD) {
+        v->list->refs++;
     }
     return out;
 }
@@ -122,12 +243,18 @@ void script_value_free(script_value *v) {
     if(!v) {
         return;
     }
-    free(v->str);
-    if(v->list) {
+    if(v->str) {
+        free(v->str);
+    }
+    if(v->list && --v->list->refs == 0) {
         for(size_t i = 0; i < v->list->n; i++) {
             script_value_free(&v->list->items[i]);
         }
-        free(v->list->items);
+        if(v->list->shape) { /* Record: fields are in the same allocation */
+            script_shape_release(v->list->shape);
+        } else {
+            free(v->list->items);
+        }
         free(v->list);
     }
     *v = script_value_none();
@@ -152,6 +279,17 @@ int script_value_equal(const script_value *a, const script_value *b) {
                 }
             }
             return 1;
+        case SCRIPT_VALUE_RECORD: /* Same fields (in any order) with equal values */
+            if(a->list->n != b->list->n) {
+                return 0;
+            }
+            for(size_t i = 0; i < a->list->n; i++) {
+                const script_value *f = a->list->shape == b->list->shape ? &b->list->items[i] : script_value_record_field(b, a->list->shape->names[i]);
+                if(!f || !script_value_equal(&a->list->items[i], f)) {
+                    return 0;
+                }
+            }
+            return 1;
         default:
             return 1;
     }
@@ -167,6 +305,8 @@ const char *script_value_type_name(const script_value *v) {
             return "string";
         case SCRIPT_VALUE_LIST:
             return "list";
+        case SCRIPT_VALUE_RECORD:
+            return "record";
     }
     return "unknown";
 }
@@ -187,6 +327,10 @@ int script_value_to_quantity(const script_value *v, script_quantity *out, char *
     }
     if(v->type == SCRIPT_VALUE_LIST) {
         SET_ERR("expected a number, got a list (use an element, e.g. l[1])");
+        return -1;
+    }
+    if(v->type == SCRIPT_VALUE_RECORD) {
+        SET_ERR("expected a number, got a record (use a field, e.g. r.%s)", v->list->n ? v->list->shape->names[0] : "name");
         return -1;
     }
     SET_ERR("value is undefined");
@@ -218,24 +362,26 @@ char *script_value_to_string(const script_value *v) {
         script_quantity_format(q, buf, sizeof(buf));
         return str_dup(buf);
     }
-    if(v->type == SCRIPT_VALUE_LIST) { /* [1, 2 deg, "a"] */
+    if(v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD) { /* [1, 2 deg, "a"], {name: "Au", E: 2 MeV} */
+        int rec = (v->type == SCRIPT_VALUE_RECORD);
         size_t len = 1, cap = 64;
         char *s = malloc(cap);
-        strcpy(s, "[");
+        strcpy(s, rec ? "{" : "[");
         for(size_t i = 0; i < v->list->n; i++) {
             const script_value *e = &v->list->items[i];
             char *es = script_value_to_string(e);
-            size_t need = len + strlen(es) + 5;
+            const char *name = rec ? v->list->shape->names[i] : "";
+            size_t need = len + strlen(name) + strlen(es) + 7;
             if(need > cap) {
                 cap = 2 * need;
                 s = realloc(s, cap);
             }
             const char *q = e->type == SCRIPT_VALUE_STRING ? "\"" : "";
-            len += (size_t)snprintf(s + len, cap - len, "%s%s%s%s", i ? ", " : "", q, es, q);
+            len += (size_t)snprintf(s + len, cap - len, "%s%s%s%s%s%s", i ? ", " : "", name, rec ? ": " : "", q, es, q);
             free(es);
         }
         s = realloc(s, len + 2);
-        strcpy(s + len, "]");
+        strcpy(s + len, rec ? "}" : "]");
         return s;
     }
     return str_dup("");
@@ -257,6 +403,10 @@ int script_value_truth(const script_value *v, int *out, char *err) {
     }
     if(v->type == SCRIPT_VALUE_LIST) {
         SET_ERR("a list can not be used as a condition (use e.g. len(l) > 0)");
+        return -1;
+    }
+    if(v->type == SCRIPT_VALUE_RECORD) {
+        SET_ERR("a record can not be used as a condition (use a field)");
         return -1;
     }
     SET_ERR("undefined value can not be used as a condition");
@@ -305,7 +455,31 @@ static int list_binop(script_op op, const script_value *a, const script_value *b
     return -1;
 }
 
+static int record_binop(script_op op, const script_value *a, const script_value *b, script_value *out, char *err) {
+    if(op == SCRIPT_OP_EQ || op == SCRIPT_OP_NE || op == SCRIPT_OP_STR_EQ || op == SCRIPT_OP_STR_NE) {
+        if(a->type != b->type) {
+            SET_ERR("a record can only be compared to a record");
+            return -1;
+        }
+        int eq = script_value_equal(a, b);
+        *out = script_value_dimensionless((op == SCRIPT_OP_EQ || op == SCRIPT_OP_STR_EQ) ? eq : !eq);
+        return 0;
+    }
+    if(op == SCRIPT_OP_AND || op == SCRIPT_OP_OR) {
+        SET_ERR("a record can not be used as a condition (use a field)");
+        return -1;
+    }
+    SET_ERR("\"%s\" can not be used with a record (use a field, e.g. r.name)", script_op_to_string(op));
+    return -1;
+}
+
 int script_value_binop(script_op op, const script_value *a, const script_value *b, script_value *out, char *err) {
+    if(a->type == SCRIPT_VALUE_NUMBER && b->type == SCRIPT_VALUE_NUMBER && op != SCRIPT_OP_CONCAT && op != SCRIPT_OP_STR_EQ && op != SCRIPT_OP_STR_NE && op != SCRIPT_OP_AND && op != SCRIPT_OP_OR) {
+        goto numbers;
+    }
+    if(a->type == SCRIPT_VALUE_RECORD || b->type == SCRIPT_VALUE_RECORD) {
+        return record_binop(op, a, b, out, err);
+    }
     if(a->type == SCRIPT_VALUE_LIST || b->type == SCRIPT_VALUE_LIST) {
         return list_binop(op, a, b, out, err);
     }
@@ -344,7 +518,13 @@ int script_value_binop(script_op op, const script_value *a, const script_value *
         return 0;
     }
     script_quantity qa, qb;
-    if(script_value_to_quantity(a, &qa, err) || script_value_to_quantity(b, &qb, err)) {
+numbers:
+    if(a->type == SCRIPT_VALUE_NUMBER && b->type == SCRIPT_VALUE_NUMBER) {
+        qa.value = a->num;
+        qa.dim = a->dim;
+        qb.value = b->num;
+        qb.dim = b->dim;
+    } else if(script_value_to_quantity(a, &qa, err) || script_value_to_quantity(b, &qb, err)) {
         return -1;
     }
     double r;
@@ -425,6 +605,10 @@ int script_value_binop(script_op op, const script_value *a, const script_value *
 int script_value_unop(script_op op, const script_value *a, script_value *out, char *err) {
     if(a->type == SCRIPT_VALUE_LIST && op != SCRIPT_OP_NOT) {
         SET_ERR("\"%s\" can not be used with a list (use a loop, or a function such as sum())", script_op_to_string(op));
+        return -1;
+    }
+    if(a->type == SCRIPT_VALUE_RECORD && op != SCRIPT_OP_NOT) {
+        SET_ERR("\"%s\" can not be used with a record (use a field, e.g. r.name)", script_op_to_string(op));
         return -1;
     }
     if(op == SCRIPT_OP_NOT) {

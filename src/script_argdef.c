@@ -938,8 +938,8 @@ static int value_of(binder *b, const script_arg *a, script_value *out) { /* Exec
             b->errors++;
             return -1;
         }
-        if(out->type == SCRIPT_VALUE_LIST) {
-            report(b, SCRIPT_DIAG_ERROR, a, "a list can not be a command argument, use an element, e.g. l[1]");
+        if(out->type == SCRIPT_VALUE_LIST || out->type == SCRIPT_VALUE_RECORD) {
+            report(b, SCRIPT_DIAG_ERROR, a, out->type == SCRIPT_VALUE_LIST ? "a list can not be a command argument, use an element, e.g. l[1]" : "a record can not be a command argument, use a field, e.g. r.name");
             script_value_free(out);
             return -1;
         }

@@ -1,0 +1,62 @@
+#!/usr/bin/env jabs
+# Records ({name: value}) and spectra as lists of records {channel, energy, counts}, simulation only.
+set echo off
+set verbosity 3
+
+# Records are values: copied when assigned or given to a function, changed only by assignment to an existing field
+p = {name: "Au", E: 2MeV, th: [150deg, 160deg]}
+q = p
+q.E = 3MeV
+q.th[1] = 155deg
+assert(p.E == 2MeV && p.th[1] == 150deg && q.E == 3MeV && q.th[1] == 155deg)
+assert(p != q && {a: 1, b: 2} == {b: 2, a: 1})
+assert(fields(p) == ["name", "E", "th"])
+function scaled(r, k) = {
+    r.E *= k
+    return r
+}
+assert(scaled(p, 2).E == 4MeV && p.E == 2MeV)
+l = [{v: 1}, {v: 2}]
+m = l
+m[2].v++
+assert(l[2].v == 2 && m[2].v == 3)
+s = [1]
+t = s
+s = append(s, 2)
+s .= [3]
+assert(t == [1] && s == [1, 2, 3])
+
+# Spectra: one record per channel, reactions with their own calibration (1H recoils: calibration of Z = 1)
+set ion 4He
+set energy 2MeV
+set fluence 1e14
+set det theta 30deg solid 1msr
+set det calibration linear slope 2keV offset 1keV resolution 15keV
+set det calibration H linear offset 20keV slope 3keV resolution 10keV
+set sample H 100tfu Au 50tfu Si 1000tfu
+add reaction ERD 1H
+add reaction RBS 197Au
+simulate
+ssim = spectrum("sim")
+assert(ssim[1].channel == 0 && ssim[1].energy == 1keV && ssim[11].energy == 21keV)
+total = 0
+do for [c in ssim] {
+    total += c.counts
+}
+assert(abs(total/counts(0, len(ssim) - 1, "sim") - 1) < 1e-12)
+h = spectrum("ERD 1H")
+assert(len(h) == len(ssim) && h[1].energy == 20keV && h[11].energy == 50keV)
+assert(spectrum("1") == spectrum("RBS 197Au")) # Numbers as in "show reactions"
+names = ""
+do for [sp in spectra()] {
+    names .= sp.name . ";" . sp.reaction . ";"
+}
+assert(names eq "Simulated;;197Au (RBS);RBS 197Au;1H (ERD);ERD 1H;", names) # Order as in "show reactions"
+peak = {counts: -1}
+do for [c in spectrum("RBS 197Au")] {
+    if(c.counts > peak.counts) {
+        peak = c
+    }
+}
+assert(abs(peak.energy - 2MeV*kin_rbs("4He", "197Au", 30deg)) < 100keV, "Au peak at " . peak.energy) # Below the surface energy (1H layer in front)
+print "All checks passed."

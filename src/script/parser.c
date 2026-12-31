@@ -188,6 +188,61 @@ static int parse_call_args(parser *p, script_expr *call) { /* Also elements of a
     }
 }
 
+static script_expr *parse_record(parser *p, script_loc open) { /* {name: value, ...}, after "{" */
+    script_expr *e = script_expr_new(SCRIPT_EXPR_RECORD, open);
+    e->shape = script_shape_new();
+    script_token t;
+    while(1) {
+        take(p, &t);
+        if(t.type == SCRIPT_TOK_RBRACE && e->n_args == 0) {
+            error_at(p, t.loc, "a record needs at least one field, e.g. {name: %s}", "\"Au\"");
+            break;
+        }
+        if(t.type != SCRIPT_TOK_IDENT) {
+            error_unexpected(p, &t, "a field name");
+            break;
+        }
+        char *name = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
+        if(script_shape_index(e->shape, name) >= 0) {
+            error_at(p, t.loc, "field \"%s\" is given twice", name);
+            free(name);
+            break;
+        }
+        script_token_free(&t);
+        take(p, &t);
+        if(t.type != SCRIPT_TOK_COLON) {
+            error_unexpected(p, &t, "\":\" after the field name");
+            free(name);
+            break;
+        }
+        script_token_free(&t);
+        script_expr *v = parse_expr(p);
+        if(!v) {
+            free(name);
+            script_expr_free(e);
+            return NULL;
+        }
+        e->args = realloc(e->args, sizeof(script_expr *) * (e->n_args + 1));
+        e->args[e->n_args++] = v;
+        script_shape_add(&e->shape, name);
+        free(name);
+        take(p, &t);
+        if(t.type == SCRIPT_TOK_COMMA) {
+            script_token_free(&t);
+            continue;
+        }
+        if(t.type == SCRIPT_TOK_RBRACE) {
+            e->loc = loc_span(e->loc, t.loc);
+            return e;
+        }
+        error_unexpected(p, &t, "\",\" or \"}\"");
+        break;
+    }
+    script_token_free(&t);
+    script_expr_free(e);
+    return NULL;
+}
+
 static script_expr *parse_primary(parser *p) {
     script_token t;
     take(p, &t);
@@ -231,6 +286,8 @@ static script_expr *parse_primary(parser *p) {
             e->name = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
             return e;
         }
+        case SCRIPT_TOK_LBRACE:
+            return parse_record(p, t.loc);
         case SCRIPT_TOK_LBRACKET:
             e = script_expr_new(SCRIPT_EXPR_LIST, t.loc);
             if(parse_call_args(p, e)) {

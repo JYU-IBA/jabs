@@ -33,7 +33,8 @@ typedef enum {
     SCRIPT_EXPR_TERNARY, /* a ? b : c */
     SCRIPT_EXPR_CALL, /* name(args) */
     SCRIPT_EXPR_LIST, /* [args] */
-    SCRIPT_EXPR_INCR /* a++ (op ADD) or a-- (op SUB), value is a before the change */
+    SCRIPT_EXPR_INCR, /* a++ (op ADD) or a-- (op SUB), value is a before the change */
+    SCRIPT_EXPR_RECORD /* {names[0]: args[0], ...} */
 } script_expr_kind;
 
 typedef struct script_expr {
@@ -46,6 +47,14 @@ typedef struct script_expr {
     int is_range;
     struct script_expr **args;
     size_t n_args;
+    script_shape *shape; /* RECORD: field names (n_args), shared with the records */
+    struct { /* Lookups of the interpreter, not copied */
+        const void *owner; /* VAR: interpreter of entry */
+        void *entry; /* VAR: global variable */
+        unsigned long gen; /* VAR: generation of variables of owner */
+        script_shape *shape; /* MEMBER: referenced */
+        size_t index; /* MEMBER: index of the field in shape */
+    } cache;
 } script_expr;
 
 typedef enum {
