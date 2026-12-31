@@ -178,12 +178,13 @@ depth des_table_find_depth(const des_table *dt, size_t *i_des, depth depth_prev,
     double S_interval = des_high->S - des_low->S;
     double d_interval = depth_diff(des_low->d, des_high->d);
     double frac;
-    if(fabs(E_interval) < 0.1 * C_EV) { /* Prevent div by zero */
-        frac = 0.0;
+    if(E_interval == 0.0) { /* E is at des_high (a layer boundary), also in a layer too thin to change E */
+        frac = 1.0;
     } else {
-        frac = (E_diff / E_interval); /* zero if close to low bin */
+        frac = E_diff / E_interval; /* zero if close to low bin */
     }
     assert(frac >= 0.0 && frac <= 1.0);
+    frac = GSL_MIN_DBL(GSL_MAX_DBL(frac, 0.0), 1.0); /* Without asserts (release) */
     depth d_out;
     if(depth_prev.i != des_high->d.i) { /* First point after crossing layer */
         d_out.i = des_high->d.i;
