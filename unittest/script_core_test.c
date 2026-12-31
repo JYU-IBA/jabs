@@ -547,6 +547,27 @@ static void test_eval_word_and_names(void) {
     script_diag_free(d);
     script_names_free(names);
     script_program_free(prog);
+    d = NULL; /* Namespace names are not variables, parameters or functions */
+    text = "sim = 1\ndet += 1\ndo for [sim in [1]] { }\nsim(x) = x\nf(det) = det\nfunction g(sim) = {\n}\n";
+    prog = script_parse(text, strlen(text), NULL, &d);
+    CHECK(prog && !d);
+    names = script_names_new();
+    script_names_add_program(names, prog);
+    for(size_t i = 0; prog && i < prog->body->n_stmts; i++) {
+        script_names_check_stmt(in, names, prog->body->stmts[i], NULL, &d);
+    }
+    CHECK(script_diag_count(d, SCRIPT_DIAG_ERROR) == 6);
+    script_diag_free(d);
+    script_names_free(names);
+    script_program_free(prog);
+    const char *bad[] = {"sim = 1\n", "do for [det = 1:2] { }\n", "do for [sim in [1]] { }\n", "sim(x) = x\n", "f(det) = det\n", "function g() = {\n  sim = 1\n}\ng()\n"};
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run(&h, in, bad[i]) == SCRIPT_EXEC_ERROR);
+        if(!strstr(h.diags, "is a reserved name (namespace)")) {
+            fprintf(stderr, "%s: got \"%s\"\n", bad[i], h.diags);
+            CHECK(0);
+        }
+    }
     script_interp_free(in);
 }
 

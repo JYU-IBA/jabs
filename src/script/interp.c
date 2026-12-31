@@ -309,6 +309,8 @@ static const script_value *var_lookup_expr(script_interp *in, const script_expr 
 
 static user_func *user_func_find(const script_interp *in, const char *name);
 
+static int is_ns_root(script_interp *in, const char *name);
+
 static int var_assign(script_interp *in, const char *name, const script_value *value, int from_ns, script_loc loc) {
     call_frame *fr = in->frame;
     if(!frame_is_global(fr, name)) {
@@ -319,12 +321,20 @@ static int var_assign(script_interp *in, const char *name, const script_value *v
             *v = tmp;
             return 0;
         }
+        if(is_ns_root(in, name)) {
+            script_interp_error(in, loc, "\"%s\" is a reserved name (namespace) and can not be assigned to", name);
+            return -1;
+        }
         var_entry *e = calloc(1, sizeof(var_entry));
         e->name = str_dup(name);
         e->value = script_value_copy(value);
         e->next = fr->locals;
         fr->locals = e;
         return 0;
+    }
+    if(is_ns_root(in, name)) {
+        script_interp_error(in, loc, "\"%s\" is a reserved name (namespace) and can not be assigned to", name);
+        return -1;
     }
     if(in->pure_only) {
         script_interp_error(in, loc, "global variable \"%s\" can not be changed while err() evaluates", name);
@@ -3188,6 +3198,16 @@ static script_exec_status exec_function_definition(script_interp *in, const scri
         script_interp_error(in, s->loc, "\"%s\" is a built-in function", s->var);
         return SCRIPT_EXEC_ERROR;
     }
+    if(is_ns_root(in, s->var)) {
+        script_interp_error(in, s->loc, "\"%s\" is a reserved name (namespace) and can not be a function", s->var);
+        return SCRIPT_EXEC_ERROR;
+    }
+    for(size_t i = 0; i < s->n_names; i++) {
+        if(is_ns_root(in, s->names[i])) {
+            script_interp_error(in, s->loc, "\"%s\" is a reserved name (namespace) and can not be a parameter", s->names[i]);
+            return SCRIPT_EXEC_ERROR;
+        }
+    }
     if(var_find(in, s->var)) {
         script_interp_error(in, s->loc, "\"%s\" is a variable, it can not be a function too (\"undefine %s\" removes the variable)", s->var, s->var);
         return SCRIPT_EXEC_ERROR;
@@ -3770,8 +3790,36 @@ static int call_without_effect(const script_interp *in, const char *name) { /* B
     return b && !b->effect;
 }
 
+static void names_check_reserved(names_check *nc, const script_stmt *s) { /* Namespace names as variables, parameters or functions */
+    if(!nc->in) {
+        return;
+    }
+    const char *what = "assigned to";
+    const char *name = NULL;
+    if(s->kind == SCRIPT_STMT_ASSIGN && s->target && s->target->kind == SCRIPT_EXPR_VAR) {
+        name = s->target->name;
+    } else if(s->kind == SCRIPT_STMT_FOR_RANGE || s->kind == SCRIPT_STMT_FOR_IN) {
+        name = s->var;
+    } else if(s->kind == SCRIPT_STMT_FUNCTION || s->kind == SCRIPT_STMT_FUNCTION_BLOCK) {
+        name = s->var;
+        what = "a function";
+    }
+    if(name && is_ns_root(nc->in, name)) {
+        script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, s->loc, "\"%s\" is a reserved name (namespace) and can not be %s", name, what);
+    }
+    if(s->kind != SCRIPT_STMT_FUNCTION && s->kind != SCRIPT_STMT_FUNCTION_BLOCK && s->kind != SCRIPT_STMT_GLOBAL) {
+        return;
+    }
+    for(size_t i = 0; i < s->n_names; i++) {
+        if(is_ns_root(nc->in, s->names[i])) {
+            script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, s->loc, "\"%s\" is a reserved name (namespace) and can not be %s", s->names[i], s->kind == SCRIPT_STMT_GLOBAL ? "a variable" : "a parameter");
+        }
+    }
+}
+
 static void names_check_cb(const script_stmt *s, void *data) {
     names_check *nc = data;
+    names_check_reserved(nc, s);
     nc->call_stmt = s->kind == SCRIPT_STMT_CALL ? s->value : NULL;
     if(s->kind == SCRIPT_STMT_CALL && s->value && s->value->kind == SCRIPT_EXPR_CALL && nc->in && call_without_effect(nc->in, s->value->name)) {
         const script_expr *e = s->value;
