@@ -589,7 +589,12 @@ static void test_functions(void) {
     CHECK(run(&h, in, "function fact(n) = {\n  if(n <= 1) { return 1 }\n  return n*fact(n - 1)\n}\nprint fact(10)\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "3.6288e+06\n");
     CHECK(run(&h, in, "function down(n) = {\n  down(n + 1)\n}\ndown(1)\n") == SCRIPT_EXEC_ERROR);
-    CHECK(strstr(h.diags, "too deeply nested") != NULL);
+    CHECK(strstr(h.diags, "function calls nested too deeply (maximum is 100)") != NULL);
+    CHECK(run(&h, in, "g(n) = g(n + 1)\nprint g(1)\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.diags, "function calls nested too deeply") != NULL);
+    CHECK(run(&h, in, "function deep(n) = {\n  if(n <= 1) { return 1 }\n  return 1 + deep(n - 1)\n}\nprint deep(100)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "100\n");
+    CHECK(run(&h, in, "print deep(101)\n") == SCRIPT_EXEC_ERROR);
     CHECK(run(&h, in, "function brk() = {\n  break\n}\ndo for [i = 1:2] {\n  brk()\n}\n") == SCRIPT_EXEC_ERROR); /* Not the caller's loop */
 
     /* Without a value, called as a statement */

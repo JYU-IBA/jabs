@@ -25,6 +25,7 @@
 #define VAR_BUCKETS 64
 #define NS_CACHE_SIZE 256 /* Power of two */
 #define EVAL_DEPTH_MAX 1000
+#define CALL_DEPTH_MAX 100 /* Nested calls of user functions */
 
 typedef struct var_entry {
     char *name;
@@ -82,6 +83,7 @@ struct script_interp {
     int max_depth;
     int loop_depth;
     int eval_depth;
+    int call_depth;
     const script_stmt *top_stmt; /* Being executed at depth 1 */
     char *top_filename;
     int error_line; /* First error, as a line of the top level program */
@@ -2433,11 +2435,11 @@ static int eval_user_call(script_interp *in, const script_expr *e, user_func *f,
         script_interp_error(in, e->loc, "function %s takes %zu argument%s, %zu given", f->name, f->n_params, f->n_params == 1 ? "" : "s", e->n_args);
         return -1;
     }
-    if(f->block && ++in->eval_depth > EVAL_DEPTH_MAX) { /* Calls from statements are not counted by eval() */
-        in->eval_depth--;
-        script_interp_error(in, e->loc, "function calls nested too deeply");
+    if(in->call_depth >= CALL_DEPTH_MAX) {
+        script_interp_error(in, e->loc, "function calls nested too deeply (maximum is %i)", CALL_DEPTH_MAX);
         return -1;
     }
+    in->call_depth++;
     script_value *args = calloc(f->n_params ? f->n_params : 1, sizeof(script_value));
     int r = 0;
     for(size_t i = 0; i < e->n_args && !r; i++) {
@@ -2481,9 +2483,7 @@ static int eval_user_call(script_interp *in, const script_expr *e, user_func *f,
         script_value_free(&args[i]);
     }
     free(args);
-    if(f->block) {
-        in->eval_depth--;
-    }
+    in->call_depth--;
     if(f->removed && !f->calls) {
         user_func_free(f);
     }
