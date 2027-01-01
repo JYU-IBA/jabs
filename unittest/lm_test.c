@@ -16,12 +16,9 @@
 #include <math.h>
 #include "lm.h"
 
-static int n_fail = 0;
-static int n_pass = 0;
 
-#define CHECK(cond) do { if(cond) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK failed: %s\n", __FILE__, __LINE__, #cond); } } while(0)
-#define CHECK_NEAR(a, b, tol) do { double _a = (a), _b = (b); if(fabs(_a - _b) <= (tol)) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK_NEAR failed: %s = %.15g, expected %.15g\n", __FILE__, __LINE__, #a, _a, _b); } } while(0)
-#define CHECK_STATUS(s, expected) do { lm_status _s = (s); if(_s == (expected)) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: status %i (%s), expected %s\n", __FILE__, __LINE__, _s, lm_status_str(_s), #expected); } } while(0)
+#include "unittest.h"
+#define CHECK_STATUS(s, expected) do { lm_status _s = (s); if(_s == (expected)) { unittest_pass++; } else { unittest_fail++; fprintf(stderr, "%s:%i: status %i (%s), expected %s\n", __FILE__, __LINE__, _s, lm_status_str(_s), #expected); } } while(0)
 
 static int is_success(lm_status s) {
     return s > 0;
@@ -411,6 +408,5 @@ int main(void) {
     test_dip();
     test_abort();
     test_maxiter();
-    fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
-    return n_fail ? 1 : 0;
+    return unittest_result();
 }

@@ -27,12 +27,8 @@
 #include "script/parser.h"
 #include "script/interp.h"
 
-static int n_fail = 0;
-static int n_pass = 0;
 
-#define CHECK(cond) do { if(cond) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK failed: %s\n", __FILE__, __LINE__, #cond); } } while(0)
-#define CHECK_CLOSE(a, b) do { double _a = (a), _b = (b); if(fabs(_a - _b) <= 1e-9 * fabs(_b) + 1e-300) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK_CLOSE failed: %s = %.15g, expected %.15g\n", __FILE__, __LINE__, #a, _a, _b); } } while(0)
-#define CHECK_STR(a, b) do { const char *_a = (a), *_b = (b); if(_a && _b && strcmp(_a, _b) == 0) { n_pass++; } else { n_fail++; fprintf(stderr, "%s:%i: CHECK_STR failed: %s = \"%s\", expected \"%s\"\n", __FILE__, __LINE__, #a, _a ? _a : "(null)", _b ? _b : "(null)"); } } while(0)
+#include "unittest.h"
 
 #define KEV (1.602176634e-16)
 #define DEG (3.14159265358979323846 / 180.0)
@@ -1611,6 +1607,5 @@ int main(void) {
     test_parse_speed();
     test_args();
     test_assert();
-    fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
-    return n_fail ? EXIT_FAILURE : EXIT_SUCCESS;
+    return unittest_result();
 }

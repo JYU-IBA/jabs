@@ -19,9 +19,8 @@
 #include "calibration.h"
 #include "defaults.h"
 
-static int fails = 0;
 
-#define CHECK(cond) do { if(!(cond)) { fprintf(stderr, "%s:%i: check failed: %s\n", __FILE__, __LINE__, #cond); fails++; } } while(0)
+#include "unittest.h"
 
 int main(void) {
     const size_t n = 1000;
@@ -66,6 +65,5 @@ int main(void) {
     CHECK(detector_sanity_check(det) == 0);
 
     detector_free(det);
-    fprintf(stderr, "%i failures.\n", fails);
-    return fails ? EXIT_FAILURE : EXIT_SUCCESS;
+    return unittest_result();
 }

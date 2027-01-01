@@ -21,9 +21,8 @@
 #include "histogram.h"
 #include "calibration.h"
 
-static int fails = 0;
 
-#define CHECK(cond) do { if(!(cond)) { fprintf(stderr, "%s:%i: check failed: %s\n", __FILE__, __LINE__, #cond); fails++; } } while(0)
+#include "unittest.h"
 
 static void moments(const double *x, const double *y, size_t n, double *norm, double *mean, double *var, double *k3) {
     double s = 0.0, m = 0.0, v = 0.0, k = 0.0;
@@ -115,9 +114,5 @@ int main(void) {
         jabs_histogram_free(h);
     }
     calibration_free(c);
-    if(fails) {
-        fprintf(stderr, "%i checks failed\n", fails);
-        return 1;
-    }
-    return 0;
+    return unittest_result();
 }
