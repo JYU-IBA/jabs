@@ -1940,6 +1940,10 @@ int script_interp_depth(const script_interp *in) {
     return in->depth;
 }
 
+const char *script_interp_module_current(const script_interp *in) {
+    return in->module ? in->module->name : NULL;
+}
+
 int script_interp_error_line(const script_interp *in) {
     return in->error_line;
 }

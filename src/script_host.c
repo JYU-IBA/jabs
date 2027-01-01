@@ -77,7 +77,7 @@ static void host_on_statement(void *ctx, script_interp *in, const script_stmt *s
         s->statement_callback(s->statement_callback_data, c, stmt->loc.line);
     }
     const script_program *prog = script_interp_current_program(in);
-    if(!s->echo || !prog || script_interp_depth(in) < s->echo_depth_min) {
+    if(!s->echo || !prog || script_interp_depth(in) < s->echo_depth_min || script_interp_module_current(in)) { /* Modules are not echoed */
         return;
     }
     switch(stmt->kind) {

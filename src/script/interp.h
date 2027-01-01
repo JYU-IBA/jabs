@@ -113,6 +113,7 @@ void script_interp_report(script_interp *in, script_diag *diags); /* Frees diags
 const script_program *script_interp_current_program(const script_interp *in);
 const script_stmt *script_interp_current_statement(const script_interp *in);
 int script_interp_depth(const script_interp *in);
+const char *script_interp_module_current(const script_interp *in); /* Name of the module whose code runs, NULL: main script */
 int script_interp_max_depth(const script_interp *in);
 int script_interp_error_line(const script_interp *in); /* First error of the last top level run, as a line in that program (0: none) */
 
