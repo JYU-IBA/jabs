@@ -19,6 +19,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <errno.h>
+#include <stdint.h>
 #include "interp.h"
 #include "parser.h"
 
@@ -1487,10 +1488,10 @@ static int fn_fopen(script_interp *in, const script_value *a, size_t n, script_v
     }
     char *name = script_value_to_string(&a[0]);
     char *mode = script_value_to_string(&a[1]);
-    if(strcmp(mode, "w") != 0 && strcmp(mode, "a") != 0) {
+    if(strcmp(mode, "w") != 0 && strcmp(mode, "a") != 0 && strcmp(mode, "wb") != 0 && strcmp(mode, "ab") != 0) {
         free(name);
         free(mode);
-        BERR("mode is \"w\" (write, the file is emptied first) or \"a\" (append)");
+        BERR("mode is \"w\" (write, the file is emptied first), \"a\" (append), or \"wb\" or \"ab\" (binary, for fwrite())");
     }
     FILE *f = fopen(name, mode);
     if(!f) {
@@ -1550,6 +1551,100 @@ static int fn_fprintf(script_interp *in, const script_value *a, size_t n, script
     return e;
 }
 
+static int byte_value(const script_value *v, unsigned char *b, char *err) {
+    double d;
+    if(v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD || script_value_to_number(v, &d, NULL) || d != floor(d) || d < 0 || d > 255) {
+        char *s = script_value_to_string(v);
+        snprintf(err, SCRIPT_ERR_LEN, "%s is not a byte (an integer from 0 to 255)", s);
+        free(s);
+        return -1;
+    }
+    *b = (unsigned char)d;
+    return 0;
+}
+
+static int fn_fwrite(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)n;
+    FILE *f;
+    if(no_side_effects(in, err) || file_arg(in, &a[0], &f, err)) {
+        return -1;
+    }
+    int list = a[1].type == SCRIPT_VALUE_LIST;
+    size_t len = list ? a[1].list->n : 1;
+    unsigned char *buf = malloc(len ? len : 1);
+    for(size_t i = 0; i < len; i++) {
+        if(byte_value(list ? &a[1].list->items[i] : &a[1], &buf[i], err)) {
+            free(buf);
+            return -1;
+        }
+    }
+    size_t written = fwrite(buf, 1, len, f);
+    free(buf);
+    if(written != len) {
+        BERR("writing failed: %s", strerror(errno));
+    }
+    *out = script_value_dimensionless((double)len);
+    return 0;
+}
+
+static int fn_string_bytes(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in; (void)n; (void)err;
+    char *s = script_value_to_string(&a[0]);
+    *out = script_value_list();
+    for(const unsigned char *c = (const unsigned char *)s; *c; c++) {
+        script_value_list_append(out, script_value_dimensionless(*c));
+    }
+    free(s);
+    return 0;
+}
+
+#define BITS_MAX ((uint64_t)1 << 53) /* Integers of doubles are exact below this */
+
+static int bits_arg(const script_value *v, uint64_t *out, char *err) {
+    double d;
+    if(script_value_to_number(v, &d, err)) {
+        return -1;
+    }
+    if(d != floor(d) || d < 0 || d >= (double)BITS_MAX) {
+        BERR("%g is not an integer from 0 to 2^53 - 1", d);
+    }
+    *out = (uint64_t)d;
+    return 0;
+}
+
+static int fn_bits(const script_value *a, script_value *out, char *err, char op) {
+    uint64_t x, y;
+    if(bits_arg(&a[0], &x, err) || bits_arg(&a[1], &y, err)) {
+        return -1;
+    }
+    *out = script_value_dimensionless((double)(op == '&' ? (x & y) : (op == '|' ? (x | y) : (x ^ y))));
+    return 0;
+}
+
+static int fn_bits_and(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; (void)n; return fn_bits(a, out, err, '&'); }
+static int fn_bits_or(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; (void)n; return fn_bits(a, out, err, '|'); }
+static int fn_bits_xor(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { (void)in; (void)n; return fn_bits(a, out, err, '^'); }
+
+static int fn_bits_shift(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in; (void)n;
+    uint64_t x;
+    long k;
+    if(bits_arg(&a[0], &x, err) || arg_int(&a[1], &k, err)) {
+        return -1;
+    }
+    uint64_t r;
+    if(k >= 0) {
+        if(k >= 53 || (x && x >= (BITS_MAX >> k))) {
+            BERR("%.0f shifted left by %li is 2^53 or more", (double)x, k);
+        }
+        r = x << k;
+    } else {
+        r = k <= -64 ? 0 : x >> -k;
+    }
+    *out = script_value_dimensionless((double)r);
+    return 0;
+}
+
 static int fn_fprint(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
     FILE *f;
     if(no_side_effects(in, err) || file_arg(in, &a[0], &f, err)) {
@@ -1600,9 +1695,15 @@ static const builtin_def builtins[] = {
     {"arg", 0, 1, fn_arg, "arg([default])", "Next argument of the script as a string (jabs script.jbs -- a b, load script \"file\" a b), or the default if none are left", "takes an argument of the script"},
     {"nargs", 0, 0, fn_nargs, "nargs()", "Number of arguments of the script not yet taken by arg()"},
     {"readlines", 1, 1, fn_readlines, "readlines(\"file\")", "Lines of a file as a list of strings (without newlines), e.g. do for [l in readlines(\"a.dat\")] { w = split(l) }", "reads a file"},
-    {"fopen", 2, 2, fn_fopen, "fopen(\"file\", \"w\")", "Opens a file for writing (\"w\", emptied first) or appending (\"a\"), the value is a handle for fprintf(), fprint() and fclose()", "writes a file"},
+    {"fopen", 2, 2, fn_fopen, "fopen(\"file\", \"w\")", "Opens a file for writing (\"w\", emptied first) or appending (\"a\"), \"wb\" and \"ab\" are binary (no newline conversion on Windows, for fwrite()). The value is a handle for fprintf(), fprint(), fwrite() and fclose()", "writes a file"},
     {"fprintf", 2, -1, fn_fprintf, "fprintf(f, format, ...)", "Writes a formatted string to file f, like sprintf() (no newline is added, use \"\\n\")", "writes a file", 1},
     {"fprint", 1, -1, fn_fprint, "fprint(f, a, b, ...)", "Writes the values to file f like print: separated by spaces, with a newline", "writes a file", 1},
+    {"fwrite", 2, 2, fn_fwrite, "fwrite(f, bytes)", "Writes bytes (a list of integers from 0 to 255, or one) to file f, opened with fopen(file, \"wb\"). The value is the number of bytes", "writes a file"},
+    {"string_bytes", 1, 1, fn_string_bytes, "string_bytes(s)", "Bytes of a string as a list of integers (0 to 255, UTF-8 as written), e.g. string_bytes(\"A\") is [65]"},
+    {"bits_and", 2, 2, fn_bits_and, "bits_and(a, b)", "Bitwise and of integers from 0 to 2^53 - 1"},
+    {"bits_or", 2, 2, fn_bits_or, "bits_or(a, b)", "Bitwise or of integers from 0 to 2^53 - 1"},
+    {"bits_xor", 2, 2, fn_bits_xor, "bits_xor(a, b)", "Bitwise exclusive or of integers from 0 to 2^53 - 1"},
+    {"bits_shift", 2, 2, fn_bits_shift, "bits_shift(a, n)", "Integer a (0 to 2^53 - 1) shifted left by n bits, right if n is negative (bits_shift(1, 4) is 16, bits_shift(16, -4) is 1). Results of 2^53 or more are errors"},
     {"fclose", 1, 1, fn_fclose, "fclose(f)", "Closes file f (files are also closed by \"reset\" and when JaBS exits)", "writes a file"},
     {"strlen", 1, 1, fn_strlen, "strlen(s)", "Length of a string"},
     {"substr", 3, 3, fn_substr, "substr(s, i, j)", "Characters i to j of a string, the first character is 1 (same as s[i:j])"},

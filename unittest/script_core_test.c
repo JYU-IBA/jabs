@@ -1057,8 +1057,40 @@ static void test_modules(void) {
     free(script);
     CHECK(run(&h, in, "l = readlines(\"/nonexistent_dir/x\")\n") == SCRIPT_EXEC_ERROR);
     check_diag(&h, "readlines", "can not read");
+
+    script = str_printf("f = fopen(\"%s/bytes.bin\", \"wb\")\nprint fwrite(f, [0, 10, 13, 255]), fwrite(f, 65)\nfclose(f)\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "4 1\n");
+    free(script);
+    char *bin = str_printf("%s/bytes.bin", dir);
+    FILE *bf = fopen(bin, "rb");
+    unsigned char bytes[8];
+    size_t nb = bf ? fread(bytes, 1, sizeof(bytes), bf) : 0;
+    CHECK(nb == 5 && bytes[0] == 0 && bytes[1] == 10 && bytes[2] == 13 && bytes[3] == 255 && bytes[4] == 65);
+    if(bf) {
+        fclose(bf);
+    }
+    const char *bad_writes[][2] = {
+        {"fwrite(f, [1, 256])", "256 is not a byte"},
+        {"fwrite(f, 1.5)", "1.5 is not a byte"},
+        {"fwrite(f, [\"a\"])", "a is not a byte"},
+        {"fwrite(f, [[1]])", "is not a byte"},
+    };
+    for(size_t i = 0; i < sizeof(bad_writes) / sizeof(bad_writes[0]); i++) {
+        script = str_printf("f = fopen(\"%s\", \"ab\")\n%s\n", bin, bad_writes[i][0]);
+        CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+        check_diag(&h, bad_writes[i][0], bad_writes[i][1]);
+        free(script);
+        CHECK(run(&h, in, "fclose(f)\n") == SCRIPT_EXEC_OK);
+    }
+    CHECK(run(&h, in, "fwrite(f, 1)\n") == SCRIPT_EXEC_ERROR); /* Closed */
+    script = str_printf("f = fopen(\"%s\", \"x\")\n", bin);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "fopen x", "\"wb\"");
+    free(script);
+    free(bin);
     script_interp_free(in);
-    const char *names[] = {"foo.jbs", "main.jbs", "a.jbs", "b.jbs", "nested.jbs", "badfile.jbs", "err.jbs", "lines.txt", "lib/libmod.jbs", "lib/foo.jbs"};
+    const char *names[] = {"foo.jbs", "main.jbs", "a.jbs", "b.jbs", "nested.jbs", "badfile.jbs", "err.jbs", "lines.txt", "bytes.bin", "lib/libmod.jbs", "lib/foo.jbs"};
     for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         char *path = str_printf("%s/%s", dir, names[i]);
         unlink(path);
@@ -1069,6 +1101,32 @@ static void test_modules(void) {
     free(lib);
     free(foo_path);
     free(dir);
+}
+
+static void test_bits(void) {
+    test_host h;
+    script_interp *in = th_new(&h);
+    CHECK(run(&h, in, "print bits_and(12, 10), bits_or(12, 10), bits_xor(12, 10), bits_shift(1, 4), bits_shift(16, -4), bits_shift(5, -10)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "8 14 6 16 1 0\n");
+    CHECK(run(&h, in, "print bits_xor(3988292384, 4294967295) == 306674911, bits_shift(1, 52) == 2**52, bits_and(2**53 - 1, 255)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1 1 255\n");
+    const char *bad[][2] = {
+        {"bits_and(-1, 1)", "-1 is not an integer from 0 to 2^53 - 1"},
+        {"bits_or(1.5, 1)", "1.5 is not an integer"},
+        {"bits_xor(2**53, 1)", "is not an integer"},
+        {"bits_and(1keV, 1)", "dimensionless"},
+        {"bits_shift(1, 53)", "2^53 or more"},
+        {"bits_shift(2**52, 1)", "2^53 or more"},
+    };
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        char *script = str_printf("x = %s\n", bad[i][0]);
+        CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+        check_diag(&h, bad[i][0], bad[i][1]);
+        free(script);
+    }
+    CHECK(run(&h, in, "print string_bytes(\"A b\"), string_bytes(\"\xc3\xa4\"), string_bytes(\"\"), string_bytes(12)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[65, 32, 98] [195, 164] [] [49, 50]\n");
+    script_interp_free(in);
 }
 
 static void test_args(void) {
@@ -1176,6 +1234,7 @@ int main(void) {
     test_records();
     test_files();
     test_modules();
+    test_bits();
     test_args();
     test_assert();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);
