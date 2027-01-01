@@ -18,6 +18,9 @@
 #include <jibal.h>
 #include "script_session.h"
 #include "script_host.h"
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 static int check_command(script_session *s, const script_command *c, const char *path, size_t *n_examples) {
     int fails = 0;
@@ -143,6 +146,44 @@ static int check_errors(script_session *s, const char *text, size_t n_expected, 
     return 0;
 }
 
+static int check_echo(script_session *s) { /* Each program run is echoed, also when a new one is at the address of the previous one (command lines of qjabs) */
+#ifdef _WIN32
+    (void)s;
+    return 0;
+#else
+    const char *lines[] = {"e1 = 1\n", "e2 = 2\n", "e3 = 3\n", "e3 = 3; e4 = 4\n"};
+    fflush(stderr);
+    int saved = dup(2);
+    FILE *t = tmpfile();
+    if(saved < 0 || !t) {
+        return 1;
+    }
+    dup2(fileno(t), 2);
+    int echo_old = s->echo, depth_old = s->echo_depth_min;
+    s->echo = 1;
+    s->echo_depth_min = 1;
+    for(size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+        script_interp_run_string(s->interp, lines[i], strlen(lines[i]), NULL);
+    }
+    s->echo = echo_old;
+    s->echo_depth_min = depth_old;
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    char out[1024] = "";
+    rewind(t);
+    size_t n = fread(out, 1, sizeof(out) - 1, t);
+    out[n] = '\0';
+    fclose(t);
+    const char *expected = "jabs> e1 = 1\njabs> e2 = 2\njabs> e3 = 3\njabs> e3 = 3; e4 = 4\n"; /* A line once */
+    if(strcmp(out, expected) != 0) {
+        fprintf(stderr, "echo: got \"%s\", expected \"%s\"\n", out, expected);
+        return 1;
+    }
+    return 0;
+#endif
+}
+
 int main(void) {
     jibal *jibal = jibal_init(NULL);
     if(!jibal || jibal->error) {
@@ -155,7 +196,7 @@ int main(void) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
-    int fails = check_highlight() + check_highlight_memory(s) + check_rejected(s) + check_unused_call(s)
+    int fails = check_echo(s) + check_highlight() + check_highlight_memory(s) + check_rejected(s) + check_unused_call(s)
         + check_errors(s, "y = assert(1)\nprint 1 + assert(1)\nassert(1)\nh(x) = assert(x)\n", 3, "assert() has no value")
         + check_errors(s, "x = script.line . script.file . script.function\ny = script.foo\nprint script\n", 2, "use script.file, script.line or script.function")
         + check_errors(s, "script.line = 2\n", 1, "members of script can not be changed");

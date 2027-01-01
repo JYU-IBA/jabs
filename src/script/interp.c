@@ -123,6 +123,8 @@ struct script_interp {
     size_t n_module_dirs;
     func_entry *funcs;
     call_frame *frame; /* Innermost call of a user function */
+    unsigned long runs; /* Programs run so far */
+    unsigned long run; /* Serial of the running program (runs when it started) */
     const script_scope *scope; /* Running blocks with local variables (of the running function or top level code), for eval and words of commands */
     int pure_only; /* err() is evaluating: no side effects, no output */
     script_exec_status pending_exit; /* exit in a function, ends the calling statement */
@@ -2199,6 +2201,10 @@ void script_interp_set_max_depth(script_interp *in, int depth) {
 
 void *script_interp_host_ctx(const script_interp *in) {
     return in->host.ctx;
+}
+
+unsigned long script_interp_current_run(const script_interp *in) {
+    return in->run;
 }
 
 const script_program *script_interp_current_program(const script_interp *in) {
@@ -4324,7 +4330,9 @@ static script_exec_status run_program(script_interp *in, const script_program *p
     const script_stmt *stmt_old = in->stmt;
     int loop_depth_old = in->loop_depth;
     call_frame *frame_old = in->frame;
+    unsigned long run_old = in->run;
     in->prog = prog;
+    in->run = ++in->runs;
     in->depth++;
     in->loop_depth = 0; /* break/continue do not cross program boundaries */
     if(!keep_frame) {
@@ -4338,6 +4346,7 @@ static script_exec_status run_program(script_interp *in, const script_program *p
     in->depth--;
     in->loop_depth = loop_depth_old;
     in->prog = prog_old;
+    in->run = run_old;
     in->stmt = stmt_old;
     return st;
 }

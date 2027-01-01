@@ -97,10 +97,11 @@ static void host_on_statement(void *ctx, script_interp *in, const script_stmt *s
     while(start > 0 && prog->text[start - 1] != '\n') {
         start--;
     }
-    if(prog == s->echo_prog && start == s->echo_line_start) {
+    unsigned long run = script_interp_current_run(in);
+    if(run == s->echo_run && start == s->echo_line_start) { /* Statements on a line already echoed */
         return;
     }
-    s->echo_prog = prog;
+    s->echo_run = run;
     s->echo_line_start = start;
     size_t end = start;
     while(end < prog->len && prog->text[end] != '\n' && prog->text[end] != '\r') {

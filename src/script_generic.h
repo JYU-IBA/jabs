@@ -49,7 +49,7 @@ typedef struct script_session {
     int echo; /* Statements of scripts are shown (jabs> ...) */
     int table_style; /* jabs_table_format of tables in files: text (|) or plain (spaces) */
     int echo_depth_min;
-    const struct script_program *echo_prog;
+    unsigned long echo_run; /* Of the last echoed line (script_interp_current_run()) */
     size_t echo_line_start;
     void (*statement_callback)(void *user_data, const struct script_command *cmd, int line); /* cmd is NULL for other than commands */
     void *statement_callback_data;

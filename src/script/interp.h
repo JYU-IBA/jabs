@@ -111,6 +111,7 @@ void script_interp_error(script_interp *in, script_loc loc, const char *fmt, ...
 void script_interp_warning(script_interp *in, script_loc loc, const char *fmt, ...);
 void script_interp_report(script_interp *in, script_diag *diags); /* Frees diags */
 const script_program *script_interp_current_program(const script_interp *in);
+unsigned long script_interp_current_run(const script_interp *in); /* Serial of the running program, unique for each run of a program (unlike its address, which can be reused) */
 const script_stmt *script_interp_current_statement(const script_interp *in);
 int script_interp_depth(const script_interp *in);
 const char *script_interp_module_current(const script_interp *in); /* Name of the module whose code runs, NULL: main script */
