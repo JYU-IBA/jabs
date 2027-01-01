@@ -68,6 +68,7 @@ endif()
 set(PROJECT_SOURCES
         ../src/sample.c
         ../src/brick.c
+        ../src/tpnd.c
         ../src/ion.c
         ../src/simulation.c
         ../src/reaction.c

@@ -76,10 +76,33 @@ static double stop_gsto(const ion *incident, gsto_stopping_type type, int Z2, do
     return ion_gsto_table_eval_ln(t, em, ln_em);
 }
 
+static double stop_k3_per_variance(double r) {
+    /* Third cumulant / variance of the electronic energy loss in units of T_max, r = S_e T_max / W. Collisions with free electrons (measure 1/y^2, y = T / T_max)
+     * cut off at y_m so that they give both the mean and the variance: r = ln(1/y_m) / (1 - y_m), third cumulant / variance (1 + y_m) / 2. For r <= 1 (variance
+     * larger than free electrons can give) events of one size, variance / mean = 1 / r. As in Kaarle. */
+    if(r <= 1.0) {
+        return 1.0 / r;
+    }
+    if(r >= STOP_K3_R_NEGLIGIBLE) {
+        return 0.5;
+    }
+    double s = r; /* s = ln(1/y_m), the larger root of s = r (1 - exp(-s)), Newton from above converges monotonically (convex) */
+    for(int i = 0; i < 50; i++) {
+        double e = r * exp(-s);
+        double ds = (s - r + e) / (1.0 - e);
+        s -= ds;
+        if(fabs(ds) < 1e-12 * s) {
+            break;
+        }
+    }
+    return 0.5 * (1.0 + exp(-s));
+}
+
 static void stop_sample_sw(const jabs_stop *stop, const jabs_stop *stragg, const ion *incident, const sample *sample, const depth depth, double E, stop_sw *sw) { /* Stopping, straggling and stopping gradient in one go */
     sw->S = 0.0;
     sw->W = 0.0;
     sw->S_x = 0.0;
+    sw->K3 = 0.0;
     if(incident->Z == 0) {
         return;
     }
@@ -93,7 +116,7 @@ static void stop_sample_sw(const jabs_stop *stop, const jabs_stop *stragg, const
         }
     }
     int Z2_old = -1; /* Not valid */
-    double S_Z2 = 0.0, W_Z2 = 0.0;
+    double S_Z2 = 0.0, W_Z2 = 0.0, S_e = 0.0;
     for(size_t i_isotope = 0; i_isotope < sample->n_isotopes; i_isotope++) {
         const jibal_isotope *target = sample->isotopes[i_isotope];
         double c = get_conc(sample, depth, i_isotope);
@@ -112,6 +135,7 @@ static void stop_sample_sw(const jabs_stop *stop, const jabs_stop *stragg, const
             Z2_old = Z2;
         }
         double S = S_Z2;
+        S_e += c * S_Z2;
         if(stop->type == GSTO_STO_TOT) {
             S += ion_nuclear_stop(incident, target, E);
         }
@@ -123,6 +147,10 @@ static void stop_sample_sw(const jabs_stop *stop, const jabs_stop *stragg, const
     sw->S *= r->bragg;
     sw->S_x *= r->bragg;
     sw->W *= r->stragg;
+    if(stop->skew && sw->W > 0.0) {
+        const double T_max = 4.0 * C_ME * E * incident->mass_inverse; /* Largest energy transfer to a free electron (M >> m_e) */
+        sw->K3 = sw->W * T_max * stop_k3_per_variance(S_e * r->bragg * T_max / sw->W);
+    }
 }
 
 static inline double stop_u_derivative(const stop_sw *sw, double u, double cosine_theta) { /* du/dl, see stop_step() */
@@ -130,6 +158,13 @@ static inline double stop_u_derivative(const stop_sw *sw, double u, double cosin
         return 0.0;
     }
     return sw->W / pow2(sw->S) - 2.0 * u * sw->S_x * cosine_theta / sw->S;
+}
+
+static inline double stop_w_derivative(const stop_sw *sw, double w, double cosine_theta) { /* dw/dl, w = K3 / S^3 (ion.K3), see stop_step() */
+    if(sw->S <= 0.0) {
+        return 0.0;
+    }
+    return -sw->K3 / (sw->S * sw->S * sw->S) - 3.0 * w * sw->S_x * cosine_theta / sw->S;
 }
 
 depth stop_step(const jabs_stop *stop, const jabs_stop *stragg, ion *incident, const sample *sample, depth depth_before, double step) {
@@ -148,7 +183,8 @@ depth stop_step(const jabs_stop *stop, const jabs_stop *stragg, ion *incident, c
     /* Energy E and u = S_variance / S^2 are integrated along the path (l), where S_variance is the energy loss variance (incident->S). Two ions at the same depth with
      * energy difference delta obey d(delta)/dl = -(dS/dE) delta, therefore d(S_variance)/dl = W - 2 (dS/dE) S_variance. Derivative of stopping with respect to energy
      * cancels out from du/dl = W / S^2 - 2 u (dS/dl)_E / S, where (dS/dl)_E is the change of stopping due to concentration gradients (zero in layered samples).
-     * k1...k4 are slopes of energy loss (stopping) at various x (depth) and E. Note convention: positive values, i.e. -dE/dx! */
+     * k1...k4 are slopes of energy loss (stopping) at various x (depth) and E. Note convention: positive values, i.e. -dE/dx! With skewed straggling (stop->skew)
+     * w = K3 / S^3 likewise, the third cumulant of energy obeys d(K3)/dl = -K3_loss - 3 (dS/dE) K3, so dw/dl = -K3_loss / S^3 - 3 w (dS/dl)_E / S. */
     E = incident->E;
     stop_sw sw1;
     stop_sample_sw(stop, stragg, incident, sample, depth_before, E, &sw1);
@@ -184,22 +220,27 @@ depth stop_step(const jabs_stop *stop, const jabs_stop *stragg, ion *incident, c
     }
 
 
-    const double u = incident->S / pow2(k1);
-    double du; /* Mean du/dl over the step */
+    const double u = incident->S / pow2(k1), w = incident->K3 / (k1 * k1 * k1);
+    double du, dw = 0.0; /* Mean du/dl and dw/dl over the step */
     double g1 = stop_u_derivative(&sw1, u, incident->cosine_theta);
+    double f1 = stop_w_derivative(&sw1, w, incident->cosine_theta);
     if(stop->rk4) {
         stop_sw sw2, sw3, sw4;
         stop_sample_sw(stop, stragg, incident, sample, halfdepth, E - (h / 2.0) * k1, &sw2);
         double g2 = stop_u_derivative(&sw2, u + (h / 2.0) * g1, incident->cosine_theta);
+        double f2 = stop_w_derivative(&sw2, w + (h / 2.0) * f1, incident->cosine_theta);
         k2 = sw2.S;
         stop_sample_sw(stop, stragg, incident, sample, halfdepth, E - (h / 2.0) * k2, &sw3);
         double g3 = stop_u_derivative(&sw3, u + (h / 2.0) * g2, incident->cosine_theta);
+        double f3 = stop_w_derivative(&sw3, w + (h / 2.0) * f2, incident->cosine_theta);
         k3 = sw3.S;
         stop_sample_sw(stop, stragg, incident, sample, fulldepth, E - h * k3, &sw4);
         double g4 = stop_u_derivative(&sw4, u + h * g3, incident->cosine_theta);
+        double f4 = stop_w_derivative(&sw4, w + h * f3, incident->cosine_theta);
         k4 = sw4.S;
         stopping = (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
         du = (g1 + 2.0 * g2 + 2.0 * g3 + g4) / 6.0;
+        dw = (f1 + 2.0 * f2 + 2.0 * f3 + f4) / 6.0;
 #ifdef DEBUG
         if(stopping <= 0.0) {
             DEBUGMSG("Stopping is negative: RK4 (k1 = %g, k2 = %g, k3 = %g, k4 = %g) eV/tfu\n",
@@ -211,6 +252,7 @@ depth stop_step(const jabs_stop *stop, const jabs_stop *stragg, ion *incident, c
         stop_sw sw_mid;
         stop_sample_sw(stop, stragg, incident, sample, halfdepth, E - (h / 2.0) * k1, &sw_mid);
         du = stop_u_derivative(&sw_mid, u + (h / 2.0) * g1, incident->cosine_theta);
+        dw = stop_w_derivative(&sw_mid, w + (h / 2.0) * f1, incident->cosine_theta);
     }
 #ifdef DEBUG
     if(stopping <= 0.0) {
@@ -221,6 +263,7 @@ depth stop_step(const jabs_stop *stop, const jabs_stop *stragg, ion *incident, c
     dE = -1.0 * h * stopping; /* Energy change in thickness "h". It is always negative! */
     double stop_end = stop_sample(stop, incident, sample, fulldepth, E + dE);
     incident->S = GSL_MAX_DBL(0.0, u + h * du) * pow2(stop_end);
+    incident->K3 = (w + h * dw) * stop_end * stop_end * stop_end;
     if(stop->ms) {
         double p_ratio = stop_end / k1; /* Energy differences propagate over the step like straggling above */
         incident->ms.P *= p_ratio;
@@ -279,11 +322,12 @@ depth stop_step_adaptive(const jabs_stop *stop, const jabs_stop *stragg, ion *in
         h = GSL_MIN_DBL(h, state->h);
     }
     h = GSL_MAX_DBL(h, STOP_STEP_ABSOLUTE_MINIMUM_STEP);
-    const double u = incident->S / pow2(k1);
-    double k[7], g[7];
+    const double u = incident->S / pow2(k1), w = incident->K3 / (k1 * k1 * k1);
+    double k[7], g[7], f[7];
     k[0] = k1;
     g[0] = stop_u_derivative(&sw[0], u, incident->cosine_theta);
-    double E_new = E, u_new = u;
+    f[0] = stop_w_derivative(&sw[0], w, incident->cosine_theta);
+    double E_new = E, u_new = u, w_new = w;
     depth fulldepth;
     const double h_ctrl = h; /* Step suggested by error control (or initial guess) */
     int boundary = FALSE;
@@ -300,13 +344,15 @@ depth stop_step_adaptive(const jabs_stop *stop, const jabs_stop *stragg, ion *in
         fulldepth.x = boundary ? depth_next.x : depth_before.x + h * incident->cosine_theta;
         int ok = TRUE;
         for(int s = 1; s < 7; s++) {
-            double sk = 0.0, sg = 0.0;
+            double sk = 0.0, sg = 0.0, sf = 0.0;
             for(int j = 0; j < s; j++) {
                 sk += dp_a[s][j] * k[j];
                 sg += dp_a[s][j] * g[j];
+                sf += dp_a[s][j] * f[j];
             }
             E_new = E - h * sk;
             u_new = u + h * sg;
+            w_new = w + h * sf;
             if(E_new <= 0.0) {
                 ok = FALSE;
                 break;
@@ -319,7 +365,8 @@ depth stop_step_adaptive(const jabs_stop *stop, const jabs_stop *stragg, ion *in
             state->n_evals++;
             k[s] = sw[s].S;
             g[s] = stop_u_derivative(&sw[s], u_new, incident->cosine_theta);
-        } /* After the last stage E_new and u_new are the fifth order solution */
+            f[s] = stop_w_derivative(&sw[s], w_new, incident->cosine_theta);
+        } /* After the last stage E_new, u_new and w_new are the fifth order solution */
         double err = 0.0; /* Error relative to tolerance */
         factor = STOP_ADAPTIVE_FACTOR_MIN;
         if(ok) {
@@ -352,6 +399,7 @@ depth stop_step_adaptive(const jabs_stop *stop, const jabs_stop *stragg, ion *in
     }
     const double stop_end = k[6];
     incident->S = GSL_MAX_DBL(0.0, u_new) * pow2(stop_end);
+    incident->K3 = w_new * stop_end * stop_end * stop_end;
     if(stop->ms) { /* See stop_step() */
         double p_ratio = stop_end / k1;
         incident->ms.P *= p_ratio;
@@ -451,6 +499,8 @@ static void stop_range_table_free(stop_range_table *t) {
     free(t->S);
     free(t->Q);
     free(t->dQ);
+    free(t->P);
+    free(t->dP);
     free(t);
 }
 
@@ -486,7 +536,7 @@ static int stop_range_table_matches(const stop_range_table *t, const jabs_stop *
         return FALSE;
     }
     const sample_range *r = &sample->ranges[i_range];
-    if(t->bragg != r->bragg || t->stragg != r->stragg) {
+    if(t->bragg != r->bragg || t->stragg != r->stragg || t->skew != stop->skew) {
         return FALSE;
     }
     const double *c = sample_conc_bin(sample, i_range, 0);
@@ -515,6 +565,7 @@ static stop_range_table *stop_range_table_make(const jabs_stop *stop, const jabs
     t->n_isotopes = sample->n_isotopes;
     t->bragg = sample->ranges[i_range].bragg;
     t->stragg = sample->ranges[i_range].stragg;
+    t->skew = stop->skew;
     t->isotopes = malloc(t->n_isotopes * sizeof(jibal_isotope *));
     t->conc = malloc(t->n_isotopes * sizeof(double));
     if(!t->isotopes || !t->conc) {
@@ -543,6 +594,14 @@ static stop_range_table *stop_range_table_make(const jabs_stop *stop, const jabs
         stop_range_table_free(t);
         return NULL;
     }
+    if(t->skew) {
+        t->P = malloc(n * sizeof(double));
+        t->dP = malloc(n * sizeof(double));
+        if(!t->P || !t->dP) {
+            stop_range_table_free(t);
+            return NULL;
+        }
+    }
     const depth d_mid = {.x = (sample->ranges[i_range].x + sample->ranges[i_range + 1].x) / 2.0, .i = i_range};
     stop_sw sw;
     for(size_t i = 0; i < n; i++) {
@@ -553,14 +612,20 @@ static stop_range_table *stop_range_table_make(const jabs_stop *stop, const jabs
         }
         t->S[i] = sw.S;
         t->dQ[i] = sw.W / (sw.S * sw.S * sw.S);
+        if(t->skew) {
+            t->dP[i] = sw.K3 / pow2(sw.S * sw.S);
+        }
     }
     static const double gl_x[3] = {-0.7745966692414834, 0.0, 0.7745966692414834}; /* sqrt(3/5) */
     static const double gl_w[3] = {5.0 / 9.0, 8.0 / 9.0, 5.0 / 9.0};
     t->R[0] = 0.0;
     t->Q[0] = 0.0;
+    if(t->skew) {
+        t->P[0] = 0.0;
+    }
     for(size_t i = 0; i < n - 1; i++) {
         const double E_mid = (t->E[i] + t->E[i + 1]) / 2.0, half = (t->E[i + 1] - t->E[i]) / 2.0;
-        double sum_R = 0.0, sum_Q = 0.0;
+        double sum_R = 0.0, sum_Q = 0.0, sum_P = 0.0;
         for(int k = 0; k < 3; k++) {
             stop_sample_sw(stop, stragg, p, sample, d_mid, E_mid + half * gl_x[k], &sw);
             if(sw.S < STOP_STEP_MINIMUM_STOPPING) {
@@ -568,9 +633,13 @@ static stop_range_table *stop_range_table_make(const jabs_stop *stop, const jabs
             }
             sum_R += gl_w[k] / sw.S;
             sum_Q += gl_w[k] * sw.W / (sw.S * sw.S * sw.S);
+            sum_P += gl_w[k] * sw.K3 / pow2(sw.S * sw.S);
         }
         t->R[i + 1] = t->R[i] + half * sum_R;
         t->Q[i + 1] = t->Q[i] + half * sum_Q;
+        if(t->skew) {
+            t->P[i + 1] = t->P[i] + half * sum_P;
+        }
     }
     t->n = n;
     t->emax = emax;
@@ -617,12 +686,13 @@ static size_t stop_range_table_index(const stop_range_table *t, double E) { /* I
     return i;
 }
 
-static void stop_range_table_eval(const stop_range_table *t, double E, double *R, double *Q) {
+static void stop_range_table_eval(const stop_range_table *t, double E, double *R, double *Q, double *P) { /* P is zero without skew */
     const size_t i = stop_range_table_index(t, E);
     const double h = t->E[i + 1] - t->E[i];
     const double u = (E - t->E[i]) / h;
     *R = stop_hermite(t->R[i], t->R[i + 1], 1.0 / t->S[i], 1.0 / t->S[i + 1], h, u);
     *Q = stop_hermite(t->Q[i], t->Q[i + 1], t->dQ[i], t->dQ[i + 1], h, u);
+    *P = t->skew ? stop_hermite(t->P[i], t->P[i + 1], t->dP[i], t->dP[i + 1], h, u) : 0.0;
 }
 
 static double stop_range_table_energy(const stop_range_table *t, double R) { /* Inverse of path length R(E), R in [0, R[n - 1]] */
@@ -657,22 +727,26 @@ static int stop_range_table_cross(const jabs_stop *stop, const jabs_stop *stragg
     }
     const depth d_mid = {.x = (sample->ranges[i_range].x + sample->ranges[i_range + 1].x) / 2.0, .i = i_range};
     const double l = (d_next.x - d->x) * p->inverse_cosine_theta; /* Path length to range boundary, positive */
-    double R_in, Q_in;
-    stop_range_table_eval(t, p->E, &R_in, &Q_in);
-    const double u_in = p->S / pow2(stop_sample(stop, p, sample, d_mid, p->E));
+    double R_in, Q_in, P_in;
+    stop_range_table_eval(t, p->E, &R_in, &Q_in, &P_in);
+    const double S_in = stop_sample(stop, p, sample, d_mid, p->E);
+    const double u_in = p->S / pow2(S_in), w_in = p->K3 / (S_in * S_in * S_in); /* w = K3 / S^3: dw/dE = K3_loss / S^4, see stop_step() */
     if(R_in <= l) { /* Stops in this range */
         if(remaining) {
             const depth d_stop = {.x = d->x + R_in * p->cosine_theta, .i = i_range};
             *remaining = stop_remaining_path(p, sample, d_stop);
         }
         p->S = (u_in + Q_in) * pow2(t->S[0]);
+        p->K3 = (w_in - P_in) * t->S[0] * t->S[0] * t->S[0];
         p->E = emin;
         return -1;
     }
     const double E_out = stop_range_table_energy(t, R_in - l);
-    double R_out, Q_out;
-    stop_range_table_eval(t, E_out, &R_out, &Q_out);
-    p->S = GSL_MAX_DBL(0.0, u_in + Q_in - Q_out) * pow2(stop_sample(stop, p, sample, d_mid, E_out));
+    double R_out, Q_out, P_out;
+    stop_range_table_eval(t, E_out, &R_out, &Q_out, &P_out);
+    const double S_out = stop_sample(stop, p, sample, d_mid, E_out);
+    p->S = GSL_MAX_DBL(0.0, u_in + Q_in - Q_out) * pow2(S_out);
+    p->K3 = (w_in + P_out - P_in) * S_out * S_out * S_out;
     p->E = E_out;
     *d = d_next;
     return 1;

@@ -26,6 +26,7 @@ void ion_reset(ion *ion) {
     ion->isotope = NULL;
     ion->E = 0.0;
     ion->S = 0.0;
+    ion->K3 = 0.0;
     ion->Z = 0;
     ion->mass = 0.0;
     ion->theta = 0.0;

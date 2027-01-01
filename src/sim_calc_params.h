@@ -22,6 +22,17 @@
 extern "C" {
 #endif
 
+typedef enum stragg_shape_type {
+    STRAGG_SHAPE_GAUSSIAN = 0,
+    STRAGG_SHAPE_TPND = 1 /* Two-piece normal distribution with the third cumulant of electronic energy loss straggling (skewed), see tpnd.h */
+} stragg_shape_type;
+
+static const jibal_option stragg_shape_option[] = {
+        {"gaussian", STRAGG_SHAPE_GAUSSIAN},
+        {"TPND", STRAGG_SHAPE_TPND},
+        {NULL, 0}
+};
+
 typedef enum ds_reaction_spectra_type {
     DS_REACTION_SPECTRA_INCLUDED = 0, /* Dual scattering is included in reaction spectra (they sum up to the simulated spectrum) */
     DS_REACTION_SPECTRA_SEPARATE = 1, /* Reaction spectra are single scattering only, dual scattering of each reaction is output separately */
@@ -73,6 +84,7 @@ typedef struct sim_calc_params {
     int geostragg; /* Geometric straggling true/false */
     ms_model_type ms; /* Small angle multiple scattering model, MS_MODEL_NONE if disabled */
     ms_screening_type ms_screening; /* Screening length in multiple scattering */
+    stragg_shape_type stragg_shape; /* Shape of electronic energy loss straggling (Gaussian or skewed) */
     int beta_manual; /* Don't calculate exit angle based on detector geometry, use something given by user, true/false */
     int gaussian_accurate; /* If this is FALSE an approximative gaussian CDF is used in convolution of spectra, otherwise function from GSL is used. */
     jabs_stop_step_params incident_stop_params;

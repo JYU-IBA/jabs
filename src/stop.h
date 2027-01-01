@@ -44,6 +44,9 @@ typedef struct stop_range_table { /* Ion in material of constant composition (a 
     double *S; /* Stopping at E */
     double *Q; /* Integral of W/S^3 from emin to E, where W is straggling (energy loss variance per unit path length) */
     double *dQ; /* W/S^3 at E */
+    int skew; /* P and dP are made (jabs_stop.skew) */
+    double *P; /* Integral of K3/S^4 from emin to E, where K3 is the third cumulant of energy loss per unit path length */
+    double *dP; /* K3/S^4 at E */
 } stop_range_table;
 
 typedef struct stop_range_tables { /* Cache of range tables, tables are made when needed */
@@ -59,6 +62,7 @@ typedef struct jabs_stop {
     double stragg_accuracy; /* Exiting ions: relative straggling (variance) error tolerance per step of adaptive steps */
     double emin;
     const ms_model *ms; /* Small angle multiple scattering model, NULL if multiple scattering is not calculated */
+    int skew; /* Third cumulant of the energy loss straggling (stop_sw.K3, ion.K3) is calculated, for skewed straggling */
     stop_range_tables *range_tables; /* Exiting ions cross ranges of constant composition using these tables (when multiple scattering is not calculated) instead of steps, see stop_sample_exit_remaining(). NULL if not used. */
 } jabs_stop;
 
@@ -74,6 +78,7 @@ typedef struct stop_sw {
     double S; /* Stopping */
     double W; /* Straggling (energy loss variance per unit path length) */
     double S_x; /* Derivative of stopping with respect to (perpendicular) depth at constant energy, i.e. due to concentration gradients */
+    double K3; /* Third cumulant of the energy loss per unit path length (jabs_stop.skew, otherwise zero) */
 } stop_sw;
 
 typedef struct stop_adaptive { /* State of adaptive stepping, carried from one step to the next */

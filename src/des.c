@@ -198,6 +198,7 @@ depth des_table_find_depth(const des_table *dt, size_t *i_des, depth depth_prev,
     incident->E = E;
 #endif
     incident->S = des_low->S + frac * S_interval;
+    incident->K3 = des_low->K3 + frac * (des_high->K3 - des_low->K3);
     incident->ms.w = des_low->ms.w + frac * (des_high->ms.w - des_low->ms.w);
     incident->ms.sum_a = des_low->ms.sum_a + frac * (des_high->ms.sum_a - des_low->ms.sum_a);
     incident->ms.sum_b = des_low->ms.sum_b + frac * (des_high->ms.sum_b - des_low->ms.sum_b);
@@ -280,6 +281,7 @@ des_table *des_table_compute(const jabs_stop *stop, const jabs_stop *stragg, con
         des *des = &dt->t[i];
         des->E = ion.E;
         des->S = ion.S;
+        des->K3 = ion.K3;
         des->ms = ion.ms;
         des->flux = ion.flux;
         des->d = d_before;
@@ -316,6 +318,7 @@ des_table *des_table_compute(const jabs_stop *stop, const jabs_stop *stragg, con
 void des_set_ion(const des *des, ion *ion) {
     ion->E = des->E;
     ion->S = des->S;
+    ion->K3 = des->K3;
     ion->ms = des->ms;
     ion->flux = des->flux;
 }
@@ -337,6 +340,7 @@ depth des_next_range(const des_table *dt, ion *incident, depth d) {
     des *des_skip = &(dt->t[i_des_skip]);
     incident->E = des_skip->E; /* TODO: long skips may make E_deriv calculation inaccurate */
     incident->S = des_skip->S;
+    incident->K3 = des_skip->K3;
     incident->ms = des_skip->ms;
     incident->flux = des_skip->flux;
     return des_skip->d;

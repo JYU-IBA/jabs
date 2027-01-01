@@ -1,0 +1,13 @@
+# Skewed straggling (stragg_shape TPND) in a thin layer: 0.1 nm Au under 2 nm Al, 0.1 keV resolution, see docs/simulation.md
+set ion 4He energy 2MeV
+set alpha 0deg
+set det theta 165deg solid 0.31416msr resolution 0.1keV calibration linear slope 0.1keV offset 1790keV channels 700
+set sample Al 12.05tfu density 2.70g/cm3 Au 0.5907tfu density 19.32g/cm3
+set fluence 1
+set simulation accurate
+set nuclear_stopping false
+simulate
+save spectra "stragg_shape_gaussian_out.csv"
+set stragg_shape TPND
+simulate
+save spectra "stragg_shape_tpnd_out.csv"

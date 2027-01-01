@@ -63,6 +63,7 @@ typedef struct ion {
     const jibal_isotope *isotope;
     double E;
     double S;
+    double K3; /* Third cumulant of the energy (skewed straggling, see jabs_stop.skew), negative for energy loss straggling */
     ion_ms ms;
     double flux; /* Fraction of incident beam remaining, i.e. not lost due to (counted) dual scattering */
     double mass;

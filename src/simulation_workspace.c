@@ -263,6 +263,7 @@ sim_workspace *sim_workspace_init(const jibal *jibal, const simulation *sim, con
     ws->stop.rk4 = ws->params->rk4;
     ws->stop.accuracy = ws->params->exiting_stop_accuracy;
     ws->stop.stragg_accuracy = EXITING_STOP_STRAGG_ACCURACY;
+    ws->stop.skew = (ws->params->stragg_shape == STRAGG_SHAPE_TPND);
     ws->stop.emin = ws->emin;
     ws->ms = NULL;
     ws->ms_spread = (ws->params->ms != MS_MODEL_NONE);

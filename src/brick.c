@@ -5,6 +5,7 @@
 #include <gsl/gsl_sf_erf.h>
 #include <gsl/gsl_math.h>
 #include "brick.h"
+#include "tpnd.h"
 #include "defaults.h"
 
 #define BRICK_SQRT_2PI (2.50662827463100050242)
@@ -31,7 +32,9 @@ typedef struct {
     double S_slope; /* Change of width per energy across the brick (dS/dE), when brick is not split */
     int n_sub; /* Number of sub-bricks, zero if brick is not split */
     int degenerate; /* Brick has no width in energy, sub-bricks are gaussians */
+    int skewed; /* Sub-bricks are two-piece normal distributions (tpnd_sub) */
     double S_inv_sub[BRICK_SPLIT_MAX]; /* Inverse of width of each sub-brick */
+    tpnd tpnd_sub[BRICK_SPLIT_MAX];
     double E_low, E_high; /* Energy range where this component (when split) contributes */
 } brick_component;
 
@@ -69,6 +72,8 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
         const double dE_brick = b_high->E - b_low->E;
         const double E_brick_min = GSL_MIN_DBL(b_low->E, b_high->E), E_brick_max = GSL_MAX_DBL(b_low->E, b_high->E);
         brick_component comp[MS_MIX_N];
+        const int skewed = (b_low->K3 != 0.0 || b_high->K3 != 0.0); /* Skewed electronic straggling */
+        double E_skew_low = E_brick_min, E_skew_high = E_brick_max; /* Range of the skewed components */
         for(int k = 0; k < n_comp; k++) {
             brick_component *bc = &comp[k];
             bc->w = ms ? ms_w[k] : 1.0;
@@ -83,7 +88,26 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
             bc->S_slope = (dE_brick != 0.0) ? (S_h - S_l) / dE_brick : 0.0;
             bc->n_sub = 0; /* Zero: the brick is convoluted using different widths at the low and high edges */
             bc->degenerate = (fabs(dE_brick) < BRICK_DEGENERATE_WIDTH * S_min); /* Brick has (practically) no width, it is a gaussian */
-            if(S_min > 0.0 && (bc->degenerate || sigmas_cutoff * fabs(S_h - S_l) > fabs(dE_brick))) {
+            bc->skewed = skewed && S_min > 0.0;
+            if(bc->skewed) {
+                /* Sub-bricks, each with one two-piece normal distribution (variance and third cumulant interpolated to
+                 * its middle): a constant width across a sub-brick needs no correction for the change of width */
+                int n = (int)ceil(fabs(S_h - S_l) / (BRICK_SPLIT_SIGMA_STEP * S_min));
+                bc->n_sub = GSL_MIN_INT(GSL_MAX_INT(n, 1), BRICK_SPLIT_MAX);
+                double s_max = 0.0;
+                /* A constant width across a sub-brick loses the covariance of energy and variance within it */
+                const double k3_cov = 3.0 * (pow2(S_h) - pow2(S_l)) * dE_brick / (12.0 * pow2(bc->n_sub));
+                for(int i_sub = 0; i_sub < bc->n_sub; i_sub++) {
+                    const double t = (i_sub + 0.5) / bc->n_sub;
+                    tpnd_set(&bc->tpnd_sub[i_sub], pow2(S_l) + (pow2(S_h) - pow2(S_l)) * t, b_low->K3 + (b_high->K3 - b_low->K3) * t + k3_cov);
+                    s_max = GSL_MAX_DBL(s_max, tpnd_sigma_max(&bc->tpnd_sub[i_sub]));
+                }
+                const double sigmas = ms ? GSL_MIN_DBL(sigmas_cutoff, sqrt(2.0 * log(GSL_MAX_DBL(bc->w / BRICK_MS_COMPONENT_CUTOFF, 1.0)))) : sigmas_cutoff;
+                bc->E_low = E_brick_min - sigmas * s_max;
+                bc->E_high = E_brick_max + sigmas * s_max;
+                E_skew_low = GSL_MIN_DBL(E_skew_low, bc->E_low);
+                E_skew_high = GSL_MAX_DBL(E_skew_high, bc->E_high);
+            } else if(S_min > 0.0 && (bc->degenerate || sigmas_cutoff * fabs(S_h - S_l) > fabs(dE_brick))) {
                 /* Brick is narrow compared to the change in width. Using different widths at the edges would result in large positive and negative lobes,
                  * so the brick is split into sub-bricks, each convoluted with a single width interpolated (in variance) to the middle of the sub-brick. */
                 int n = (int)ceil(fabs(S_h - S_l) / (BRICK_SPLIT_SIGMA_STEP * S_min));
@@ -104,6 +128,10 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
         } else { /* Energy decreasing as brick number increases */
             E_cutoff_low = b_high->E - S_high;
             E_cutoff_high = b_low->E + S_low;
+        }
+        if(skewed) { /* The wider side of a skewed distribution reaches further */
+            E_cutoff_low = GSL_MIN_DBL(E_cutoff_low, E_skew_low);
+            E_cutoff_high = GSL_MAX_DBL(E_cutoff_high, E_skew_high);
         }
         if(E_cutoff_high < emin) { /* Brick (before convolution) is entirely far below emin. Safe to ignore. */
             continue;
@@ -147,7 +175,14 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
                     for(int i_sub = 0; i_sub < bc->n_sub; i_sub++) {
                         const double S_inv = bc->S_inv_sub[i_sub];
                         const double E_sub_low = b_low->E + dE_sub * i_sub;
-                        if(bc->degenerate) {
+                        if(bc->skewed) {
+                            const tpnd *t = &bc->tpnd_sub[i_sub];
+                            if(bc->degenerate) {
+                                y += tpnd_pdf(t, E - (E_sub_low + dE_sub / 2.0)) / bc->n_sub;
+                            } else {
+                                y += (tpnd_cdf(t, E - E_sub_low, erf_Q) - tpnd_cdf(t, E - E_sub_low - dE_sub, erf_Q)) * b_w_inv;
+                            }
+                        } else if(bc->degenerate) {
                             const double x = (E_sub_low + dE_sub / 2.0 - E) * S_inv;
                             y += exp(-0.5 * x * x) * S_inv / (BRICK_SQRT_2PI * bc->n_sub);
                         } else {

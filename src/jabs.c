@@ -666,6 +666,7 @@ int simulate_reaction(const ion *incident, const depth depth_start, sim_workspac
             }
             b->E = ion_foil.E;
             b->S = ion_foil.S;
+            b->K3 = ion_foil.K3;
             if(b->valid) {
                 b->excess = brick_product_residual_range(&stop_exit, &ion_foil, ws->det->foil, depth_seek(ws->det->foil, ws->det->foil->thickness), emin_exit);
             }
@@ -675,6 +676,7 @@ int simulate_reaction(const ion *incident, const depth depth_start, sim_workspac
         } else {
             b->E = sim_r->p.E;
             b->S = sim_r->p.S;
+            b->K3 = sim_r->p.K3;
             if(b->valid) {
                 b->excess = brick_product_residual_range(&stop_exit, &sim_r->p, sample, depth_seek(sample, sim_r->p.inverse_cosine_theta > 0.0 ? sample->thickness : 0.0), emin_exit);
             }
@@ -694,8 +696,10 @@ int simulate_reaction(const ion *incident, const depth depth_start, sim_workspac
             }
             if(b->valid) { /* Previous brick is not used for anything else, energy spread at the stopped end is replaced */
                 b_prev->S = b->S;
+                b_prev->K3 = b->K3;
             } else {
                 b->S = b_prev->S;
+                b->K3 = b_prev->K3;
                 b->valid = TRUE;
             }
             DEBUGMSG("Brick %zu, reaction products %s exiting the sample. Excess range %g tfu and %g tfu, fraction %g.", i_brick, b_prev->valid ? "stop" : "start", b_valid->excess / C_TFU, b_invalid->excess / C_TFU, exit_fraction);
@@ -1551,6 +1555,7 @@ int simulate_with_ds(sim_workspace *ws) {
             assert(K >= 0.0 && K <= 1.0);
             ion2.E *= K;
             ion2.S *= pow2(K);
+            ion2.K3 *= K * K * K;
             if(ion2.E <= emin) { /* Ions are not transported below emin (e.g. recoils close to 90 deg) */
                 continue;
             }

@@ -389,6 +389,7 @@ void sim_reaction_product_energy_and_straggling(sim_reaction *r, const ion *inci
         assert(incident->E > 1.0 * C_EV && incident->E < 1000.0 * C_MEV);
         r->p.E = incident->E * r->K;
         r->p.S = incident->S * pow2(r->K);
+        r->p.K3 = incident->K3 * r->K * r->K * r->K;
         DEBUGVERBOSEMSG("Product energy %g keV, eloss straggling %g keV FWHM. Calculated using K = %g\n", r->p.E/C_KEV, C_FWHM * sqrt(r->p.S) / C_KEV, r->K);
         return;
     }
@@ -396,6 +397,7 @@ void sim_reaction_product_energy_and_straggling(sim_reaction *r, const ion *inci
     const double epsilon = 0.001*C_KEV;
     double deriv = (reaction_product_energy(r->r, r->theta, incident->E+epsilon) - reaction_product_energy(r->r, r->theta, incident->E-epsilon))/(2.0 * epsilon); /* TODO: this derivative could be solved analytically */
     r->p.S = incident->S * pow2(deriv);
+    r->p.K3 = incident->K3 * deriv * deriv * deriv;
     DEBUGVERBOSEMSG("deriv %g, E_out/E %g, E_out = %g keV, E = %g keV\n", deriv, r->p.E / incident->E, r->p.E/C_KEV, incident->E/C_KEV);
 }
 

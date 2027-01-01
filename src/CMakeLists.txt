@@ -41,7 +41,7 @@ target_include_directories(jabsscript PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(jabsscript PRIVATE "$<$<BOOL:${UNIX}>:m>")
 
 add_library(jabsobjects OBJECT
-        sample.c brick.c ion.c simulation.c reaction.c options.c
+        sample.c brick.c tpnd.c ion.c simulation.c reaction.c options.c
         spectrum.c fit.c fit_params.c rotate.c detector.c jabs.c
         roughness.c  script.c  generic.c message.c aperture.c
         geostragg.c  script_command.c script_session.c script_file.c script_host.c script_props.c script_args.c script_argdef.c script_complete.c script_functions.c lm.c

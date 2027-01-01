@@ -68,6 +68,7 @@ extern "C" {
 #define STOP_STEP_DEPTH_FALLBACK (100.0 * C_TFU) /* If stop step can't be determined using stopping reliable, do a maximum of this */
 #define STOP_STEP_MINIMUM_STOPPING (0.1 * C_EV_TFU) /* Stopping below this is suspicious */
 #define STOP_STEP_ABSOLUTE_MINIMUM_STEP (1.0 * C_TFU) /* In some cases smaller steps are taken, such as when approaching layer boundaries, but otherwise this should be smallest sanity check step. */
+#define STOP_K3_R_NEGLIGIBLE (20.0) /* Skewed straggling: mean T_max / variance of electronic energy loss above which the cutoff of free-electron collisions (< 3e-9 T_max) is neglected */
 #define STOP_RANGE_TABLE_DLNE (0.01) /* Spacing of nodes in ln(E) of range tables of exiting ions (see stop_range_table_make()) */
 #define STOP_LAST_STEP_REMAINDER (0.01) /* Exiting ion is not considered stopped after the last step (to emin) if energy above emin is still larger than this fraction of the step */
 #define BRICKS_DEFAULT (1000)

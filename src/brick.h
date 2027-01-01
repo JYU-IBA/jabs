@@ -34,6 +34,7 @@ typedef struct {
     double S_s; /* Energy loss straggling (after reaction) */
     double E; /* Energy of reaction product (as detected, after detector foil) */
     double S; /* Energy loss straggling (variance) of reaction product */
+    double K3; /* Third cumulant of the energy of the reaction product (electronic straggling), zero: Gaussian */
     double S_geo_x; /* Geometric straggling in "width" direction */
     double S_geo_y; /* Geometric straggling in "height" direction */
     double S_det; /* Detector energy resolution (variance) at E */

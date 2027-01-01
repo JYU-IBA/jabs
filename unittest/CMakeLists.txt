@@ -28,3 +28,6 @@ add_test(NAME check COMMAND check_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY
 add_executable(detector_test detector_test.c)
 target_link_libraries(detector_test PRIVATE jabsobjects)
 add_test(NAME detector COMMAND detector_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+add_executable(tpnd_test tpnd_test.c)
+target_link_libraries(tpnd_test PRIVATE jabsobjects)
+add_test(NAME tpnd COMMAND tpnd_test WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")

@@ -27,6 +27,7 @@ typedef struct {
     depth d; /* Depth */
     double E; /* Energy */
     double S; /* Straggling */
+    double K3; /* Third cumulant of energy (skewed straggling) */
     ion_ms ms; /* Multiple scattering state */
     double flux; /* Fraction of incident beam remaining */
 } des; /* DES = Depth, Energy, Straggling */
