@@ -192,12 +192,20 @@ void script_interp_report(script_interp *in, script_diag *diags) {
     script_diag_free(diags);
 }
 
+static const char *report_filename(const script_interp *in) { /* File of the running code: the function, or eval in a block function */
+    const call_frame *fr = in->frame;
+    if(fr && (!fr->f->block || !in->prog || in->prog == fr->f->src)) {
+        return fr->f->filename;
+    }
+    return in->prog ? in->prog->filename : NULL;
+}
+
 static void vreport(script_interp *in, script_diag_severity sev, script_loc loc, const char *fmt, va_list ap) {
     char msg[1024];
     vsnprintf(msg, sizeof(msg), fmt, ap);
 
     script_diag *d = NULL;
-    const char *filename = in->frame ? in->frame->f->filename : (in->prog ? in->prog->filename : NULL);
+    const char *filename = report_filename(in);
     script_diag_add(&d, sev, filename, loc, "%s", msg);
     script_interp_report(in, d);
 }
@@ -2166,7 +2174,7 @@ static int eval_ns_script(script_interp *in, const script_expr *e, script_value 
         return -1;
     }
     if(strcmp(member, "file") == 0) {
-        const char *filename = in->frame ? in->frame->f->filename : (in->prog ? in->prog->filename : NULL);
+        const char *filename = report_filename(in);
         *out = script_value_string(filename ? filename : "");
     } else if(strcmp(member, "line") == 0) {
         *out = script_value_dimensionless(e->loc.line);
@@ -3637,6 +3645,9 @@ static script_exec_status exec_loop_body(script_interp *in, const script_stmt *b
 
 static int loop_assign(script_interp *in, const script_stmt *s, var_entry **ve, unsigned long *gen, script_value *v);
 
+static script_program *parse_checked(script_interp *in, const char *text, size_t len, const char *filename, script_diag *diags, int body);
+static script_exec_status run_program(script_interp *in, const script_program *prog, int keep_frame);
+
 static script_exec_status exec_for_range(script_interp *in, const script_stmt *s) {
     script_value vs, ve, vstep;
     script_quantity qs, qe, qstep = {.value = 1.0, .dim = SCRIPT_DIM_INIT_NONE};
@@ -4022,7 +4033,14 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
             script_value_free(&v);
             char name[64];
             snprintf(name, sizeof(name), "eval at line %i", s->loc.line);
-            script_exec_status st = script_interp_run_string(in, str, strlen(str), name);
+            script_exec_status st;
+            if(in->frame) { /* In the function: its parameters and locals */
+                script_program *prog = parse_checked(in, str, strlen(str), name, NULL, 1);
+                st = prog ? run_program(in, prog, 1) : SCRIPT_EXEC_ERROR;
+                script_program_free(prog);
+            } else {
+                st = script_interp_run_string(in, str, strlen(str), name);
+            }
             free(str);
             return st;
         }
@@ -4050,6 +4068,13 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
             }
             return SCRIPT_EXEC_RETURN;
         case SCRIPT_STMT_GLOBAL: /* Declaration, see block_names_cb() */
+            for(size_t i = 0; in->frame && i < s->n_names; i++) {
+                if(!frame_is_global(in->frame, s->names[i])) { /* Only in eval: globals are known when the function is defined */
+                    script_interp_error(in, s->loc, "\"global %s\" must be in the function itself, not in eval", s->names[i]);
+                    return SCRIPT_EXEC_ERROR;
+                }
+            }
+            return SCRIPT_EXEC_OK;
         case SCRIPT_STMT_LABEL:
             return SCRIPT_EXEC_OK;
         case SCRIPT_STMT_JUMP: /* The parser checked that a block around has the target */
@@ -4091,7 +4116,7 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
     return SCRIPT_EXEC_OK;
 }
 
-script_exec_status script_interp_run_program(script_interp *in, const script_program *prog) {
+static script_exec_status run_program(script_interp *in, const script_program *prog, int keep_frame) { /* keep_frame: eval in a function, in its frame */
     if(!in || !prog) {
         return SCRIPT_EXEC_ERROR;
     }
@@ -4106,7 +4131,9 @@ script_exec_status script_interp_run_program(script_interp *in, const script_pro
     in->prog = prog;
     in->depth++;
     in->loop_depth = 0; /* break/continue do not cross program boundaries */
-    in->frame = NULL; /* Loaded scripts and eval run at the top level, also from a function */
+    if(!keep_frame) {
+        in->frame = NULL; /* Loaded scripts run at the top level, also from a function */
+    }
     script_exec_status st = exec(in, prog->body);
     in->frame = frame_old;
     if(st == SCRIPT_EXEC_BREAK || st == SCRIPT_EXEC_CONTINUE) {
@@ -4119,8 +4146,12 @@ script_exec_status script_interp_run_program(script_interp *in, const script_pro
     return st;
 }
 
-static script_program *parse_checked(script_interp *in, const char *text, size_t len, const char *filename, script_diag *diags) { /* NULL if errors (reported) */
-    script_program *prog = script_parse(text, len, filename, &diags);
+script_exec_status script_interp_run_program(script_interp *in, const script_program *prog) {
+    return run_program(in, prog, 0);
+}
+
+static script_program *parse_checked(script_interp *in, const char *text, size_t len, const char *filename, script_diag *diags, int body) { /* NULL if errors (reported). body: as a function body (eval in a function) */
+    script_program *prog = body ? script_parse_function_body(text, len, filename, &diags) : script_parse(text, len, filename, &diags);
     if(!prog) {
         script_diag_free(diags);
         return NULL;
@@ -4145,7 +4176,7 @@ script_exec_status script_interp_run_string(script_interp *in, const char *text,
         in->top_stmt = NULL;
         in->error_line = 0;
     }
-    script_program *prog = parse_checked(in, text, len, filename, diags);
+    script_program *prog = parse_checked(in, text, len, filename, diags, 0);
     if(!prog) {
         return SCRIPT_EXEC_ERROR;
     }
@@ -4362,7 +4393,7 @@ static script_exec_status exec_import(script_interp *in, const script_stmt *s) {
     in->n_args = 0;
     in->i_arg = 0;
     in->module = m; /* Also checked in its scope */
-    script_program *prog = parse_checked(in, text, len, file, NULL);
+    script_program *prog = parse_checked(in, text, len, file, NULL, 0);
     script_exec_status st = prog ? script_interp_run_program(in, prog) : SCRIPT_EXEC_ERROR;
     in->module = outer;
     in->args = args_caller;
@@ -4575,6 +4606,9 @@ void script_names_free(script_names *n) {
 }
 
 int script_names_known(script_interp *in, const script_names *n, const char *name) {
+    if(!(n && n->isolated) && in && frame_var(in->frame, name)) { /* eval in a function */
+        return 1;
+    }
     if((!(n && n->isolated) && script_interp_var_get(in, name)) || is_ns_root(in, name) || strcmp(name, "true") == 0 || strcmp(name, "false") == 0) {
         return 1;
     }

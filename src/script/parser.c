@@ -1715,7 +1715,7 @@ static void check_labels_block(parser *p, const script_stmt *block, const label_
     }
 }
 
-script_program *script_parse(const char *text, size_t len, const char *filename, script_diag **diags) {
+static script_program *parse_program(const char *text, size_t len, const char *filename, script_diag **diags, int in_function) {
     script_program *prog = calloc(1, sizeof(script_program));
     if(!prog) {
         return NULL;
@@ -1723,7 +1723,7 @@ script_program *script_parse(const char *text, size_t len, const char *filename,
     prog->text = substr_dup(text ? text : "", text ? len : 0);
     prog->len = text ? len : 0;
     prog->filename = filename ? substr_dup(filename, strlen(filename)) : NULL;
-    parser p = {.filename = prog->filename, .diags = diags};
+    parser p = {.filename = prog->filename, .diags = diags, .in_function = in_function};
     script_lexer_init(&p.lx, prog->text, prog->len);
     script_loc start = {0, 0, 1, 1};
     prog->body = parse_block_body(&p, start, 0);
@@ -1736,4 +1736,12 @@ script_program *script_parse(const char *text, size_t len, const char *filename,
     }
     parser_free(&p);
     return prog;
+}
+
+script_program *script_parse(const char *text, size_t len, const char *filename, script_diag **diags) {
+    return parse_program(text, len, filename, diags, 0);
+}
+
+script_program *script_parse_function_body(const char *text, size_t len, const char *filename, script_diag **diags) {
+    return parse_program(text, len, filename, diags, 1);
 }

@@ -985,6 +985,7 @@ static void test_modules(void) {
     write_text(dir, "badfile.jbs", "file = 1\n");
     write_text(dir, "err.jbs", "y = 1\nfail\n");
     write_text(lib, "libmod.jbs", "v = 7\n");
+    write_text(dir, "evalmod.jbs", "eval \"a = 1\"\nfunction f() = {\n    eval \"w = 3\"\n    return w\n}\n");
     test_host h;
     script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty};
     memset(&h, 0, sizeof(h));
@@ -993,6 +994,10 @@ static void test_modules(void) {
     CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "5 15 20 2 2 1\n3\n");
     CHECK_STR(h.cmds, "cmd here\n"); /* The module runs once, commands too */
+    free(script);
+    script = str_printf("import \"%s/evalmod.jbs\"\nprint evalmod.a, evalmod.f(), exists(\"a\"), exists(\"w\")\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK); /* eval in a module makes variables of the module, in its functions locals */
+    CHECK_STR(h.out, "1 3 0 0\n");
     free(script);
     char full[4096];
     char *foo_path = str_printf("%s/foo.jbs", dir);
@@ -1129,7 +1134,7 @@ static void test_modules(void) {
     free(script);
     free(bin);
     script_interp_free(in);
-    const char *names[] = {"foo.jbs", "main.jbs", "a.jbs", "b.jbs", "nested.jbs", "badfile.jbs", "err.jbs", "lines.txt", "bytes.bin", "lib/libmod.jbs", "lib/foo.jbs"};
+    const char *names[] = {"foo.jbs", "main.jbs", "a.jbs", "b.jbs", "nested.jbs", "badfile.jbs", "err.jbs", "lines.txt", "bytes.bin", "evalmod.jbs", "lib/libmod.jbs", "lib/foo.jbs"};
     for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         char *path = str_printf("%s/%s", dir, names[i]);
         unlink(path);
@@ -1163,6 +1168,23 @@ static void test_caches(void) { /* Names resolved once and cached in expressions
     /* Locals: a global is read until a local of the same name is assigned, undefine, eval, loops, recursion */
     CHECK(run(&h, in, "x = 5\nfunction h1() = {\n    y = x\n    x = 1\n    z = x\n    undefine x\n    return [y, z, x]\n}\nprint h1(), x\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "[5, 1, 5] 5\n");
+    CHECK(run(&h, in, "function h2() = {\n    eval \"w = 3\"\n    w += 1\n    return w\n}\nprint h2(), exists(\"w\")\n") == SCRIPT_EXEC_OK); /* eval in a function: w is a local */
+    CHECK_STR(h.out, "4 0\n");
+    /* eval in a function runs in it: parameters and locals, new names are locals, globals need "global" in the function */
+    CHECK(run(&h, in, "function e1(p) = {\n    x = 5\n    eval \"print x + p\"\n    eval \"x = 2\"\n    eval \"c = 1\"\n    eval \"c += x\"\n    return c\n}\nprint e1(1), e1(1), exists(\"c\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "6\n6\n3 3 0\n");
+    CHECK(run(&h, in, "gg = 1\nfunction e2() = {\n    global gg\n    eval \"gg = 5\"\n    eval \"return gg + 1\"\n    return 0\n}\nprint e2(), gg\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "6 5\n");
+    const char *bad_eval[][2] = {
+        {"function e3() = {\n    eval \"global q\"\n    return 0\n}\nx = e3()\n", "\"global q\" must be in the function itself, not in eval"},
+        {"function e3() = {\n    eval \"z() = 1\"\n    return 0\n}\nx = e3()\n", "functions can not be defined inside a function"},
+        {"function e3() = {\n    eval \"import foo\"\n    return 0\n}\nx = e3()\n", "\"import\" in a function"},
+        {"function e3() = {\n    eval \"y = nothere\"\n    return 0\n}\nx = e3()\n", "eval at line 2:1:5: error: undefined variable \"nothere\""},
+    };
+    for(size_t i = 0; i < sizeof(bad_eval) / sizeof(bad_eval[0]); i++) {
+        CHECK(run(&h, in, bad_eval[i][0]) == SCRIPT_EXEC_ERROR);
+        check_diag(&h, bad_eval[i][0], bad_eval[i][1]);
+    }
     CHECK(run(&h, in, "function fact(n) = {\n    if(n <= 1) {\n        return 1\n    }\n    return n*fact(n - 1)\n}\nfunction h3() = {\n    s = 0\n    do for [i = 1:4] {\n        s += i\n    }\n    do for [i in [10, 20]] {\n        s += i\n    }\n    return [s, i, fact(5)]\n}\nprint h3()\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "[40, 20, 120]\n");
     CHECK(run(&h, in, "g2 = 1\nfunction h4() = {\n    global g2\n    g2 = 2\n    return g2\n}\nprint h4(), g2\n") == SCRIPT_EXEC_OK);

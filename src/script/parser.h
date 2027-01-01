@@ -23,6 +23,7 @@ extern "C" {
 
 /* Returns a (possibly partial) program even on errors, which are appended to diags */
 script_program *script_parse(const char *text, size_t len, const char *filename, script_diag **diags);
+script_program *script_parse_function_body(const char *text, size_t len, const char *filename, script_diag **diags); /* As in a function block (eval in a function): return and global, no function definitions or import */
 
 /* Parses text[start, end), line and col are those of text[start] */
 script_expr *script_parse_expression(const char *text, size_t start, size_t end, int line, int col, const char *filename, script_diag **diags);
