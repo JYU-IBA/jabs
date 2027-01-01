@@ -191,13 +191,13 @@ const char *script_scope_find(const script_scope *sc, const char *name) {
 }
 
 int script_name_is_internal(const char *name) {
-    return strchr(name, '@') != NULL;
+    return strchr(name, SCRIPT_LOCAL_MARK) != NULL;
 }
 
-static void internal_names_strip(char *msg) { /* "x@1f.2" is shown as "x" */
+static void internal_names_strip(char *msg) { /* Internal names of local variables are shown as written */
     char *w = msg;
     for(const char *r = msg; *r;) {
-        if(*r == '@' && r > msg && (isalnum((unsigned char)r[-1]) || r[-1] == '_') && isxdigit((unsigned char)r[1])) {
+        if(*r == SCRIPT_LOCAL_MARK) {
             r++;
             while(isxdigit((unsigned char)*r)) {
                 r++;

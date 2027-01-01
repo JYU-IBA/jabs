@@ -66,7 +66,7 @@ static void add_variables(cctx *cc) {
         const char * const *list;
         size_t n = script_names_list(names, &list);
         for(size_t i = 0; i < n; i++) {
-            const char *at = strchr(list[i], '@'); /* Local variable, "x@1f.2" is x */
+            const char *at = strchr(list[i], SCRIPT_LOCAL_MARK); /* Local variable: its name as written */
             if(at) {
                 char *w = strndup(list[i], (size_t)(at - list[i]));
                 add(cc, w);

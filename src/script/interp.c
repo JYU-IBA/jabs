@@ -237,6 +237,12 @@ void script_interp_warning(script_interp *in, script_loc loc, const char *fmt, .
     va_end(ap);
 }
 
+static void vreport_note(script_interp *in, script_loc loc, const char *usage) {
+    script_diag *d = NULL;
+    script_diag_add(&d, SCRIPT_DIAG_NOTE, report_filename(in), loc, "usage: %s", usage);
+    script_interp_report(in, d);
+}
+
 /* Variables */
 
 static unsigned hash_str(const char *s) {
@@ -346,9 +352,9 @@ int script_interp_var_set(script_interp *in, const char *name, const script_valu
     if(!name || !*name || !script_is_ident_start(*name)) {
         return -1;
     }
-    int internal = 0; /* Local variable of a block: "x@1f.2" */
+    int internal = 0; /* Local variable of a block (internal name) */
     for(const char *c = name; *c; c++) {
-        if(*c == '@' && !internal) {
+        if(*c == SCRIPT_LOCAL_MARK && !internal) {
             internal = 1;
         } else if(!script_is_ident_char(*c) && !(internal && *c == '.')) {
             return -1;
@@ -1959,6 +1965,7 @@ typedef struct ftable_entry { /* Function by name: special form, host function (
     const char *name; /* NULL: empty */
     unsigned hash;
     int special; /* 1: assert, 2: err, 3: result */
+    const builtin_def *form; /* Special form: its arguments and usage */
     const func_entry *host;
     const builtin_def *builtin;
 } ftable_entry;
@@ -1999,8 +2006,64 @@ static void ftable_init(script_interp *in) {
         ftable_add(in, b->name)->builtin = b;
     }
     for(const builtin_def *b = special_forms; b->name; b++) {
-        ftable_add(in, b->name)->special = strcmp(b->name, "assert") == 0 ? 1 : (strcmp(b->name, "err") == 0 ? 2 : 3);
+        ftable_entry *sl = ftable_add(in, b->name);
+        sl->special = strcmp(b->name, "assert") == 0 ? 1 : (strcmp(b->name, "err") == 0 ? 2 : 3);
+        sl->form = b;
     }
+}
+
+static const ftable_entry *ftable_find(const script_interp *in, const char *name);
+
+static int call_signature(const script_interp *in, const char *name, int *n_min, int *n_max, const char **usage) { /* Special form, host or built-in function: 1 if found */
+    const ftable_entry *sl = in ? ftable_find(in, name) : NULL;
+    if(!sl) {
+        return 0;
+    }
+    if(sl->special) {
+        *n_min = sl->form->n_min;
+        *n_max = sl->form->n_max;
+        *usage = sl->form->usage;
+    } else if(sl->host) {
+        *n_min = sl->host->n_min;
+        *n_max = sl->host->n_max;
+        *usage = sl->host->usage;
+    } else if(sl->builtin) {
+        *n_min = sl->builtin->n_min;
+        *n_max = sl->builtin->n_max;
+        *usage = sl->builtin->usage;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+static int args_count_wrong(int n_min, int n_max, size_t n) {
+    return (int)n < n_min || (n_max >= 0 && (int)n > n_max);
+}
+
+static void args_count_message(char *buf, size_t size, const char *name, int n_min, int n_max, size_t n) { /* "function f takes at least 2 arguments, 1 given" */
+    if(n_min == n_max) {
+        snprintf(buf, size, "function %s takes %i argument%s, %zu given", name, n_min, n_min == 1 ? "" : "s", n);
+    } else if(n_max < 0) {
+        snprintf(buf, size, "function %s takes at least %i argument%s, %zu given", name, n_min, n_min == 1 ? "" : "s", n);
+    } else {
+        snprintf(buf, size, "function %s takes %i %s %i arguments, %zu given", name, n_min, n_max == n_min + 1 ? "or" : "to", n_max, n);
+    }
+}
+
+static int args_count_check(script_interp *in, const script_expr *e) { /* Of a call of a special form, host or built-in function at run time: error with usage */
+    int n_min, n_max;
+    const char *usage;
+    if(!call_signature(in, e->name, &n_min, &n_max, &usage) || !args_count_wrong(n_min, n_max, e->n_args)) {
+        return 0;
+    }
+    char msg[256];
+    args_count_message(msg, sizeof(msg), e->name, n_min, n_max, e->n_args);
+    script_interp_error(in, e->loc, "%s", msg);
+    if(usage) {
+        vreport_note(in, e->loc, usage);
+    }
+    return -1;
 }
 
 static const ftable_entry *ftable_find(const script_interp *in, const char *name) {
@@ -3051,8 +3114,7 @@ static int uncertainty_of(script_interp *in, const script_expr *e, script_value 
 
 static int eval_uncertainty(script_interp *in, const script_expr *e, script_value *out) { /* err(expr): expr is evaluated by the host, many times */
     *out = script_value_none();
-    if(e->n_args != 1) {
-        script_interp_error(in, e->loc, "function err takes 1 argument, %zu given", e->n_args);
+    if(args_count_check(in, e)) {
         return -1;
     }
     if(check_pure(in, e->args[0], e->loc, "err")) {
@@ -3067,8 +3129,7 @@ static int is_builtin_function(const script_interp *in, const char *name) { /* S
 
 static int eval_result(script_interp *in, const script_expr *e, script_value *out) { /* result(expr[, unit]) = pm(expr, err(expr)[, unit]) */
     *out = script_value_none();
-    if(e->n_args < 1 || e->n_args > 2) {
-        script_interp_error(in, e->loc, "wrong number of arguments (%zu) for function result", e->n_args);
+    if(args_count_check(in, e)) {
         return -1;
     }
     if(check_pure(in, e->args[0], e->loc, "result")) {
@@ -3114,7 +3175,17 @@ static script_exec_status exec_block_call(script_interp *in, const user_func *f)
 static int eval_user_call(script_interp *in, const script_expr *e, user_func *f, script_value *out, int value_needed) {
     *out = script_value_none();
     if(e->n_args != f->n_params) {
-        script_interp_error(in, e->loc, "function %s takes %zu argument%s, %zu given", f->qname ? f->qname : f->name, f->n_params, f->n_params == 1 ? "" : "s", e->n_args);
+        const char *fname = f->qname ? f->qname : f->name;
+        script_interp_error(in, e->loc, "function %s takes %zu argument%s, %zu given", fname, f->n_params, f->n_params == 1 ? "" : "s", e->n_args);
+        char usage[256];
+        int len = snprintf(usage, sizeof(usage), "%s(", fname);
+        for(size_t i = 0; i < f->n_params && len > 0 && (size_t)len < sizeof(usage); i++) {
+            len += snprintf(usage + len, sizeof(usage) - (size_t)len, "%s%s", i ? ", " : "", f->params[i]);
+        }
+        if(len > 0 && (size_t)len < sizeof(usage) - 1) {
+            strcat(usage, ")");
+            vreport_note(in, e->loc, usage);
+        }
         return -1;
     }
     if(in->call_depth >= CALL_DEPTH_MAX) {
@@ -3195,8 +3266,7 @@ static int eval_truth(script_interp *in, const script_expr *e, int *t);
 
 static int eval_assert(script_interp *in, const script_expr *e, script_value *out) { /* assert(condition [, message]) */
     *out = script_value_none();
-    if(e->n_args < 1 || e->n_args > 2) {
-        script_interp_error(in, e->loc, "wrong number of arguments (%zu) for function assert", e->n_args);
+    if(args_count_check(in, e)) {
         return -1;
     }
     int t;
@@ -3282,13 +3352,8 @@ static int eval_call(script_interp *in, const script_expr *e, script_value *out)
         script_interp_error(in, e->loc, "unknown function \"%s\"", e->name);
         return -1;
     }
-    if((int)e->n_args < n_min || (n_max >= 0 && (int)e->n_args > n_max)) {
-        if(n_min == n_max) {
-            script_interp_error(in, e->loc, "function %s takes %i argument%s, %zu given", e->name, n_min, n_min == 1 ? "" : "s", e->n_args);
-        } else {
-            script_interp_error(in, e->loc, "wrong number of arguments (%zu) for function %s", e->n_args, e->name);
-        }
-        return -1;
+    if(args_count_wrong(n_min, n_max, e->n_args)) {
+        return args_count_check(in, e);
     }
     script_value *args = calloc(e->n_args ? e->n_args : 1, sizeof(script_value));
     int r = 0;
@@ -4702,7 +4767,9 @@ static void names_collect_expr(script_names *n, const script_expr *e) { /* exist
 static void names_add_func(script_names *n, const char *name, size_t n_params) {
     for(size_t i = 0; i < n->n_funcs; i++) {
         if(strcmp(n->funcs[i], name) == 0) {
-            n->n_params[i] = n_params; /* The last definition */
+            if(n->n_params[i] != n_params) {
+                n->n_params[i] = SIZE_MAX; /* Defined again with other parameters: calls are not checked */
+            }
             return;
         }
     }
@@ -4985,7 +5052,7 @@ static void names_check_modules(names_check *nc, const script_expr *e, int membe
                 script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, e->loc, "%s() is private in module %s", e->name, m->name);
             } else if(i == m->members->n_funcs) {
                 script_diag_add(nc->diags, sev, nc->filename, e->loc, "module %s has no function \"%s\"", m->name, e->name);
-            } else if(m->members->n_params[i] != e->n_args) {
+            } else if(m->members->n_params[i] != SIZE_MAX && m->members->n_params[i] != e->n_args) {
                 script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, e->loc, "function %s.%s takes %zu argument%s, %zu given", m->name, e->name,
                                 m->members->n_params[i], m->members->n_params[i] == 1 ? "" : "s", e->n_args);
             }
@@ -5005,8 +5072,40 @@ static void names_check_modules(names_check *nc, const script_expr *e, int membe
     }
 }
 
+static void names_check_calls(names_check *nc, const script_expr *e) { /* Numbers of arguments */
+    if(!e) {
+        return;
+    }
+    if(e->kind == SCRIPT_EXPR_CALL && !e->a && e->name) {
+        int n_min, n_max;
+        const char *usage = NULL;
+        int known = call_signature(nc->in, e->name, &n_min, &n_max, &usage);
+        for(size_t i = 0; !known && nc->names && i < nc->names->n_funcs; i++) {
+            if(strcmp(nc->names->funcs[i], e->name) == 0 && nc->names->n_params[i] != SIZE_MAX) {
+                n_min = n_max = (int)nc->names->n_params[i];
+                known = 1;
+            }
+        }
+        if(known && args_count_wrong(n_min, n_max, e->n_args)) {
+            char msg[256];
+            args_count_message(msg, sizeof(msg), e->name, n_min, n_max, e->n_args);
+            script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, e->loc, "%s", msg);
+            if(usage) {
+                script_diag_add(nc->diags, SCRIPT_DIAG_NOTE, nc->filename, e->loc, "usage: %s", usage);
+            }
+        }
+    }
+    names_check_calls(nc, e->a);
+    names_check_calls(nc, e->b);
+    names_check_calls(nc, e->c);
+    for(size_t i = 0; i < e->n_args; i++) {
+        names_check_calls(nc, e->args[i]);
+    }
+}
+
 static void names_check_expr(names_check *nc, const script_expr *e) {
     names_check_modules(nc, e, 0);
+    names_check_calls(nc, e);
     const script_expr *bad = script_ns_bad(e);
     if(bad) {
         script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, bad->loc, "use script.file, script.line or script.function");

@@ -1686,7 +1686,7 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
         for(size_t i = 0; i < n; i++) {
             if(!fail) {
                 char internal[256];
-                snprintf(internal, sizeof(internal), "%.200s@%lx.%zx", names[i], (unsigned long)(p->id >> 4), p->n_ilocals++);
+                snprintf(internal, sizeof(internal), "%.200s%c%lx.%zx", names[i], SCRIPT_LOCAL_MARK, (unsigned long)(p->id >> 4), p->n_ilocals++);
                 block->locals = realloc(block->locals, sizeof(char *) * (block->n_locals + 1));
                 block->ilocals = realloc(block->ilocals, sizeof(char *) * (block->n_locals + 1));
                 block->locals[block->n_locals] = names[i];

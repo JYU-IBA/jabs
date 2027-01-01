@@ -1535,6 +1535,20 @@ static void test_jumps(void) {
     script_interp_free(in);
 }
 
+static void test_args_count(void) { /* Errors give the numbers of arguments and usage */
+    test_host h;
+    script_interp *in = th_new(&h);
+    CHECK(run(&h, in, "x = append([1])\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "append", "function append takes at least 2 arguments, 1 given");
+    check_diag(&h, "append", "usage: append(l, x, ...)");
+    CHECK(run(&h, in, "x = result(1, 2, 3)\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "result", "function result takes 1 or 2 arguments, 3 given");
+    CHECK(run(&h, in, "function f(a, b) = {\n  return a\n}\neval \"x = f(1)\"\n") == SCRIPT_EXEC_ERROR); /* eval: not checked before running */
+    check_diag(&h, "user function", "function f takes 2 arguments, 1 given");
+    check_diag(&h, "user function", "usage: f(a, b)");
+    script_interp_free(in);
+}
+
 static void test_locals(void) { /* local x: a variable of the block around until its end */
     test_host h;
     script_interp *in = th_new(&h);
@@ -1556,7 +1570,7 @@ static void test_locals(void) { /* local x: a variable of the block around until
     const char **names;
     size_t n = script_interp_var_names(in, &names);
     for(size_t i = 0; i < n; i++) {
-        CHECK(strchr(names[i], '@') == NULL); /* Removed also after an error */
+        CHECK(strchr(names[i], SCRIPT_LOCAL_MARK) == NULL); /* Removed also after an error */
     }
     free(names);
     CHECK(run(&h, in, "do for [i = 1:3] {\n  local k = i\n  if(i == 2) { break }\n}\nprint exists(\"k\")\n") == SCRIPT_EXEC_OK);
@@ -1567,7 +1581,9 @@ static void test_locals(void) { /* local x: a variable of the block around until
     check_diag(&h, "local a twice", "\"a\" is already a local variable of this block");
     CHECK(run(&h, in, "if(1) {\n  local u = 1 m + 1\n}\n") == SCRIPT_EXEC_ERROR);
     check_diag(&h, "internal name", "incompatible dimensions");
-    CHECK(strchr(h.diags, '@') == NULL);
+    CHECK(strchr(h.diags, SCRIPT_LOCAL_MARK) == NULL);
+    CHECK(run(&h, in, "assert(0, \"data@de.txt foo@bar\")\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "text with @", "data@de.txt foo@bar"); /* Only internal names are changed in messages */
     script_interp_free(in);
 }
 
@@ -1584,6 +1600,7 @@ int main(void) {
     test_functions();
     test_jumps();
     test_locals();
+    test_args_count();
     test_lists();
     test_packed_lists();
     test_records();

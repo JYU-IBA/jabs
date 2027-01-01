@@ -126,9 +126,11 @@ typedef struct script_stmt {
     int incr; /* ASSIGN: 1 for x++, -1 for x-- (value is x + 1 or x - 1), 0 otherwise */
     int is_private; /* ASSIGN, FUNCTION, FUNCTION_BLOCK: private x = 1, private function f() = { } */
     char **locals; /* BLOCK: local variables declared in it (as written), in order. COMMAND: those visible (words are parsed later). */
-    char **ilocals; /* BLOCK, COMMAND: their internal names (e.g. "x@1f.2"), used in place of the names */
+    char **ilocals; /* BLOCK, COMMAND: their internal names (name, SCRIPT_LOCAL_MARK, hex serials "1f.2"), used in place of the names */
     size_t n_locals; /* BLOCK, COMMAND; LOCAL: index of its first name in the locals of its block */
 } script_stmt;
+
+#define SCRIPT_LOCAL_MARK '\x1f' /* Separates the name of a local variable from its serial in its internal name, not in text of scripts */
 
 typedef struct script_scope { /* Blocks with local variables, innermost first */
     const script_stmt *block;

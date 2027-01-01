@@ -44,6 +44,13 @@ static const check_case cases[] = {
     {"if(1) {\n    local a, a\n}\n", "\"a\" is already a local variable of this block", 0},
     {"function f() = {\n    local a\n    global a\n}\n", "\"a\" is a local variable, it can not be global", 0},
     {"local\n", "a variable name (local x, y or local x = 1)", 0},
+    {"x = append([1])\n", "function append takes at least 2 arguments, 1 given", 0}, /* Numbers of arguments */
+    {"x = append([1])\n", "usage: append(l, x, ...)", 0},
+    {"x = sqrt(1, 2)\n", "function sqrt takes 1 argument, 2 given", 0},
+    {"assert(1, \"a\", \"b\")\n", "function assert takes 1 or 2 arguments, 3 given", 0},
+    {"print err()\n", "usage: err(expression)", 0},
+    {"f(a, b) = a + b\nprint f(1)\n", "function f takes 2 arguments, 1 given", 0},
+    {"g(x) = x\ng(x, y) = x\nprint g(1), g(1, 2)\n", NULL, 0}, /* Defined again with other parameters: not checked */
     {"import foo\nprint foo.x, foo.bar(1), foo.file, foo.n\nfoo.bar(2)\n", NULL, 0},
     {"import foo\nprint foo.y\n", "module foo has no variable \"y\"", 0},
     {"import foo\nprint foo.bar(1, 2)\n", "function foo.bar takes 1 argument, 2 given", 0},
