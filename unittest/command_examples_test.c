@@ -71,6 +71,29 @@ static int check_highlight(void) { /* Keywords also directly followed by "(" */
     return fails;
 }
 
+static int check_highlight_memory(script_session *s) { /* Words of commands are variables if known, also from memory (the last run), checks are as in a fresh run */
+    const char *text = "set det theta th\n";
+    script_analysis *before = script_analyze(s, text, strlen(text), "test", 1);
+    script_value th = script_value_dimensionless(1.0);
+    script_interp_var_set(s->interp, "th", &th);
+    script_analysis *mem = script_analyze(s, text, strlen(text), "test", 1);
+    script_interp_vars_clear(s->interp);
+    script_analysis *after = script_analyze(s, text, strlen(text), "test", 1);
+    int fails = 0;
+    if(!before || !mem || !after || has_span(before, 14, 2, SCRIPT_HL_VARIABLE) || !has_span(mem, 14, 2, SCRIPT_HL_VARIABLE) || has_span(after, 14, 2, SCRIPT_HL_VARIABLE)) {
+        fprintf(stderr, "\"th\" in \"%s\" is highlighted as a variable only when it is in memory\n", text);
+        fails++;
+    }
+    if(before && mem && script_diag_count(before->diags, SCRIPT_DIAG_ERROR) + script_diag_count(before->diags, SCRIPT_DIAG_WARNING) != script_diag_count(mem->diags, SCRIPT_DIAG_ERROR) + script_diag_count(mem->diags, SCRIPT_DIAG_WARNING)) {
+        fprintf(stderr, "checks of \"%s\" depend on memory\n", text);
+        fails++;
+    }
+    script_analysis_free(before);
+    script_analysis_free(mem);
+    script_analysis_free(after);
+    return fails;
+}
+
 static int check_rejected(script_session *s) { /* Must be errors */
     const char *lines[] = {"set det aperture aperture circle diameter 5mm", "set det aperture", "set det aperture theta 160deg",
                            "set aperture aperture circle diameter 5mm", "set det theta 160deg theta 150deg", "set aperture blah"};
@@ -132,7 +155,7 @@ int main(void) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
-    int fails = check_highlight() + check_rejected(s) + check_unused_call(s)
+    int fails = check_highlight() + check_highlight_memory(s) + check_rejected(s) + check_unused_call(s)
         + check_errors(s, "y = assert(1)\nprint 1 + assert(1)\nassert(1)\nh(x) = assert(x)\n", 3, "assert() has no value")
         + check_errors(s, "x = script.line . script.file . script.function\ny = script.foo\nprint script\n", 2, "use script.file, script.line or script.function")
         + check_errors(s, "script.line = 2\n", 1, "members of script can not be changed");

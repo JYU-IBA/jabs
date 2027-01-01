@@ -53,7 +53,7 @@ typedef struct script_analysis {
 
 script_interp *script_host_interp_new(script_session *s);
 /* Highlighting and (if check) diagnostics of a script without running it. Session can be NULL (no commands are recognized). */
-script_analysis *script_analyze(script_session *s, const char *text, size_t len, const char *filename, int check);
+script_analysis *script_analyze(script_session *s, const char *text, size_t len, const char *filename, int check); /* Checks as in a fresh run, highlighting also knows the names in memory of s (e.g. variables of the last run) */
 void script_analysis_free(script_analysis *an);
 script_command_status script_exec_status_to_command_status(script_exec_status st);
 

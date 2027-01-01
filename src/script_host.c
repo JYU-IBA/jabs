@@ -137,6 +137,7 @@ typedef struct check_ctx {
     int check; /* Diagnostics */
     script_names *names;
     script_interp *in;
+    script_interp *mem; /* Interpreter of the session: its names (left by the last run) are highlighted as known, not used by checks */
     script_diag **diags;
     const script_program *prog;
     char ***visited;
@@ -616,7 +617,7 @@ static void hl_expr(hl_list *h, const script_expr *e, const check_ctx *known) { 
         case SCRIPT_EXPR_VAR:
             if(is_constant(e->name)) {
                 hl_add(h, e->loc.pos, e->loc.len, SCRIPT_HL_NUMBER);
-            } else if(!known || (known->in && known->names && script_names_known(known->in, known->names, e->name))) {
+            } else if(!known || (known->in && known->names && script_names_known(known->in, known->names, e->name)) || (known->mem && script_names_known(known->mem, NULL, e->name))) {
                 hl_add(h, e->loc.pos, e->loc.len, SCRIPT_HL_VARIABLE);
             }
             return;
@@ -782,7 +783,7 @@ script_analysis *script_analyze(script_session *s, const char *text, size_t len,
         visited[n_visited++] = strdup(filename);
     }
     script_diag *check_diags = NULL;
-    check_ctx cc = {.s = s, .hl = &h, .check = check, .names = names, .in = in, .diags = &check_diags, .prog = prog,
+    check_ctx cc = {.s = s, .hl = &h, .check = check, .names = names, .in = in, .mem = s ? s->interp : NULL, .diags = &check_diags, .prog = prog,
                     .visited = &visited, .n_visited = &n_visited, .depth = in ? script_interp_depth(in) : 0, .warn_missing = 1};
     check_program(&cc);
     if(check) {

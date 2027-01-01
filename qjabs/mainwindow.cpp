@@ -813,6 +813,8 @@ void MainWindow::on_action_Run_triggered()
     if(!filedirpath.isEmpty()) {
         QDir::setCurrent(filedirpath);
     }
+    analysisForced = true;
+    analyzeScript(); /* Highlighting of the cleared memory. When the run finishes, of what the run left in memory. */
     QString text = ui->editor->toPlainText();
     QTextStream stream = QTextStream(&text, QIODevice::ReadOnly);
     QStringList lines;
