@@ -44,6 +44,8 @@ Options of `add reaction`, `load reaction` and `kinematics`:
 
 ## Cross section models
 
+The physics of the models is in [cross_sections.md](cross_sections.md).
+
 | Model | Description |
 |---|---|
 | `Rutherford` | Unscreened Coulomb scattering. |
@@ -51,7 +53,7 @@ Options of `add reaction`, `load reaction` and `kinematics`:
 | `LEcuyer` | Rutherford with the screening correction of L'Ecuyer et al. |
 | `Universal` | Screened scattering computed numerically with the universal (ZBL) potential. |
 | `ThomasFermi` | Numerically, with the Thomas-Fermi potential (Sommerfeld approximation). |
-| `NLH` | Numerically, with the NLH potential, atomic numbers up to 92. |
+| `NLH` | Numerically, with the Nordlund-Lehtola-Hobler (NLH) potentials, atomic numbers up to 92. |
 | `auto` | The default of the reaction type: variables `cs_rbs` and `cs_erd`, whose `auto` is the JIBAL default (Andersen). |
 | `none` | No cross section. |
 

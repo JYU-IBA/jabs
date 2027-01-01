@@ -37,7 +37,8 @@ load exp 2 "forward.dat"                         # Experimental spectrum of dete
 
 The exit angle (beta) is calculated from theta, phi and the sample tilt. It can be set with `beta` if `beta_manual` is true,
 but then dual scattering and geometric straggling do not work. With an `aperture` and `distance`, geometric straggling
-(`geostragg`) includes the spread of angles from the size of the detector and of the beam (`set aperture`). The solid angle is always `solid`: `show det` also
+(`geostragg`, default false) includes the spread of angles from the size of the detector and of the beam (`set aperture`), see
+[simulation.md](simulation.md). The solid angle is always `solid`: `show det` also
 shows the solid angle calculated from the aperture and distance, which is not used.
 
 A `foil` in front of the detector is a sample of its own, e.g. `set det foil C 1000tfu`. The products lose energy in it

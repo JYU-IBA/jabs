@@ -73,8 +73,8 @@ User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) 
 
 ## Features
 ### Implemented
- - Basic RBS spectrum simulation with Rutherford and Andersen cross-sections.
- - Atomic data, electronic stopping and straggling given by [JIBAL](https://github.com/JYU-IBA/jibal).
+ - Basic RBS spectrum simulation with Rutherford and Andersen cross-sections. See [docs/simulation.md](docs/simulation.md) and [docs/cross_sections.md](docs/cross_sections.md).
+ - Atomic data, electronic stopping and straggling given by [JIBAL](https://github.com/JYU-IBA/jibal). See [docs/stopping.md](docs/stopping.md).
  - Automatic simulation of recoil spectra when working in forward angles (ERDA) and simulation of both solutions (+/-) for RBS when possible
  - Arbitrary cross sections and reactions from R33 files. Both EBS (Q-value is zero) and particle-particle NRA are implemented. Screened cross sections (Andersen, L'Ecuyer, or computed from the universal, Thomas-Fermi or NLH potential). See [docs/reactions.md](docs/reactions.md).
  - Point-by-point and layered sample models. See [docs/sample.md](docs/sample.md).
@@ -97,10 +97,10 @@ User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) 
  - Higher accuracy mode using adaptive integration for more accurate handling of sharp peaks in cross sections (resonances) and accurate weighting of cross sections by (Gaussian) straggling. Average beam energy after scattering can also be calculated accurately, taking into account the so-called resonance effect.
  - Conversion tool from IDF to JaBS script (partial support)
  - Export of simulations to IDF (partial support)
- - Simulation of large angle plural scattering (dual scattering model), with the assumption that first scattering is RBS (not ERD).
+ - Simulation of large angle plural scattering (dual scattering model), also for recoils (ERD first, then scattering). See [docs/ds_ms.md](docs/ds_ms.md).
  - Multiprocessor support when simulating multiple detectors and when fitting multiple parameters
  - Pile-up of pulse pairs with a trapezoidal (digital) or Gaussian (analog, CR-RC^n) shaper, with or without pile-up rejection, including tail pile-up (e.g. `set det live_time 100s real_time 102s pileup_shaper gaussian pileup_shaping 0.5us pileup_pair_resolution 0.4us` or `pileup_shaper trapezoid pileup_rise 1us pileup_flat 0.5us`). Second pulse of a pair is lost (`pileup_tail first`, default, peak detector holds the first maximum until conversion starts, see `pileup_conversion_delay`) or recorded (`both`), or the pair is recorded at the highest maximum (`sum`). See [docs/pileup.md](docs/pileup.md).
- - Small angle multiple scattering by the model of Amsel et al. (2003) with Thomas-Fermi or Lenz-Jensen potential (`set ms TF` or `set ms LJ`). The screening length is either that of a fully stripped ion (`set ms_screening bare`, default) or includes the electrons bound to the ion, given by the ZBL degree of ionization (`set ms_screening ZBL`).
+ - Small angle multiple scattering by the model of Amsel et al. (2003) with Thomas-Fermi or Lenz-Jensen potential (`set ms TF` or `set ms LJ`). The screening length is either that of a fully stripped ion (`set ms_screening bare`, default) or includes the electrons bound to the ion, given by the ZBL degree of ionization (`set ms_screening ZBL`). See [docs/ds_ms.md](docs/ds_ms.md).
  - Empirical low energy tail (exponential and flat) added to simulated spectra, e.g. for slit scattering (`set det tail_fraction 0.01 tail_length 20keV tail_flat 3e-6`). Tail counts are added, not moved from the peaks. See [docs/tail.md](docs/tail.md).
 
 ### Not implemented, but planned or being worked on
