@@ -158,7 +158,6 @@ int script_prepare_sim_or_fit(script_session *s) {
         jabs_message(MSG_ERROR, "No reactions. Nothing to do.\n");
         return EXIT_FAILURE;
     }
-    sim_sort_reactions(fit->sim);
     jabs_message(MSG_INFO, "Sample model:\n");
     sample_model_print(NULL, fit->sm, JABS_TABLE_FORMAT_TEXT, MSG_INFO);
     jabs_message(MSG_VERBOSE, "Simplified sample model for simulation:\n");

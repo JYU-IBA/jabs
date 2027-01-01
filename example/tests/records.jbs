@@ -36,6 +36,7 @@ set det calibration H linear offset 20keV slope 3keV resolution 10keV
 set sample H 100tfu Au 50tfu Si 1000tfu
 add reaction ERD 1H
 add reaction RBS 197Au
+assert(reactions()[1].reaction eq "RBS 197Au") # Sorted when added
 simulate
 ssim = spectrum("sim")
 assert(ssim[1].channel == 0 && ssim[1].energy == 1keV && ssim[11].energy == 21keV)
@@ -52,6 +53,11 @@ do for [sp in spectra()] {
     names .= sp.name . ";" . sp.reaction . ";"
 }
 assert(names eq "Simulated;;197Au (RBS);RBS 197Au;1H (ERD);ERD 1H;", names) # Order as in "show reactions"
+rs = reactions() # As in "show reactions", reaction as in spectra()
+assert(len(rs) == 2 && rs[1].reaction eq "RBS 197Au" && rs[2].reaction eq "ERD 1H")
+assert(rs[1].name eq "197Au(4He,4He)197Au" && rs[1].type eq "RBS" && rs[1].product eq "4He" && rs[1].residual eq "197Au")
+assert(rs[2].incident eq "4He" && rs[2].target eq "1H" && rs[2].product eq "1H" && rs[2].Q == 0keV && rs[2].yield == 1 && rs[2].file eq "")
+assert(rs[1].emin < rs[1].emax && spectrum(rs[2].reaction) == h && find(fields(rs[1]), "theta") == 0)
 peak = {counts: -1}
 do for [c in spectrum("RBS 197Au")] {
     if(c.counts > peak.counts) {
@@ -59,4 +65,18 @@ do for [c in spectrum("RBS 197Au")] {
     }
 }
 assert(abs(peak.energy - 2MeV*kin_rbs("4He", "197Au", 30deg)) < 100keV, "Au peak at " . peak.energy) # Below the surface energy (1H layer in front)
+
+# Reactions from R33 files: file, Q, energy range and angle
+reset reactions
+set ion 1H
+set sample Li 100tfu
+load reaction "li7pa0n.r33"
+r = reactions()[1]
+assert(r.reaction eq "FILE 7Li" && r.name eq "7Li(1H,4He)4He" && r.file eq "li7pa0n.r33" && r.theta == 160deg && r.Q > 17MeV && r.emax > r.emin)
+load reaction "li7pa0n.r33" max 3MeV
+add reaction RBS 7Li
+rs = reactions() # Sorted by type, then target, equal ones in the order added
+assert(rs[1].reaction eq "RBS 7Li" && rs[2].emax > 3MeV && rs[3].emax == 3MeV)
+remove reaction 2
+assert(len(reactions()) == 2 && reactions()[2].emax == 3MeV)
 print "All checks passed."

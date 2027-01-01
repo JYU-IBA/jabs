@@ -110,12 +110,17 @@ int sim_reactions_add_reaction(simulation *sim, reaction *r, int silent) {
         jabs_message(MSG_ERROR, "Reaction product is not defined, can not add reaction.\n");
         return EXIT_FAILURE;
     }
+    size_t pos = 0;
+    while(pos < sim->n_reactions && reaction_compare(&sim->reactions[pos], &r) <= 0) { /* Sorted, equal ones in the order added: numbers change only when reactions are added or removed */
+        pos++;
+    }
     sim->n_reactions++;
     sim->reactions = realloc(sim->reactions, sim->n_reactions * sizeof(reaction *));
-    sim->reactions[sim->n_reactions - 1] = r;
+    memmove(&sim->reactions[pos + 1], &sim->reactions[pos], (sim->n_reactions - 1 - pos) * sizeof(reaction *));
+    sim->reactions[pos] = r;
     if(!silent) {
         jabs_message(MSG_INFO, "Added reaction %zu (%s), E = [%g keV, %g keV], Q = %g keV\n",
-                     sim->n_reactions, reaction_name(r), r->E_min / C_KEV, r->E_max / C_KEV, r->Q / C_KEV);
+                     pos + 1, reaction_name(r), r->E_min / C_KEV, r->E_max / C_KEV, r->Q / C_KEV);
     }
     return EXIT_SUCCESS;
 }
@@ -126,8 +131,7 @@ int sim_reactions_remove_reaction(simulation *sim, size_t i) {
         return EXIT_FAILURE;
     }
     reaction_free(sim->reactions[i]);
-    sim->reactions[i] = NULL;
-    sim_sort_reactions(sim);
+    memmove(&sim->reactions[i], &sim->reactions[i + 1], (sim->n_reactions - 1 - i) * sizeof(reaction *));
     sim->n_reactions--;
     return EXIT_SUCCESS;
 }
@@ -323,10 +327,6 @@ void sim_print(const simulation *sim, jabs_msg_level msg_level) {
     }
     jabs_message(msg_level, "n_reactions = %zu\n", sim->n_reactions);
     jabs_message(msg_level, "fluence = %e (%.5lf p-uC)\n", sim->fluence, sim->fluence * C_E * 1.0e6);
-}
-
-void sim_sort_reactions(const simulation *sim) {
-    qsort(sim->reactions, sim->n_reactions, sizeof(reaction *), &reaction_compare);
 }
 
 double sim_alpha_angle(const simulation *sim) { /* Returns alpha angle (no sign!) */

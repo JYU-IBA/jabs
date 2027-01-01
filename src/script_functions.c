@@ -411,8 +411,10 @@ static int fn_counts(script_interp *in, const script_value *a, size_t n, script_
 
 /* spectrum(), spectra(): a spectrum is a list of records {channel, energy, counts} */
 
-enum {F_CHANNEL, F_ENERGY, F_COUNTS, F_NAME, F_REACTION, F_DS, F_DATA};
-const char * const script_functions_fields[] = {"channel", "energy", "counts", "name", "reaction", "ds", "data", NULL}; /* In the order above */
+enum {F_CHANNEL, F_ENERGY, F_COUNTS, F_NAME, F_REACTION, F_DS, F_DATA,
+      F_TYPE, F_INCIDENT, F_TARGET, F_PRODUCT, F_RESIDUAL, F_Q, F_EMIN, F_EMAX, F_CS, F_YIELD, F_FILE, F_THETA};
+const char * const script_functions_fields[] = {"channel", "energy", "counts", "name", "reaction", "ds", "data",
+                                                "type", "incident", "target", "product", "residual", "Q", "emin", "emax", "cs", "yield", "file", "theta", NULL}; /* In the order above */
 
 static script_value spectrum_data(const jabs_histogram *h, const detector *det) { /* Energies from the histogram, or from the default calibration of det */
     script_shape *shape = script_shape_new();
@@ -557,6 +559,51 @@ static int fn_spectra(script_interp *in, const script_value *a, size_t n, script
     return 0;
 }
 
+/* reactions(): {reaction, name, type, incident, target, product, residual, Q, emin, emax, cs, yield, file [, theta]}, as in "show reactions" */
+
+static const char *isotope_name_or_empty(const jibal_isotope *isotope) {
+    return isotope ? isotope->name : "";
+}
+
+static int fn_reactions(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)a;
+    (void)n;
+    (void)err;
+    const script_session *s = script_interp_host_ctx(in);
+    *out = script_value_list();
+    for(size_t i = 0; s && i < s->fit->sim->n_reactions; i++) {
+        const reaction *r = s->fit->sim->reactions[i];
+        char *spec = NULL, *name = NULL;
+        if(!r || asprintf(&spec, "%s %s", reaction_type_to_string(r->type), isotope_name_or_empty(r->target)) < 0) {
+            continue;
+        }
+        if(!r->product || !r->residual || asprintf(&name, "%s(%s,%s)%s", isotope_name_or_empty(r->target), isotope_name_or_empty(r->incident), r->product->name, r->residual->name) < 0) {
+            name = NULL; /* Plugin reactions may not know their products */
+        }
+        script_value v = script_value_record();
+        script_value_record_add(&v, script_functions_fields[F_REACTION], script_value_string(spec));
+        script_value_record_add(&v, script_functions_fields[F_NAME], script_value_string(name ? name : ""));
+        script_value_record_add(&v, script_functions_fields[F_TYPE], script_value_string(reaction_type_to_string(r->type)));
+        script_value_record_add(&v, script_functions_fields[F_INCIDENT], script_value_string(isotope_name_or_empty(r->incident)));
+        script_value_record_add(&v, script_functions_fields[F_TARGET], script_value_string(isotope_name_or_empty(r->target)));
+        script_value_record_add(&v, script_functions_fields[F_PRODUCT], script_value_string(isotope_name_or_empty(r->product)));
+        script_value_record_add(&v, script_functions_fields[F_RESIDUAL], script_value_string(isotope_name_or_empty(r->residual)));
+        script_value_record_add(&v, script_functions_fields[F_Q], script_value_number(r->Q, script_dim_energy));
+        script_value_record_add(&v, script_functions_fields[F_EMIN], script_value_number(r->E_min, script_dim_energy));
+        script_value_record_add(&v, script_functions_fields[F_EMAX], script_value_number(r->E_max, script_dim_energy));
+        script_value_record_add(&v, script_functions_fields[F_CS], script_value_string(jabs_reaction_cs_to_string(r->cs)));
+        script_value_record_add(&v, script_functions_fields[F_YIELD], script_value_dimensionless(r->yield));
+        script_value_record_add(&v, script_functions_fields[F_FILE], script_value_string(r->filename ? r->filename : ""));
+        if(r->type == REACTION_FILE && r->theta != 0.0) { /* Zero for total cross sections */
+            script_value_record_add(&v, script_functions_fields[F_THETA], script_value_number(r->theta, script_dim_angle));
+        }
+        script_value_list_append(out, v);
+        free(spec);
+        free(name);
+    }
+    return 0;
+}
+
 static int fn_channel(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) { /* channel(E [, detector]) */
     const detector *det;
     size_t i_det, ch;
@@ -595,6 +642,8 @@ void script_functions_register(script_interp *in) {
                                     "Spectrum as a list of records {channel, energy, counts}, one per channel. Name is \"exp\", \"sim\", \"ref\" or a reaction (e.g. \"RBS 197Au\", or its number in \"show reactions\"), energies from the calibration of the reaction (product Z) or of the detector. Detector a number or a name (default 1)");
     script_interp_register_function(in, "spectra", 0, 1, fn_spectra, "spectra([detector])",
                                     "All spectra of a detector as a list of records {name, reaction, ds, data}: experimental, simulated, reactions (reaction e.g. \"RBS 197Au\", \"\" if not a reaction), dual scattering (ds true), pile-up. Data is as in spectrum()");
+    script_interp_register_function(in, "reactions", 0, 0, fn_reactions, "reactions()",
+                                    "Reactions as in \"show reactions\", a list of records {reaction, name, type, incident, target, product, residual, Q, emin, emax, cs, yield, file}. Reaction is e.g. \"RBS 197Au\" (as in spectra() and spectrum()), name e.g. \"197Au(4He,4He)197Au\", isotopes are names (\"\" if not known), Q, emin and emax energies, cs the cross section model, file the R33 file or plugin (\"\" if none). Reactions from R33 files with an angle have also theta. Reactions are sorted by type, then target, adding or removing a reaction can change the numbers of others");
     script_interp_register_function(in, "counts", 2, 4, fn_counts, "counts(low, high [, \"spectrum\"] [, detector])",
                                     "Number of counts in channels low to high (both included), like the roi command. Limits are channel numbers or energies (e.g. counts(1800keV, 1900keV), converted with the calibration of the detector). Spectrum is \"exp\" (default), \"sim\" or \"ref\", detector a number or a name (default 1). Simulated counts do not change in err()");
     script_interp_register_function(in, "channel", 1, 2, fn_channel, "channel(E [, detector])",
