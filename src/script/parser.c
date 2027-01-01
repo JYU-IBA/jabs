@@ -847,7 +847,7 @@ static size_t matching_paren_end(const char *s, size_t len) {
             char q = c;
             i++;
             while(i < len && s[i] != q) {
-                if(q == '"' && s[i] == '\\' && i + 1 < len && s[i + 1] == '"') {
+                if(q == '"' && s[i] == '\\' && i + 1 < len) { /* Escape */
                     i++;
                 }
                 i++;

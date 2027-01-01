@@ -156,45 +156,78 @@ static void tok_end(const script_lexer *lx, script_token *tok) {
     tok->loc.len = lx->pos - tok->loc.pos;
 }
 
-static int lex_string(script_lexer *lx, script_token *tok) {
+static int string_escape(char c) { /* Character of escape \c in double quotes, 0: unknown */
+    switch(c) {
+        case 'n': return '\n';
+        case 't': return '\t';
+        case 'r': return '\r';
+        case '\\': return '\\';
+        case '"': return '"';
+        default: return 0;
+    }
+}
+
+static int lex_string(script_lexer *lx, script_token *tok) { /* "a\tb" has escapes, 'C:\data' is as written ('' is a quote) */
     tok_begin(lx, tok, SCRIPT_TOK_STRING);
     char q = cur(lx);
-    advance(lx, 1);
-    size_t start = lx->pos;
-    char *out = malloc(lx->len - start + 1);
-    size_t n = 0;
+    size_t i = lx->pos + 1, n = 0;
     int closed = 0;
-    while(lx->pos < lx->len) {
-        char c = cur(lx);
-        if(c == '\n') {
-            break;
-        }
-        if(q == '"' && c == '\\' && peek(lx, 1) == '"') { /* Only \" is an escape: backslashes are common in Windows paths */
-            out[n++] = '"';
-            advance(lx, 2);
-            continue;
-        }
-        if(q == '\'' && c == '\'' && peek(lx, 1) == '\'') {
-            out[n++] = '\'';
-            advance(lx, 2);
+    size_t bad = 0; /* Position of an unknown escape + 1 */
+    while(i < lx->len && lx->text[i] != '\n') { /* Length first, then the string */
+        char c = lx->text[i];
+        if(q == '"' && c == '\\' && i + 1 < lx->len && lx->text[i + 1] != '\n') {
+            if(!bad && !string_escape(lx->text[i + 1])) {
+                bad = i + 1;
+            }
+            i += 2;
+            n++;
             continue;
         }
         if(c == q) {
-            advance(lx, 1);
+            if(q == '\'' && i + 1 < lx->len && lx->text[i + 1] == '\'') {
+                i += 2;
+                n++;
+                continue;
+            }
             closed = 1;
             break;
         }
-        out[n++] = c;
-        advance(lx, 1);
+        i++;
+        n++;
     }
-    out[n] = '\0';
-    tok_end(lx, tok);
-    if(!closed) {
-        free(out);
-        tok->type = SCRIPT_TOK_ERROR;
-        tok->err = "unterminated string";
+    if(!closed || bad) {
+        if(bad) {
+            advance(lx, bad - 1 - lx->pos);
+            tok_begin(lx, tok, SCRIPT_TOK_ERROR);
+            advance(lx, 2);
+            tok->err = "unknown escape in a string (escapes are \\n, \\t, \\r, \\\\ and \\\"), in single quotes backslashes are as written: 'C:\\data'";
+            if(closed) { /* Skip the rest of the string */
+                advance(lx, i + 1 - lx->pos);
+            }
+        } else {
+            advance(lx, i - lx->pos);
+            tok->type = SCRIPT_TOK_ERROR;
+            tok->err = "unterminated string";
+        }
+        tok_end(lx, tok);
         return 0;
     }
+    char *out = malloc(n + 1);
+    size_t k = 0;
+    for(size_t j = lx->pos + 1; j < i; j++) {
+        char c = lx->text[j];
+        if(q == '"' && c == '\\') {
+            out[k++] = (char)string_escape(lx->text[++j]);
+        } else if(q == '\'' && c == '\'') {
+            out[k++] = c;
+            j++;
+        } else {
+            out[k++] = c;
+        }
+    }
+    out[k] = '\0';
+    advance(lx, i + 1 - lx->pos);
+    tok_end(lx, tok);
     tok->str = out;
     return 0;
 }
@@ -250,7 +283,7 @@ static void lex_word(script_lexer *lx, script_token *tok) {
             char q = c;
             advance(lx, 1);
             while(lx->pos < lx->len && cur(lx) != q && cur(lx) != '\n') {
-                if(q == '"' && cur(lx) == '\\' && peek(lx, 1) == '"') {
+                if(q == '"' && cur(lx) == '\\' && peek(lx, 1) != '\n' && peek(lx, 1) != '\0') {
                     advance(lx, 1);
                 }
                 advance(lx, 1);
@@ -485,7 +518,7 @@ int script_lexer_next(script_lexer *lx, script_lex_mode mode, script_token *tok)
         return 0;
     }
     tok_begin(lx, tok, SCRIPT_TOK_ERROR);
-    tok->err = "unexpected character";
+    tok->err = c == '^' ? "use ** for powers (2**3), ^ is not an operator (bits_xor(a, b) is exclusive or)" : "unexpected character";
     advance(lx, 1);
     tok_end(lx, tok);
     return 0;

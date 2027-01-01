@@ -739,7 +739,7 @@ script_completion *script_complete(script_session *s, const char *text, size_t l
             continue;
         }
         if(quote) {
-            if(quote == '"' && ch == '\\' && i + 1 < cursor && text[i + 1] == '"') {
+            if(quote == '"' && ch == '\\' && i + 1 < cursor) { /* Escape */
                 i++;
             } else if(ch == quote) {
                 if(quote == '\'' && i + 1 < cursor && text[i + 1] == '\'') {

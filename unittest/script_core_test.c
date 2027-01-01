@@ -313,6 +313,15 @@ static script_exec_status run(test_host *h, script_interp *in, const char *text)
     return script_interp_run_string(in, text, strlen(text), "test");
 }
 
+static void check_diag(test_host *h, const char *script, const char *expected) {
+    if(!strstr(h->diags, expected)) {
+        fprintf(stderr, "%s: got \"%s\", expected \"%s\"\n", script, h->diags, expected);
+        CHECK(0);
+    } else {
+        CHECK(1);
+    }
+}
+
 static int th_uncertainty(void *ctx, script_interp *in, const script_expr *e, script_value *out, char *err) { /* Stub, the expression is not evaluated */
     (void)ctx; (void)in; (void)e; (void)err;
     *out = script_value_number(1.0, script_dim_energy);
@@ -860,8 +869,13 @@ static void test_files(void) {
     script_interp *in = script_interp_new(&host);
     CHECK(run(&h, in, "print(1, 2keV, \"a\")\nprint (3), 4\nprint (5) + 1, 6\nprint()\n") == SCRIPT_EXEC_OK); /* print(a, b) */
     CHECK_STR(h.out, "1 2 keV a\n3 4\n6 6\n\n");
-    CHECK(run(&h, in, "print sprintf(\"a\\tb\\\\c C:\\data\\x%d.dat\", 3)\n") == SCRIPT_EXEC_OK); /* \t and \\ in formats, other backslashes are kept */
+    CHECK(run(&h, in, "print sprintf('a\\tb\\\\c C:\\data\\x%d.dat', 3)\n") == SCRIPT_EXEC_OK); /* \t and \\ in formats, other backslashes are kept */
     CHECK_STR(h.out, "a\tb\\c C:\\data\\x3.dat\n");
+    CHECK(run(&h, in, "s = \"a\\tb\\nc\\\\d\\\"e\\r\"\nprint string_bytes(s), strlen('C:\\new\\d''x')\n") == SCRIPT_EXEC_OK); /* Escapes in double quotes, single quotes as written */
+    CHECK_STR(h.out, "[97, 9, 98, 10, 99, 92, 100, 34, 101, 13] 10\n");
+    CHECK(run(&h, in, "x = \"C:\\data\"\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "unknown escape", "unknown escape in a string");
+    check_diag(&h, "unknown escape", "test:1:8:");
 
     const char *tmp = getenv("TMPDIR");
     char *path = str_printf("%s/jabs_script_core_test_XXXXXX", tmp && *tmp ? tmp : "/tmp");
@@ -919,14 +933,6 @@ static void write_text(const char *dir, const char *name, const char *text) {
     free(path);
 }
 
-static void check_diag(test_host *h, const char *script, const char *expected) {
-    if(!strstr(h->diags, expected)) {
-        fprintf(stderr, "%s: got \"%s\", expected \"%s\"\n", script, h->diags, expected);
-        CHECK(0);
-    } else {
-        CHECK(1);
-    }
-}
 
 static void test_modules(void) {
     const char *tmp = getenv("TMPDIR");
@@ -1126,6 +1132,10 @@ static void test_bits(void) {
     }
     CHECK(run(&h, in, "print 0xFF, 0X1f + 1, -0x10, bits_and(0xFFFF, 0xFF00), 0xEDB88320 == 3988292384, 0x1FFFFFFFFFFFFF == 2**53 - 1\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "255 32 -16 65280 1 1\n");
+    CHECK(run(&h, in, "x = 2^3\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "2^3", "use ** for powers");
+    CHECK(run(&h, in, "x = 2 m^2\nprint x\n") == SCRIPT_EXEC_OK); /* In units ^ is a power */
+    CHECK_STR(h.out, "2 m^2\n");
     const char *bad_hex[][2] = {
         {"0x20000000000000", "hexadecimal number is too large"},
         {"0x1keV", "invalid hexadecimal number"},
