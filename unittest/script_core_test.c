@@ -1113,18 +1113,23 @@ static void test_modules(void) {
     char *lib = str_printf("%s/lib", dir);
     CHECK(mkdir(lib, 0700) == 0);
     write_text(dir, "foo.jbs",
-               "x = 5\nn = 0\nl = [1, 2]\nr = {a: 1}\ncmd here\n"
-               "function bar(y) = {\n    global n\n    n++\n    return x*y\n}\n"
-               "twice(y) = 2*bar(y)\np(y) = 2*y\nfunction w(y) = {\n    global n\n    n = y\n    return y\n}\n"
+               "# A module\nmodule {version: \"1.2\", authors: [\"A. Author\"]}\nx = 5\nn = 0\nl = [1, 2]\nr = {a: 1}\ncmd here\n"
+               "function bar(y) = {\n    n++\n    return x*y\n}\n"
+               "twice(y) = 2*bar(y)\np(y) = 2*y\nfunction w(y) = {\n    n = y\n    return y\n}\n"
                "function g() = {\n    return main_x\n}\nfunction local_file() = {\n    file = 1\n    return file\n}\n");
     write_text(dir, "main.jbs", "import foo\nprint foo.x\n"); /* By name, in the directory of the script */
-    write_text(dir, "a.jbs", "import b\nfa() = 1\n");
-    write_text(dir, "b.jbs", "import a\n");
-    write_text(dir, "nested.jbs", "import foo\nk() = foo.bar(1) + 1\n");
-    write_text(dir, "badfile.jbs", "file = 1\n");
-    write_text(dir, "err.jbs", "y = 1\nfail\n");
-    write_text(lib, "libmod.jbs", "v = 7\n");
-    write_text(dir, "evalmod.jbs", "eval \"a = 1\"\nfunction f() = {\n    eval \"w = 3\"\n    return w\n}\n");
+    write_text(dir, "a.jbs", "module\nimport b\nfa() = 1\n");
+    write_text(dir, "b.jbs", "module\nimport a\n");
+    write_text(dir, "nested.jbs", "module\nimport foo\nk() = foo.bar(1) + 1\n");
+    write_text(dir, "badfile.jbs", "module\nfile = 1\n");
+    write_text(dir, "err.jbs", "module\ny = 1\nfail\n");
+    write_text(lib, "libmod.jbs", "module\nv = 7\n");
+    write_text(dir, "evalmod.jbs", "module\nk = 0\neval \"a = 1\"\nfunction f() = {\n    eval \"w = 3\"\n    eval \"k = 5\"\n    return w\n}\n");
+    write_text(dir, "priv.jbs", "module {license: \"GPL-2.0-or-later\"}\nprivate count = 0\nprivate cache\nlimit = 3\n"
+               "private function step(i) = {\n    count += i\n    return count\n}\nprivate half(x) = x/2\n"
+               "function run(n) = {\n    cache = n\n    do for [limit = 1:n] {\n        step(1)\n    }\n    return half(count)\n}\n"
+               "function shadow(count) = {\n    return count\n}\n");
+    write_text(dir, "plain.jbs", "x = 1\n");
     test_host h;
     script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty};
     memset(&h, 0, sizeof(h));
@@ -1135,9 +1140,72 @@ static void test_modules(void) {
     CHECK_STR(h.cmds, "cmd here\n"); /* The module runs once, commands too */
     free(script);
     script = str_printf("import \"%s/evalmod.jbs\"\nprint evalmod.a, evalmod.f(), exists(\"a\"), exists(\"w\")\n", dir);
-    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK); /* eval in a module makes variables of the module, in its functions locals */
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK); /* eval in a module makes variables of the module, in its functions locals (except variables of the module) */
     CHECK_STR(h.out, "1 3 0 0\n");
     free(script);
+    CHECK(run(&h, in, "print evalmod.k\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "5\n");
+    script = str_printf("import \"%s/priv.jbs\"\nprint priv.run(4), priv.limit, priv.shadow(9), priv.module.license, foo.module.version, foo.module.authors\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK); /* Functions of a module change its variables, also as loop variables, parameters hide them */
+    CHECK_STR(h.out, "2 4 9 GPL-2.0-or-later 1.2 [\"A. Author\"]\n");
+    free(script);
+    const char **members;
+    int *is_function;
+    size_t n_members = script_interp_module_members(in, "priv", &members, &is_function);
+    int shown = 0, hidden = 0;
+    for(size_t i = 0; i < n_members; i++) {
+        shown += strcmp(members[i], "run") == 0 || strcmp(members[i], "limit") == 0 || strcmp(members[i], "module") == 0;
+        hidden += strcmp(members[i], "count") == 0 || strcmp(members[i], "step") == 0 || strcmp(members[i], "half") == 0 || strcmp(members[i], "cache") == 0;
+    }
+    free(members);
+    free(is_function);
+    CHECK(shown == 3 && hidden == 0); /* Completion */
+    const char *hidden_bad[][2] = {
+        {"print priv.count\n", "count is private in module priv"},
+        {"print priv.cache\n", "cache is private in module priv"},
+        {"print priv.step(1)\n", "step() is private in module priv"},
+        {"priv.half(2)\n", "half() is private in module priv"},
+    };
+    for(size_t i = 0; i < sizeof(hidden_bad) / sizeof(hidden_bad[0]); i++) {
+        CHECK(run(&h, in, hidden_bad[i][0]) == SCRIPT_EXEC_ERROR);
+        check_diag(&h, hidden_bad[i][0], hidden_bad[i][1]);
+    }
+    script = str_printf("import \"%s/plain.jbs\"\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+    check_diag(&h, script, "plain.jbs\" is not a module (a module starts with a module declaration");
+    free(script);
+    char *priv_path = str_printf("%s/priv.jbs", dir);
+    CHECK(script_interp_run_file(in, priv_path) == SCRIPT_EXEC_ERROR);
+    check_diag(&h, priv_path, "this file is a module, import it instead (import priv)");
+    free(priv_path);
+    const char *bad_decl[][2] = {
+        {"private x = 1\n", "\"private\" is only for modules"},
+        {"x = 1\nmodule\n", "the module declaration must be the first statement of the file"},
+        {"module\nif(1) {\n    private y\n}\n", "\"private\" is only at the top level of a module"},
+        {"module\nfunction f() = {\n    global x\n}\n", "\"global\" in a module: functions of a module use its variables"},
+        {"module {version: v}\n", "information of a module is a record of constant values"},
+        {"module\nprivate x[1] = 2\n", "\"private\" declares variables or functions"},
+    };
+    for(size_t i = 0; i < sizeof(bad_decl) / sizeof(bad_decl[0]); i++) {
+        script_diag *diags = NULL;
+        script_program *prog = script_parse(bad_decl[i][0], strlen(bad_decl[i][0]), "test", &diags);
+        int found = 0;
+        for(const script_diag *d = diags; d; d = d->next) {
+            found += d->severity == SCRIPT_DIAG_ERROR && strstr(d->msg, bad_decl[i][1]) != NULL;
+        }
+        if(!found) {
+            fprintf(stderr, "%s: expected \"%s\"\n", bad_decl[i][0], bad_decl[i][1]);
+        }
+        CHECK(found);
+        script_diag_free(diags);
+        script_program_free(prog);
+    }
+    const char *loop_mod = "module\ni = 0\nfunction f() = {\n    do for [i = 1:3] {\n    }\n}\n";
+    script_diag *diags = NULL;
+    script_program *prog = script_parse(loop_mod, strlen(loop_mod), "test", &diags);
+    CHECK(prog && prog->module && prog->n_module_vars == 1 && diags && diags->severity == SCRIPT_DIAG_WARNING && strstr(diags->msg, "the loop changes \"i\", a variable of the module"));
+    script_diag_free(diags);
+    script_program_free(prog);
     char full[4096];
     char *foo_path = str_printf("%s/foo.jbs", dir);
     CHECK(realpath(foo_path, full) != NULL);
@@ -1169,7 +1237,7 @@ static void test_modules(void) {
         {"foo(x) = x\n", "\"foo\" is a module, it can not be a function too"},
         {"print nomod.f(1)\n", "\"nomod\" is not an imported module"},
         {"print foo.x.y(1)\n", "only functions of a module can be called with \".\""},
-        {"print err(foo.w(sim.energy))\n", "function foo.w is not pure: assignment to global variable \"n\""},
+        {"print err(foo.w(sim.energy))\n", "function foo.w is not pure: assignment to variable \"n\" of the module"},
         {"import foo\n", "module foo is already imported (\"undefine foo\" removes it)"},
         {"import nothere\n", "module file \"nothere.jbs\" not found (looked in the current directory)"},
         {"function f() = {\n    import foo\n}\n", "\"import\" in a function"},
@@ -1227,7 +1295,7 @@ static void test_modules(void) {
     char err[SCRIPT_ERR_LEN];
     char *file = script_interp_module_file(in, NULL, "nothere", err);
     CHECK(file == NULL && strstr(err, "looked in the current directory, ") && strstr(err, "/lib/)"));
-    write_text(lib, "foo.jbs", "x = 1\n"); /* The directory of the script first */
+    write_text(lib, "foo.jbs", "module\nx = 1\n"); /* The directory of the script first */
     file = script_interp_module_file(in, foo_path, "foo", err);
     CHECK(file && strcmp(file, foo_path) == 0);
     free(file);
@@ -1273,7 +1341,7 @@ static void test_modules(void) {
     free(script);
     free(bin);
     script_interp_free(in);
-    const char *names[] = {"foo.jbs", "main.jbs", "a.jbs", "b.jbs", "nested.jbs", "badfile.jbs", "err.jbs", "lines.txt", "bytes.bin", "evalmod.jbs", "lib/libmod.jbs", "lib/foo.jbs"};
+    const char *names[] = {"foo.jbs", "main.jbs", "a.jbs", "b.jbs", "nested.jbs", "badfile.jbs", "err.jbs", "lines.txt", "bytes.bin", "evalmod.jbs", "priv.jbs", "plain.jbs", "lib/libmod.jbs", "lib/foo.jbs"};
     for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
         char *path = str_printf("%s/%s", dir, names[i]);
         unlink(path);

@@ -409,6 +409,11 @@ static void check_module(check_ctx *cc, const script_stmt *import_stmt) { /* Wit
     script_diag *diags = NULL;
     script_program *prog = script_parse(text, len, file, &diags);
     free(text);
+    if(prog && !prog->module && !prog->incomplete) {
+        script_diag_add(cc->diags, SCRIPT_DIAG_ERROR, cc->prog->filename, import_stmt->loc, "\"%s\" is not a module (a module starts with a module declaration, e.g. module {version: \"1.0\"})", file);
+        script_program_free(prog);
+        prog = NULL;
+    }
     free(file);
     if(!prog) {
         script_diag_free(diags);

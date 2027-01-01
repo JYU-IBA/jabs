@@ -117,7 +117,7 @@ static const test_case cases[] = {
     {"x = ", "fitvar. sample. const. fit. sim. det[", NULL, 0, -1},
     {"x = const.m_", "const.m_e const.m_p const.m_n", NULL, 0, 3},
     {"add sample l", "layer", NULL, 0, 1},
-    {"x = cmod.", "cmod.v cmod.f( cmod.file", NULL, 0, 3}, /* Variables and functions of a module */
+    {"x = cmod.", "cmod.v cmod.f( cmod.file cmod.module", NULL, 0, 4}, /* Variables and functions of a module, its file and information */
     {"print cmod.f", "cmod.f( cmod.file", NULL, 0, 2},
     {"import \"", NULL, NULL, 1, 0}, /* File of a module */
     {"imp", "import", NULL, 0, 1},
@@ -187,7 +187,7 @@ int main(int argc, char **argv) {
     }
     FILE *mod = fopen("cmod.jbs", "w"); /* Module imported by the setup */
     if(mod) {
-        fputs("v = 1\nf(x) = 2*x\n", mod);
+        fputs("module\nv = 1\nf(x) = 2*x\n", mod);
         fclose(mod);
     }
     script_session *s = script_session_init(jibal, NULL);

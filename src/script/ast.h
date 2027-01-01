@@ -97,7 +97,9 @@ typedef enum {
     SCRIPT_STMT_CALL, /* name(args), value is not used */
     SCRIPT_STMT_LABEL, /* name: (jump target) */
     SCRIPT_STMT_JUMP, /* jump name: to a target in the same block or a block around it */
-    SCRIPT_STMT_IMPORT /* import name or import "file": var is the name of the module, names[0] the name or file as written */
+    SCRIPT_STMT_IMPORT, /* import name or import "file": var is the name of the module, names[0] the name or file as written */
+    SCRIPT_STMT_MODULE, /* module or module {version: "1.0", ...}: the file is a module, value is its information (record literal) or NULL */
+    SCRIPT_STMT_PRIVATE /* private a, b: names of a module hidden from scripts importing it */
 } script_stmt_kind;
 
 typedef struct script_stmt {
@@ -117,10 +119,11 @@ typedef struct script_stmt {
     size_t n_stmts;
     script_expr **exprs; /* PRINT */
     size_t n_exprs;
-    char **names; /* UNDEFINE, GLOBAL, FUNCTION and FUNCTION_BLOCK (parameters), IMPORT */
+    char **names; /* UNDEFINE, GLOBAL, FUNCTION and FUNCTION_BLOCK (parameters), IMPORT, PRIVATE */
     size_t n_names;
     int exit_error; /* EXIT */
     int incr; /* ASSIGN: 1 for x++, -1 for x-- (value is x + 1 or x - 1), 0 otherwise */
+    int is_private; /* ASSIGN, FUNCTION, FUNCTION_BLOCK: private x = 1, private function f() = { } */
 } script_stmt;
 
 typedef enum {
@@ -143,6 +146,11 @@ typedef struct script_program {
     size_t len;
     script_stmt *body; /* Block */
     int incomplete; /* More input could make this valid (open block) */
+    int module; /* Starts with a module declaration */
+    char **module_vars; /* Module: variables, names assigned or declared private at its top level (not in functions) */
+    size_t n_module_vars;
+    char **privates; /* Module: private variables and functions */
+    size_t n_privates;
 } script_program;
 
 script_expr *script_expr_new(script_expr_kind kind, script_loc loc);

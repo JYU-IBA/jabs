@@ -128,6 +128,7 @@ script_stmt *script_stmt_clone(const script_stmt *s) {
     c->n_names = s->n_names;
     c->exit_error = s->exit_error;
     c->incr = s->incr;
+    c->is_private = s->is_private;
     return c;
 }
 
@@ -173,6 +174,14 @@ void script_program_free(script_program *p) {
     free(p->filename);
     free(p->text);
     script_stmt_free(p->body);
+    for(size_t i = 0; i < p->n_module_vars; i++) {
+        free(p->module_vars[i]);
+    }
+    free(p->module_vars);
+    for(size_t i = 0; i < p->n_privates; i++) {
+        free(p->privates[i]);
+    }
+    free(p->privates);
     free(p);
 }
 
@@ -199,6 +208,8 @@ const char *script_stmt_kind_name(script_stmt_kind kind) {
         case SCRIPT_STMT_CONTINUE: return "continue";
         case SCRIPT_STMT_EXIT: return "exit";
         case SCRIPT_STMT_IMPORT: return "import";
+        case SCRIPT_STMT_MODULE: return "module";
+        case SCRIPT_STMT_PRIVATE: return "private";
     }
     return "unknown";
 }

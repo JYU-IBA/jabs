@@ -27,6 +27,8 @@ typedef struct parser {
     int failed; /* Suppresses cascading errors until recovery */
     int depth;
     int in_function; /* Body of function name(...) = { } */
+    int module; /* Started with a module declaration */
+    size_t n_top; /* Statements at the top level so far */
     const script_stmt *function; /* Its definition (parameters) */
     int la_valid; /* Lookahead: token la at la_from (expression mode), lexer after it la_to */
     script_lexer la_from;
@@ -34,7 +36,7 @@ typedef struct parser {
     script_token la;
 } parser;
 
-static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", "import", NULL};
+static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", "import", "module", "private", NULL};
 
 int script_is_keyword(const char *name, size_t len) {
     for(const char **k = keywords; *k; k++) {
@@ -1236,6 +1238,25 @@ static int is_jump_target(parser *p, const script_token *name_tok) { /* name: wi
     return result;
 }
 
+static int is_constant_expr(const script_expr *e) { /* Literals, lists and records of them, e.g. information of a module */
+    switch(e->kind) {
+        case SCRIPT_EXPR_LITERAL:
+            return 1;
+        case SCRIPT_EXPR_UNARY:
+            return e->a && e->a->kind == SCRIPT_EXPR_LITERAL;
+        case SCRIPT_EXPR_LIST:
+        case SCRIPT_EXPR_RECORD:
+            for(size_t i = 0; i < e->n_args; i++) {
+                if(!is_constant_expr(e->args[i])) {
+                    return 0;
+                }
+            }
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 static parse_status parse_statement(parser *p, script_stmt **out) {
     *out = NULL;
     script_token t;
@@ -1479,7 +1500,92 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
         *out = s;
         return PARSE_OK;
     }
+    if(KW("module")) {
+        if(p->in_function || p->depth != 1 || p->n_top) {
+            error_at(p, t.loc, "the module declaration must be the first statement of the file (only comments before it)%s", NULL);
+            return PARSE_ERROR;
+        }
+        script_stmt *s = script_stmt_new(SCRIPT_STMT_MODULE, t.loc);
+        script_token t2;
+        peek(p, &t2);
+        if(!is_end_of_statement(&t2)) {
+            s->value = parse_expr(p);
+            if(!s->value) {
+                script_token_free(&t2);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            if(s->value->kind != SCRIPT_EXPR_RECORD || !is_constant_expr(s->value)) {
+                error_at(p, s->value->loc, "information of a module is a record of constant values, e.g. module {version: \"1.0\", authors: [\"A. Author\"], license: \"GPL-2.0-or-later\"}%s", NULL);
+                script_token_free(&t2);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            s->loc = loc_span(s->loc, s->value->loc);
+        }
+        script_token_free(&t2);
+        p->module = 1;
+        *out = s;
+        return PARSE_OK;
+    }
+    if(KW("private")) {
+        if(!p->module && !p->in_function) {
+            error_at(p, t.loc, "\"private\" is only for modules (a module starts with a module declaration, e.g. module {version: \"1.0\"})%s", NULL);
+            return PARSE_ERROR;
+        }
+        if(p->in_function || p->depth != 1) {
+            error_at(p, t.loc, "\"private\" is only at the top level of a module (not in functions or blocks)%s", NULL);
+            return PARSE_ERROR;
+        }
+        script_token t2;
+        peek(p, &t2);
+        int kw_function = t2.type == SCRIPT_TOK_IDENT && t2.loc.len == 8 && strncmp(p->lx.text + t2.loc.pos, "function", 8) == 0;
+        int named = t2.type == SCRIPT_TOK_IDENT && !script_is_keyword(p->lx.text + t2.loc.pos, t2.loc.len);
+        script_token_free(&t2);
+        if(kw_function || (named && (is_function_definition(p) || is_assignment(p)))) { /* private function f() = { }, private f(x) = x, private x = 1 */
+            script_stmt *s = NULL;
+            if(parse_statement(p, &s) != PARSE_OK) {
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            if(!(s->kind == SCRIPT_STMT_FUNCTION || s->kind == SCRIPT_STMT_FUNCTION_BLOCK || (s->kind == SCRIPT_STMT_ASSIGN && s->target->kind == SCRIPT_EXPR_VAR && !s->incr))) {
+                error_at(p, s->loc, "\"private\" declares variables or functions, e.g. private x = 1, private x, y or private function f(x) = { }%s", NULL);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            s->is_private = 1;
+            s->loc = loc_span(t.loc, s->loc);
+            *out = s;
+            return PARSE_OK;
+        }
+        script_stmt *s = script_stmt_new(SCRIPT_STMT_PRIVATE, t.loc); /* private a, b */
+        while(1) {
+            take(p, &t2);
+            if(t2.type != SCRIPT_TOK_IDENT || script_is_keyword(p->lx.text + t2.loc.pos, t2.loc.len)) {
+                error_unexpected(p, &t2, "a name (private x, y declares private variables or functions of the module)");
+                script_token_free(&t2);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
+            s->names = realloc(s->names, sizeof(char *) * (s->n_names + 1));
+            s->names[s->n_names++] = substr_dup(p->lx.text + t2.loc.pos, t2.loc.len);
+            s->loc = loc_span(s->loc, t2.loc);
+            script_token_free(&t2);
+            peek(p, &t2);
+            if(t2.type != SCRIPT_TOK_COMMA) {
+                script_token_free(&t2);
+                break;
+            }
+            skip(p);
+        }
+        *out = s;
+        return PARSE_OK;
+    }
     if(KW("global")) {
+        if(p->module) {
+            error_at(p, t.loc, "\"global\" in a module: functions of a module use its variables (assigned or declared private at its top level) directly%s", NULL);
+            return PARSE_ERROR;
+        }
         if(!p->in_function) {
             error_at(p, t.loc, "\"global\" outside of a function%s", NULL);
             return PARSE_ERROR;
@@ -1630,6 +1736,9 @@ static script_stmt *parse_block_body(parser *p, script_loc open_loc, int braced)
         }
         block->stmts = realloc(block->stmts, sizeof(script_stmt *) * (block->n_stmts + 1));
         block->stmts[block->n_stmts++] = s;
+        if(p->depth == 1 && !p->in_function) {
+            p->n_top++;
+        }
         peek(p, &t);
         if(!is_end_of_statement(&t)) {
             error_unexpected(p, &t, "end of statement");
@@ -1715,6 +1824,120 @@ static void check_labels_block(parser *p, const script_stmt *block, const label_
     }
 }
 
+static int names_has(char *const *v, size_t n, const char *s) {
+    for(size_t i = 0; i < n; i++) {
+        if(strcmp(v[i], s) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void names_add(char ***v, size_t *n, const char *s) {
+    if(!names_has(*v, *n, s)) {
+        *v = realloc(*v, sizeof(char *) * (*n + 1));
+        (*v)[(*n)++] = substr_dup(s, strlen(s));
+    }
+}
+
+typedef struct module_names {
+    script_program *prog;
+    char **funcs; /* Functions of the module */
+    size_t n_funcs;
+    char **declared; /* private a, b */
+    size_t n_declared;
+} module_names;
+
+static void module_names_collect(module_names *mn, const script_stmt *s) { /* Top level of a module, not bodies of functions */
+    if(!s) {
+        return;
+    }
+    script_program *prog = mn->prog;
+    switch(s->kind) {
+        case SCRIPT_STMT_FUNCTION:
+        case SCRIPT_STMT_FUNCTION_BLOCK:
+            names_add(&mn->funcs, &mn->n_funcs, s->var);
+            if(s->is_private) {
+                names_add(&prog->privates, &prog->n_privates, s->var);
+            }
+            return;
+        case SCRIPT_STMT_ASSIGN:
+            if(s->target->kind == SCRIPT_EXPR_VAR) {
+                names_add(&prog->module_vars, &prog->n_module_vars, s->target->name);
+                if(s->is_private) {
+                    names_add(&prog->privates, &prog->n_privates, s->target->name);
+                }
+            }
+            return;
+        case SCRIPT_STMT_FOR_RANGE:
+        case SCRIPT_STMT_FOR_IN:
+            names_add(&prog->module_vars, &prog->n_module_vars, s->var);
+            break;
+        case SCRIPT_STMT_PRIVATE:
+            for(size_t i = 0; i < s->n_names; i++) {
+                names_add(&prog->privates, &prog->n_privates, s->names[i]);
+                names_add(&mn->declared, &mn->n_declared, s->names[i]);
+            }
+            return;
+        default:
+            break;
+    }
+    module_names_collect(mn, s->then_s);
+    module_names_collect(mn, s->else_s);
+    module_names_collect(mn, s->body);
+    for(size_t i = 0; i < s->n_stmts; i++) {
+        module_names_collect(mn, s->stmts[i]);
+    }
+}
+
+typedef struct module_check {
+    parser *p;
+    const script_program *prog;
+} module_check;
+
+static void module_check_loop_cb(const script_stmt *s, void *data) { /* Loop variables of functions change variables of the module, probably not intended */
+    const module_check *mc = data;
+    if((s->kind == SCRIPT_STMT_FOR_RANGE || s->kind == SCRIPT_STMT_FOR_IN) && names_has(mc->prog->module_vars, mc->prog->n_module_vars, s->var)) {
+        script_diag_add(mc->p->diags, SCRIPT_DIAG_WARNING, mc->p->filename, s->loc, "the loop changes \"%s\", a variable of the module", s->var);
+    }
+}
+
+static void module_check_functions(module_check *mc, const script_stmt *s) {
+    if(!s) {
+        return;
+    }
+    if(s->kind == SCRIPT_STMT_FUNCTION || s->kind == SCRIPT_STMT_FUNCTION_BLOCK) { /* Parameters hide variables of the module */
+        script_stmt_walk(s->body, module_check_loop_cb, mc);
+        return;
+    }
+    module_check_functions(mc, s->then_s);
+    module_check_functions(mc, s->else_s);
+    module_check_functions(mc, s->body);
+    for(size_t i = 0; i < s->n_stmts; i++) {
+        module_check_functions(mc, s->stmts[i]);
+    }
+}
+
+static void module_analyze(parser *p, script_program *prog) { /* Variables and private names of a module, warnings for loops of functions changing them */
+    module_names mn = {.prog = prog};
+    module_names_collect(&mn, prog->body);
+    for(size_t i = 0; i < mn.n_declared; i++) { /* private x without a value: a variable unless a function */
+        if(!names_has(mn.funcs, mn.n_funcs, mn.declared[i])) {
+            names_add(&prog->module_vars, &prog->n_module_vars, mn.declared[i]);
+        }
+    }
+    for(size_t i = 0; i < mn.n_funcs; i++) {
+        free(mn.funcs[i]);
+    }
+    free(mn.funcs);
+    for(size_t i = 0; i < mn.n_declared; i++) {
+        free(mn.declared[i]);
+    }
+    free(mn.declared);
+    module_check mc = {.p = p, .prog = prog};
+    module_check_functions(&mc, prog->body);
+}
+
 static script_program *parse_program(const char *text, size_t len, const char *filename, script_diag **diags, int in_function) {
     script_program *prog = calloc(1, sizeof(script_program));
     if(!prog) {
@@ -1731,8 +1954,12 @@ static script_program *parse_program(const char *text, size_t len, const char *f
         p.incomplete = 1;
     }
     prog->incomplete = p.incomplete;
+    prog->module = p.module;
     if(!p.incomplete) {
         check_labels_block(&p, prog->body, NULL);
+        if(p.module && prog->body) {
+            module_analyze(&p, prog);
+        }
     }
     parser_free(&p);
     return prog;

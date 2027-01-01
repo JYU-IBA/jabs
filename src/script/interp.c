@@ -82,9 +82,19 @@ typedef struct scope { /* Variables, functions and imported modules of the main 
     struct script_module *modules;
 } scope;
 
+typedef struct name_set { /* Names by hash (open addressing), owned */
+    name_slot *map;
+    size_t cap, n; /* cap: power of two or 0 */
+} name_set;
+
 typedef struct script_module { /* import foo */
     char *name;
     script_value file; /* foo.file */
+    script_value info; /* foo.module: record of the module declaration */
+    char **vars; /* Variables of the module (assigned or declared private at its top level), functions use them directly */
+    size_t n_vars;
+    name_set privates; /* Not visible outside of the module */
+    const script_program *prog; /* While it is imported */
     scope sc;
     int busy; /* Being imported or a function of it is running */
     int removed; /* Freed when no longer busy */
@@ -236,6 +246,57 @@ static unsigned hash_str(const char *s) {
 
 static unsigned hash_name(const char *s) {
     return hash_str(s) % VAR_BUCKETS;
+}
+
+static int name_set_has(const name_set *s, const char *name) {
+    if(!s->cap) {
+        return 0;
+    }
+    unsigned h = hash_str(name);
+    for(size_t i = h & (s->cap - 1); s->map[i].name; i = (i + 1) & (s->cap - 1)) {
+        if(s->map[i].hash == h && strcmp(s->map[i].name, name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void name_set_add(name_set *s, const char *name) {
+    if(name_set_has(s, name)) {
+        return;
+    }
+    if(2 * (s->n + 1) > s->cap) {
+        name_set old = *s;
+        s->cap = s->cap ? 2 * s->cap : 8;
+        s->map = calloc(s->cap, sizeof(name_slot));
+        s->n = 0;
+        for(size_t i = 0; i < old.cap; i++) {
+            if(old.map[i].name) {
+                size_t j = old.map[i].hash & (s->cap - 1);
+                while(s->map[j].name) {
+                    j = (j + 1) & (s->cap - 1);
+                }
+                s->map[j] = old.map[i];
+                s->n++;
+            }
+        }
+        free(old.map);
+    }
+    unsigned h = hash_str(name);
+    size_t i = h & (s->cap - 1);
+    while(s->map[i].name) {
+        i = (i + 1) & (s->cap - 1);
+    }
+    s->map[i] = (name_slot) {str_dup(name), h, 0};
+    s->n++;
+}
+
+static void name_set_free(name_set *s) {
+    for(size_t i = 0; i < s->cap; i++) {
+        free((char *)s->map[i].name);
+    }
+    free(s->map);
+    memset(s, 0, sizeof(*s));
 }
 
 static scope *cur_scope(const script_interp *in) {
@@ -702,6 +763,9 @@ static void module_release(script_interp *in, script_module *m) { /* Removed (un
         scope_clear(in, &m->sc);
         free(m->name);
         script_value_free(&m->file);
+        script_value_free(&m->info);
+        strs_free(m->vars, m->n_vars);
+        name_set_free(&m->privates);
         free(m);
     }
 }
@@ -769,7 +833,7 @@ size_t script_interp_module_members(const script_interp *in, const char *module,
     if(!m) {
         return 0;
     }
-    size_t n = 1; /* file */
+    size_t n = 2; /* file, module */
     for(int i = 0; i < VAR_BUCKETS; i++) {
         for(const var_entry *v = m->sc.vars[i]; v; v = v->next) {
             n++;
@@ -782,16 +846,21 @@ size_t script_interp_module_members(const script_interp *in, const char *module,
     *is_function = calloc(n, sizeof(int));
     size_t j = 0;
     (*names)[j++] = "file";
+    (*names)[j++] = "module";
     for(int i = 0; i < VAR_BUCKETS; i++) {
         for(const var_entry *v = m->sc.vars[i]; v; v = v->next) {
-            (*names)[j++] = v->name;
+            if(!name_set_has(&m->privates, v->name)) {
+                (*names)[j++] = v->name;
+            }
         }
     }
     for(const user_func *f = m->sc.ufuncs; f; f = f->next) {
-        (*is_function)[j] = 1;
-        (*names)[j++] = f->name;
+        if(!name_set_has(&m->privates, f->name)) {
+            (*is_function)[j] = 1;
+            (*names)[j++] = f->name;
+        }
     }
-    return n;
+    return j; /* Without private names */
 }
 
 /* Builtin functions */
@@ -2365,6 +2434,14 @@ static int module_member(script_interp *in, const script_expr *e, const script_v
         *out = &m->file;
         return 1;
     }
+    if(strcmp(e->name, "module") == 0) {
+        *out = &m->info;
+        return 1;
+    }
+    if(name_set_has(&m->privates, e->name)) {
+        script_interp_error(in, e->loc, "%s is private in module %s", e->name, m->name);
+        return 1;
+    }
     const var_entry *v = scope_var_find(&m->sc, e->name);
     if(v) {
         *out = &v->value;
@@ -2811,7 +2888,7 @@ static int impure_stmt(purity *pu, const user_func *f, const script_stmt *s) {
             if(!local_target(f, s->target)) {
                 const script_expr *root = path_root(s->target);
                 const char *name = root && root->kind == SCRIPT_EXPR_VAR ? root->name : "?";
-                return impure_found(pu, f, s->loc, s->target->kind == SCRIPT_EXPR_MEMBER ? "assignment to a member of \"%s\"" : "assignment to global variable \"%s\"", name);
+                return impure_found(pu, f, s->loc, s->target->kind == SCRIPT_EXPR_MEMBER ? "assignment to a member of \"%s\"" : (f->module ? "assignment to variable \"%s\" of the module" : "assignment to global variable \"%s\""), name);
             }
             break;
         case SCRIPT_STMT_FOR_RANGE:
@@ -3132,6 +3209,10 @@ static user_func *module_call_target(script_interp *in, const script_expr *e) { 
     script_module *m = module_find(in, e->a->name);
     if(!m) {
         script_interp_error(in, e->a->loc, "\"%s\" is not an imported module (import %s)", e->a->name, e->a->name);
+        return NULL;
+    }
+    if(name_set_has(&m->privates, e->name)) {
+        script_interp_error(in, e->loc, "%s() is private in module %s", e->name, m->name);
         return NULL;
     }
     user_func *f = scope_func_find(&m->sc, e->name);
@@ -3886,6 +3967,11 @@ static script_exec_status exec_function_definition(script_interp *in, const scri
             f->src->len = in->prog->len;
         }
         script_stmt_walk(f->block, block_names_cb, f);
+        for(size_t i = 0; in->module && i < in->module->n_vars; i++) { /* Functions of a module use its variables, parameters hide them */
+            if(!strs_has(f->params, f->n_params, in->module->vars[i])) {
+                strs_add(&f->globals, &f->n_globals, in->module->vars[i]);
+            }
+        }
         for(size_t i = 0; i < f->n_globals; i++) { /* Globals are not locals, also if assigned before "global" */
             for(size_t j = 0; j < f->n_locals; j++) {
                 if(strcmp(f->locals[j], f->globals[i]) == 0) {
@@ -4110,6 +4196,26 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
                 return side_effect_not_allowed(in, s, "import");
             }
             return exec_import(in, s);
+        case SCRIPT_STMT_MODULE: {
+            if(!in->module || in->module->prog != in->prog) {
+                char *name = in->prog && in->prog->filename ? script_module_name(in->prog->filename) : NULL;
+                script_interp_error(in, s->loc, "this file is a module, import it instead (import %s)", name ? name : "name");
+                free(name);
+                return SCRIPT_EXEC_ERROR;
+            }
+            if(!s->value) {
+                return SCRIPT_EXEC_OK;
+            }
+            script_value info;
+            if(eval(in, s->value, &info)) {
+                return SCRIPT_EXEC_ERROR;
+            }
+            script_value_free(&in->module->info);
+            in->module->info = info;
+            return SCRIPT_EXEC_OK;
+        }
+        case SCRIPT_STMT_PRIVATE: /* Only in modules (parser), names are hidden by the import */
+            return SCRIPT_EXEC_OK;
         case SCRIPT_STMT_BREAK:
         case SCRIPT_STMT_CONTINUE:
             if(in->loop_depth == 0) {
@@ -4416,8 +4522,24 @@ static script_exec_status exec_import(script_interp *in, const script_stmt *s) {
     in->n_args = 0;
     in->i_arg = 0;
     in->module = m; /* Also checked in its scope */
+    m->info = script_value_record();
     script_program *prog = parse_checked(in, text, len, file, NULL, 0);
+    if(prog && !prog->module) {
+        script_interp_error(in, s->loc, "\"%s\" is not a module (a module starts with a module declaration, e.g. module {version: \"1.0\"})", file);
+        script_program_free(prog);
+        prog = NULL;
+    }
+    if(prog) {
+        for(size_t i = 0; i < prog->n_module_vars; i++) {
+            strs_add(&m->vars, &m->n_vars, prog->module_vars[i]);
+        }
+        for(size_t i = 0; i < prog->n_privates; i++) {
+            name_set_add(&m->privates, prog->privates[i]);
+        }
+        m->prog = prog;
+    }
     script_exec_status st = prog ? script_interp_run_program(in, prog) : SCRIPT_EXEC_ERROR;
+    m->prog = NULL;
     in->module = outer;
     in->args = args_caller;
     in->n_args = n_caller;
@@ -4461,6 +4583,8 @@ struct script_names {
     names_module *modules;
     size_t n_modules;
     int isolated; /* A module: variables of the running scope are not known */
+    char **privates; /* A module: private variables and functions */
+    size_t n_privates;
 };
 
 size_t script_names_list(const script_names *n, const char * const **names) {
@@ -4558,6 +4682,12 @@ script_names *script_names_new(void) {
 void script_names_add_program(script_names *n, const script_program *prog) {
     if(prog) {
         script_stmt_walk(prog->body, names_collect_cb, n);
+        for(size_t i = 0; i < prog->n_module_vars; i++) { /* Also private x without a value */
+            names_add(n, prog->module_vars[i]);
+        }
+        for(size_t i = 0; i < prog->n_privates; i++) {
+            strs_add(&n->privates, &n->n_privates, prog->privates[i]);
+        }
     }
 }
 
@@ -4571,6 +4701,9 @@ static script_names *names_clone(const script_names *n) {
     }
     for(size_t i = 0; i < n->n_modules; i++) {
         script_names_add_module(out, n->modules[i].name, names_clone(n->modules[i].members));
+    }
+    for(size_t i = 0; i < n->n_privates; i++) {
+        strs_add(&out->privates, &out->n_privates, n->privates[i]);
     }
     out->dynamic = n->dynamic;
     out->isolated = n->isolated;
@@ -4625,6 +4758,7 @@ void script_names_free(script_names *n) {
         script_names_free(n->modules[i].members);
     }
     free(n->modules);
+    strs_free(n->privates, n->n_privates);
     free(n);
 }
 
@@ -4748,7 +4882,9 @@ static void names_check_modules(names_check *nc, const script_expr *e, int membe
     const names_module *m = (e->kind == SCRIPT_EXPR_MEMBER || e->kind == SCRIPT_EXPR_CALL) && e->a && e->a->kind == SCRIPT_EXPR_VAR ? names_module_find(n, e->a->name) : NULL;
     script_diag_severity sev = m && m->members->dynamic ? SCRIPT_DIAG_WARNING : SCRIPT_DIAG_ERROR;
     if(e->kind == SCRIPT_EXPR_MEMBER && m) {
-        if(strcmp(e->name, "file") != 0 && !names_has(m->members, e->name)) {
+        if(strs_has(m->members->privates, m->members->n_privates, e->name)) {
+            script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, e->loc, "%s is private in module %s", e->name, m->name);
+        } else if(strcmp(e->name, "file") != 0 && strcmp(e->name, "module") != 0 && !names_has(m->members, e->name)) {
             if(strs_has(m->members->funcs, m->members->n_funcs, e->name)) {
                 script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, e->loc, "%s.%s is a function, call it with arguments: %s.%s(...)", m->name, e->name, m->name, e->name);
             } else {
@@ -4762,7 +4898,9 @@ static void names_check_modules(names_check *nc, const script_expr *e, int membe
             size_t i;
             for(i = 0; i < m->members->n_funcs && strcmp(m->members->funcs[i], e->name) != 0; i++) {
             }
-            if(i == m->members->n_funcs) {
+            if(strs_has(m->members->privates, m->members->n_privates, e->name)) {
+                script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, e->loc, "%s() is private in module %s", e->name, m->name);
+            } else if(i == m->members->n_funcs) {
                 script_diag_add(nc->diags, sev, nc->filename, e->loc, "module %s has no function \"%s\"", m->name, e->name);
             } else if(m->members->n_params[i] != e->n_args) {
                 script_diag_add(nc->diags, SCRIPT_DIAG_ERROR, nc->filename, e->loc, "function %s.%s takes %zu argument%s, %zu given", m->name, e->name,

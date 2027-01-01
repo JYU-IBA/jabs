@@ -27,7 +27,16 @@ typedef struct {
     int warning; /* The diagnostic is a warning */
 } check_case;
 
+#define PRIV "module {version: \"1.0\"}\nprivate c = 1\nprivate cache\nprivate function h() = {\n    c += 1\n    cache = c\n    return c\n}\nfunction g() = {\n    return h()\n}\n"
+
 static const check_case cases[] = {
+    {"import priv\nprint priv.g(), priv.module.version, priv.file\n", NULL, 0},
+    {"import priv\nprint priv.c\n", "c is private in module priv", 0},
+    {"import priv\nprint priv.cache\n", "cache is private in module priv", 0},
+    {"import priv\nprint priv.h()\n", "h() is private in module priv", 0},
+    {"import plain\n", "plain.jbs\" is not a module", 0},
+    {PRIV, NULL, 0}, /* A module checked by itself (jabs --check priv.jbs) */
+    {"module\ni = 0\nfunction f() = {\n    do for [i = 1:2] {\n    }\n}\n", "the loop changes \"i\", a variable of the module", 1},
     {"import foo\nprint foo.x, foo.bar(1), foo.file, foo.n\nfoo.bar(2)\n", NULL, 0},
     {"import foo\nprint foo.y\n", "module foo has no variable \"y\"", 0},
     {"import foo\nprint foo.bar(1, 2)\n", "function foo.bar takes 1 argument, 2 given", 0},
@@ -70,9 +79,11 @@ int main(void) {
         fprintf(stderr, "Can not make a directory.\n");
         return EXIT_FAILURE;
     }
-    write_text(dir, "foo.jbs", "x = 1\nfunction bar(y) = {\n    global n\n    n = y\n    return x*y\n}\n");
-    write_text(dir, "bad.jbs", "print main_only\n");
-    write_text(dir, "dyn.jbs", "eval \"a = 1\"\n");
+    write_text(dir, "foo.jbs", "module\nx = 1\nn = 0\nfunction bar(y) = {\n    n = y\n    return x*y\n}\n");
+    write_text(dir, "bad.jbs", "module\nprint main_only\n");
+    write_text(dir, "dyn.jbs", "module\neval \"a = 1\"\n");
+    write_text(dir, "priv.jbs", PRIV);
+    write_text(dir, "plain.jbs", "x = 1\n");
     script_session *s = script_session_init(jibal, NULL);
     int fails = 0;
     size_t n = 0;
@@ -100,7 +111,7 @@ int main(void) {
     fprintf(stderr, "%zu check cases, %i failures.\n", n, fails);
     script_session_free(s);
     jibal_free(jibal);
-    const char *files[] = {"foo.jbs", "bad.jbs", "dyn.jbs"};
+    const char *files[] = {"foo.jbs", "bad.jbs", "dyn.jbs", "priv.jbs", "plain.jbs"};
     for(size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
         char path[4096];
         snprintf(path, sizeof(path), "%s/%s", dir, files[i]);
