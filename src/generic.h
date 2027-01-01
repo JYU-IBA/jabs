@@ -34,7 +34,7 @@ void fclose_file_or_stream(FILE *f); /* fclose() if f is not stdout or stderr */
 
 char *strdup_non_null(const char *s); /* if s is NULL, returns NULL, else strdup(s) */
 int asprintf_append(char **ret, const char *format, ...);
-int is_match(const char *candidate, const char *pattern); /* stolen from https://stackoverflow.com/questions/23457305/compare-strings-with-wildcard because of laziness. License unknown. */
+int is_match(const char *candidate, const char *pattern); /* Wildcards: * (any characters) and ? (one character) */
 char *jabs_strip_newline(char *str);
 int jabs_line_is_comment(const char *line);
 char *jabs_file_extension(char *filename); /* Returns pointer in filename to the LAST dot, '.' in string filename or beginning of filename if not found. */

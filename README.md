@@ -76,8 +76,8 @@ User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) 
  - Basic RBS spectrum simulation with Rutherford and Andersen cross-sections.
  - Atomic data, electronic stopping and straggling given by [JIBAL](https://github.com/JYU-IBA/jibal).
  - Automatic simulation of recoil spectra when working in forward angles (ERDA) and simulation of both solutions (+/-) for RBS when possible
- - Arbitrary cross sections and reactions from R33 files. Both EBS (Q-value is zero) and particle-particle NRA are implemented. 
- - Point-by-point and layered sample models
+ - Arbitrary cross sections and reactions from R33 files. Both EBS (Q-value is zero) and particle-particle NRA are implemented. Screened cross sections (Andersen, L'Ecuyer, or computed from the universal, Thomas-Fermi or NLH potential). See [docs/reactions.md](docs/reactions.md).
+ - Point-by-point and layered sample models. See [docs/sample.md](docs/sample.md).
  - Roughness using a gamma distribution and arbitrary roughness using files (weight and thickness tables)
  - Arbitrary geometry, detector and sample tilt can be expressed in arbitrary spherical coordinates
  - Transmission geometry
@@ -86,7 +86,7 @@ User functions (`OSi() = sample.layer[2].conc["O"]/sample.layer[2].conc["Si"]`) 
  - Multilayer foil in front of detector
  - Reading of experimental data, integer factor compress
  - Fitting to experimental spectrum (multidimensional non-linear least squares fitting)
- - Simultaneous multi-detector simulation and fitting.
+ - Simultaneous multi-detector simulation and fitting. See [docs/detectors.md](docs/detectors.md).
  - Faster (less accurate) modes
  - Slower (more accurate) modes 
  - Two-phase fitting, where faster physics model is used in the beginning and more accurate (user configurable) model is turned on after the first phase is starting to converge. User can skip the faster fitting phase.

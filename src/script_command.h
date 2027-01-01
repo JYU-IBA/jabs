@@ -107,6 +107,8 @@ const char *script_help_topic_name(size_t i); /* NULL after the last topic */
 #define SCRIPT_HELP_WORDS_MAX 8
 size_t script_help_words_at(const script_session *s, const char *text, size_t len, size_t cursor, char ***words); /* Words for script_help_text() at cursor (byte offset) of text: the command (e.g. "set", "detector"), the function called or "syntax" for a keyword, else "help". Caller frees the words and the array. */
 char *script_help_brief(const script_session *s, const char *text, size_t len, size_t cursor); /* A few lines on the command, key of a command or function at cursor, NULL if nothing specific. Caller frees. */
+const char *script_help_syntax_section_name(size_t i); /* Sections of help syntax, NULL after the last */
+const char *script_help_syntax_section_of(const char *keyword); /* Section of help syntax on a keyword */
 char *script_help_text(const script_session *s, const char * const *words, size_t n); /* What "help words" prints: a topic, a command (e.g. "set", "detector") or a function. Caller frees. */
 script_command_status script_help_version(script_session *s, struct script_args *a);
 script_command_status script_help_commands(script_session *s, struct script_args *a);

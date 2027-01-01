@@ -12,6 +12,7 @@
 
  */
 #include "helpbrowser.h"
+#include <cstring>
 #include <QTreeWidget>
 #include <QTextBrowser>
 #include <QLineEdit>
@@ -108,8 +109,17 @@ void HelpBrowser::populate()
     QTreeWidgetItem *topics = new QTreeWidgetItem(tree, {tr("Topics")});
     const char *name;
     for(size_t i = 0; (name = script_help_topic_name(i)); i++) {
+        if(strcmp(name, "syntax") == 0 || strcmp(name, "functions") == 0) { /* Items of their own */
+            continue;
+        }
         QTreeWidgetItem *item = new QTreeWidgetItem(topics, {QString::fromUtf8(name)});
         item->setData(0, Qt::UserRole, QStringList(QString::fromUtf8(name)));
+    }
+    QTreeWidgetItem *syntax = new QTreeWidgetItem(tree, {tr("Syntax")});
+    syntax->setData(0, Qt::UserRole, QStringList("syntax"));
+    for(size_t i = 0; (name = script_help_syntax_section_name(i)); i++) {
+        QTreeWidgetItem *item = new QTreeWidgetItem(syntax, {QString::fromUtf8(name)});
+        item->setData(0, Qt::UserRole, QStringList({"syntax", QString::fromUtf8(name)}));
     }
     QTreeWidgetItem *commands = new QTreeWidgetItem(tree, {tr("Commands")});
     commandsAdd(commands, session->commands, QStringList(), 0);

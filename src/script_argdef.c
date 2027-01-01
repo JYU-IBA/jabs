@@ -847,7 +847,10 @@ static const char *value_name(const script_argval *v) {
 static int check_dim(binder *b, const script_argval *v, script_quantity q) {
     const script_argdef *d = v->def;
     char d1[64], d2[64];
-    const char *what = value_name(v);
+    char what[128] = "";
+    if(d->name || (v->key && v->key->key)) { /* Without a name of its own, "angle: expected angle" */
+        snprintf(what, sizeof(what), "%s: ", value_name(v));
+    }
     int none = script_dim_is_none(q.dim);
     switch(d->type) {
         case SCRIPT_ARGT_NUMBER:
@@ -856,7 +859,7 @@ static int check_dim(binder *b, const script_argval *v, script_quantity q) {
         case SCRIPT_ARGT_BOOL:
             if(!none) {
                 dim_text(q.dim, d1, sizeof(d1));
-                report(b, SCRIPT_DIAG_ERROR, v->src, "%s: expected %s, got %s (\"%s\")", what, d->type == SCRIPT_ARGT_BOOL ? "true or false" : "a number", d1, v->src->text);
+                report(b, SCRIPT_DIAG_ERROR, v->src, "%sexpected %s, got %s (\"%s\")", what, d->type == SCRIPT_ARGT_BOOL ? "true or false" : "a number", d1, v->src->text);
                 return -1;
             }
             if(d->type == SCRIPT_ARGT_INT && (q.value != floor(q.value) || fabs(q.value) > 2147483647.0)) {
@@ -892,7 +895,7 @@ static int check_dim(binder *b, const script_argval *v, script_quantity q) {
                 if(!any && !script_dim_equal(q.dim, expected)) {
                     dim_text(expected, d1, sizeof(d1));
                     dim_text(q.dim, d2, sizeof(d2));
-                    report(b, SCRIPT_DIAG_ERROR, v->src, "%s: expected %s, got %s (\"%s\")", what, d1, d2, v->src->text);
+                    report(b, SCRIPT_DIAG_ERROR, v->src, "%sexpected %s, got %s (\"%s\")", what, d1, d2, v->src->text);
                     return -1;
                 }
             }

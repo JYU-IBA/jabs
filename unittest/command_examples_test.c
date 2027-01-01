@@ -19,6 +19,7 @@
 #include "script_session.h"
 #include "script_host.h"
 #include "script_command.h"
+#include "generic.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -156,7 +157,7 @@ static int check_help_words(const script_session *s) { /* Help at a cursor ('|')
         {"se|t energy 2MeV", "set"},
         {"x = s|in(30deg)", "sin"},
         {"do for [i = 1:2] { simu|late }", "simulate"},
-        {"do f|or [i = 1:2] { simulate }", "syntax"},
+        {"do f|or [i = 1:2] { simulate }", "syntax flow"},
         {"print \"a; set\"; fit| fluence", "fit"},
         {"x| = 1", "help"},
         {"load exp \"a.dat\"\nset det| theta 160deg", "set detector"},
@@ -177,6 +178,26 @@ static int check_help_words(const script_session *s) { /* Help at a cursor ('|')
         free(words);
         if(strcmp(got, cases[i].words) != 0) {
             fprintf(stderr, "help words of \"%s\": got \"%s\", expected \"%s\"\n", cases[i].text, got, cases[i].words);
+            fails++;
+        }
+    }
+    return fails;
+}
+
+static int check_match(void) { /* Fit variable patterns */
+    static const struct {
+        const char *name;
+        const char *pattern;
+        int match;
+    } cases[] = {
+        {"thick1", "thick1*", 1}, {"thick1", "*1", 1}, {"thick1", "*1*", 1}, {"thick1", "thick?", 1}, {"thick1", "*", 1},
+        {"det1_calib_slope", "det*_calib_*", 1}, {"aab", "*ab", 1}, {"abab", "*ab*ab", 1}, {"thick12", "thick?", 0},
+        {"thick1", "rough*", 0}, {"thick1", "thick1?", 0}, {"", "*", 1}, {"", "?", 0}, {"abc", "a*c*d", 0},
+    };
+    int fails = 0;
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        if(is_match(cases[i].name, cases[i].pattern) != cases[i].match) {
+            fprintf(stderr, "is_match(\"%s\", \"%s\") is not %i\n", cases[i].name, cases[i].pattern, cases[i].match);
             fails++;
         }
     }
@@ -262,7 +283,7 @@ int main(void) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
-    int fails = check_help_words(s) + check_help_brief(s) + check_echo(s) + check_highlight() + check_highlight_memory(s) + check_rejected(s) + check_unused_call(s)
+    int fails = check_match() + check_help_words(s) + check_help_brief(s) + check_echo(s) + check_highlight() + check_highlight_memory(s) + check_rejected(s) + check_unused_call(s)
         + check_errors(s, "y = assert(1)\nprint 1 + assert(1)\nassert(1)\nh(x) = assert(x)\n", 3, "assert() has no value")
         + check_errors(s, "x = script.line . script.file . script.function\ny = script.foo\nprint script\n", 2, "use script.file, script.line or script.function")
         + check_errors(s, "script.line = 2\n", 1, "members of script can not be changed");

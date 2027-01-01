@@ -723,27 +723,15 @@ static script_command *prop_commands(prop_commands_mode mode) { /* Commands of p
         if((mode == PROP_COMMANDS_ENABLE || mode == PROP_COMMANDS_DISABLE) && p->type != JIBAL_CONFIG_VAR_BOOL) {
             continue;
         }
-        char *help = NULL;
-        if(p->help) {
-            asprintf_append(&help, "%s. ", p->help);
-        }
-        if(p->type == JIBAL_CONFIG_VAR_UNIT && p->unit) {
-            asprintf_append(&help, "E.g. %s.", p->unit);
-        } else if(p->type == JIBAL_CONFIG_VAR_OPTION && p->options) {
-            asprintf_append(&help, "One of:");
-            for(const jibal_option *o = p->options; o->s; o++) {
-                asprintf_append(&help, " \"%s\"", o->s);
-            }
-        } else {
-            asprintf_append(&help, "%s.", jibal_config_var_type_name(p->type));
-        }
+        char *help = NULL; /* The usage shows the kind of value (<angle>, <true or false>, options) */
+        asprintf_append(&help, "%s.", p->help ? p->help : p->legacy);
         static const script_command_fn f[] = {script_set_prop, script_show_prop, script_enable_prop, script_disable_prop};
         script_command *c = add(&head, p->legacy, help, f[mode], NULL);
         free(help);
         c->prop = p;
         if(mode == PROP_COMMANDS_SET) {
             c->args_owned = calloc(2, sizeof(script_argdef));
-            c->args_owned[0] = (script_argdef) {.type = prop_argtype(p), .id = ARG_VALUE, .name = p->legacy, .unit = p->unit_type ? p->unit_type : '*', .flags = p->type == JIBAL_CONFIG_VAR_OPTION ? SCRIPT_ARG_PREFIX : 0, .options = p->options};
+            c->args_owned[0] = (script_argdef) {.type = prop_argtype(p), .id = ARG_VALUE, .unit = p->unit_type ? p->unit_type : '*', .flags = p->type == JIBAL_CONFIG_VAR_OPTION ? SCRIPT_ARG_PREFIX : 0, .options = p->options};
             c->args = c->args_owned;
         }
     }
@@ -958,7 +946,7 @@ script_command *script_commands_create(script_session *s) {
         "load reaction \"reaction.r33\"           # Reaction from an R33 file\n"
         "load reaction \"reaction.r33\" max 3MeV  # Used up to 3 MeV";
 #ifdef JABS_PLUGINS
-    add(&c2->subcommands, "plugin", "Load a reaction from a plugin.", script_load_reaction_plugin, args_load_reaction_plugin);
+    add(&c2->subcommands, "plugin", "Load a reaction from a plugin, a shared library that gives the cross section. Arguments after the target isotope are given to the plugin.", script_load_reaction_plugin, args_load_reaction_plugin);
 #else
     (void) c2;
 #endif
@@ -1004,7 +992,9 @@ script_command *script_commands_create(script_session *s) {
 
     c = add(&head, "add", "Add something.", NULL, NULL);
     c2 = add(&c->subcommands, "detector", "Add a detector.", NULL, NULL);
-    add(&c2->subcommands, "default", "Add a default detector.", script_add_detector_default, NULL);
+    add(&c2->subcommands, "default", "Add a detector with default properties.", script_add_detector_default, NULL)->examples =
+        "add detector default\n"
+        "set detector 2 theta 150deg  # Properties of the new detector";
     c2 = add(&c->subcommands, "fit", "Add something related to fit.", NULL, NULL);
     add(&c2->subcommands, "range", "Add a fit range", script_add_fit_range, args_ranges)->examples =
         "add fit range [200:449] [450:700]  # Channels 200-449 and 450-700\n"
@@ -1053,7 +1043,7 @@ script_command *script_commands_create(script_session *s) {
     add(&head, "roi", "Show information from a region of interest.", script_roi, args_ranges)->examples =
         "roi [1100:1300]    # Channels 1100-1300 (also 1100 and 1300)\n"
         "roi 2 [100:300]    # Detector 2";
-    add(&head, "simulate", "Run a simulation.", script_simulate, NULL);
+    add(&head, "simulate", "Run a simulation. It needs a sample (\"set sample\"), reactions are added if there are none (\"help reactions\"). \"show simulation\" shows the settings.", script_simulate, NULL);
 
     c = add(&head, "merge", "Merge something.", NULL, NULL);
     c2 = add(&c->subcommands, "sample", "Merge something sample related.", NULL, NULL);
@@ -1886,143 +1876,76 @@ static const script_command *command_path(const script_command *commands, const 
     return c;
 }
 
-static const struct help_topic topics[] = {
-            {"help", "Help is available on following topics (e.g. help \"help\"), on commands (e.g. help set detector)\nand on functions (e.g. help kin_rbs):\n"},
-            {"simulate", "Simulate (or \"sim\") command will run a simulation.\nYou need to set sample with \"set sample\" and override defaults (run \"show sim\") first and,\noptionally, define reactions.\nSee also \"help reactions\", \"help sample\""},
-            {"reactions", "Run \"help add reaction\" to see help on \"add reaction\".\nYou can see added reactions with \"show reactions\".\nRBS and ERDA reactions are added automatically if no reactions are added before running a simulation/fit."},
-            {"sample", "Run \"help set sample\" to see help on set sample. You can also \"load sample\"."},
-            {"functions", NULL}, /* List of functions, also help <function> */
-            {"syntax",
-             "Statements are separated by newlines or \";\". A line ending with \"\\\" continues on the next line.\n"
-             "Comments start with \"#\" (outside strings). docs/syntax.md (in the source code) has more.\n"
+static const struct syntax_section {
+    const char *name;
+    const char *title;
+    const char *text; /* Lines starting with a space are as written, other lines are wrapped */
+} syntax_sections[] = {
+        {"statements", "Statements, comments and commands",
+             "Statements are separated by newlines or \";\". A line ending with \"\\\" continues on the next line. Comments start with \"#\" (outside strings).\n"
              "\n"
-             "Commands:\n"
              "  set energy 2MeV                  Command and arguments separated by spaces, commands can be short.\n"
              "  set energy (E*1.1)               Arguments can be expressions in parentheses, or variables.\n"
              "  load exp \"data file.dat\"         File names are strings, a variable in parentheses: load exp (f).\n"
+             "  print \"E = \", E                  Values separated by spaces, quantities in a suitable unit.\n"
              "\n"
-             "Variables and values:\n"
+             "Scripts are checked before they run, \"jabs --check script.jbs\" only checks. \"help syntax all\" shows all sections, docs/syntax.md (in the source code) has details.\n"},
+        {"variables", "Variables and values",
              "  E = 2 MeV                        Numbers with units are quantities. Units combine (keV/ns).\n"
              "  m = 0xFF                         Hexadecimal integer (255), no unit, at most 2**53 - 1.\n"
              "  t = \"30 tfu\"                     Strings are converted to quantities when needed (t*2 is 60 tfu).\n"
              "  print E/1keV, value(E, \"keV\")    Both give 2000. Dimensions are checked (1 keV + 1 m is an error).\n"
-             "  print \"E = \", E                  Values separated by spaces, quantities in a suitable unit.\n"
              "  E += 100keV                      E = E + 100keV, also -= *= /= %= and .= (strings and lists).\n"
              "  i++, i--                         Adds or subtracts 1 (integers). In an expression the value is i\n"
              "                                   before the change, as in C: print i++, while(i++ < 3).\n"
              "  undefine E                       Removes a variable (or a function, or a module).\n"
-             "Strings are in double quotes, with escapes \\n (newline), \\t, \\r, \\\\ and \\\" (\"a\\tb\\n\"), or in single\n"
-             "quotes, as written ('C:\\data\\a.dat', '' is a quote: 'it''s'). Other backslashes in double quotes are\n"
-             "errors.\n"
+             "  local x = 1, local x, y          Variables of the block (loop, if, function, file) to its end.\n"
              "\n"
-             "Local variables, in any block (loops, if, functions, the file) of scripts, modules and functions:\n"
-             "  local x = 1, local x, y          Variables of the block to its end. They hide variables with the\n"
-             "                                   same name (also of a module). A new one in each pass of a loop.\n"
-             "                                   Functions called in the block do not see them, eval and words of\n"
-             "                                   commands do.\n"
+             "Local variables hide others with the same name. Functions called in the block do not see them.\n"},
+        {"strings", "Strings",
+             "  s = \"a\\tb\\n\"                     Double quotes: escapes \\n (newline), \\t, \\r, \\\\ and \\\".\n"
+             "  f = 'C:\\data\\a.dat'              Single quotes: as written, '' is a quote ('it''s').\n"
+             "  s . \"x\", s[2:3]                  Joins strings, substring (the first character is 1).\n"
+             "  s eq \"a\", s ne \"a\"               Compares strings.\n"
              "\n"
-             "Script arguments:\n"
-             "  load script \"fit.jbs\" a.dat 165deg\n"
-             "                                   Arguments of a script, on the command line: jabs fit.jbs -- a.dat\n"
-             "  f = arg()                        Takes the next argument (a string, a number when needed).\n"
-             "  th = arg(\"165deg\")               The default, if no arguments are left. nargs(): number left.\n"
-             "Each script has its own arguments. jabs -e 'th = 165deg' fit.jbs runs statements before the scripts.\n"
+             "String functions: strlen substr strstrt words word trim split join sprintf number, see \"help functions\".\n"},
+        {"operators", "Operators and constants",
+             "  + - * / % **                     Arithmetic, ** is power.\n"
+             "  == != < <= > >=                  Comparisons, of quantities with dimensions.\n"
+             "  && || !                          Logic, true and false are constants.\n"
+             "  c ? a : b                        a if c is true, else b.\n"
+             "  .                                Joins strings or lists.\n"
+             "  const.pi, const.e, const.c       Physical constants (SI), e.g. value(2MV*const.e, \"MeV\").\n"
              "\n"
-             "Tests:\n"
-             "  assert(n == 3)                   Error \"assertion failed: n == 3\" if the condition is false.\n"
-             "  assert(x > 0, \"x is \" . x)       The message is added to the error.\n"
-             "\n"
-             "Files:\n"
-             "  f = fopen(\"out.csv\", \"w\")        Opens a file for writing (\"a\" appends), f is a handle.\n"
-             "  fprint(f, th, E)                 Writes like print: values separated by spaces and a newline.\n"
-             "  fprintf(f, \"%g,%g\\n\", th, E)     Formatted like sprintf(): no newline unless \"\\n\" is given.\n"
-             "  fclose(f)                        Closes the file (also closed by \"reset\" and when JaBS exits).\n"
-             "  f = fopen(\"a.gz\", \"wb\")          Binary (\"ab\" appends), fwrite(f, [31, 139]) writes bytes.\n"
-             "  l = readlines(\"a.dat\")           Lines of a file, a list of strings. string_bytes(s): bytes of s.\n"
-             "Formats of sprintf() and fprintf() also understand \\n, \\t and \\\\ in single quotes, other backslashes\n"
-             "are kept. File functions can not be used in err() or result().\n"
-             "Bitwise operations on integers (0 to 2**53 - 1): bits_and(a, b), bits_or(a, b), bits_xor(a, b),\n"
-             "bits_shift(a, n).\n"
-             "\n"
-             "Lists:\n"
+             "Bitwise operations are functions (bits_and, bits_or, bits_xor, bits_shift). \"show members\" lists the constants, \"help functions\" the functions.\n"},
+        {"lists", "Lists",
              "  th = [150deg, 160deg, 170deg]    Elements are numbers, strings, lists or records. [] is empty.\n"
              "  th[1], th[2:3], th[2:*]          Element (the first is 1) and slices (lists).\n"
              "  th[2] = 165deg                   Changes an element, also nested (r[2][1] = 5).\n"
              "  th = append(th, 175deg)          Adds elements at the end. \".\" joins two lists: th . [175deg].\n"
              "  do for [t in th] { ... }         Loops over the elements, with their units.\n"
-             "Lists are values: a copy (assignment, function argument) does not change when the original does. A\n"
-             "copy shares the elements until one of them changes, x = append(x, ...) and x .= l add in place.\n"
-             "== and != compare lists, other operators are errors: use a loop or a function. A list can not be a\n"
-             "command argument, use an element (set det theta th[1]).\n"
-             "List functions: len(l), append(l, x, ...), range(a, b [, step]), sum(l), mean(l), min(l), max(l),\n"
-             "find(l, x), split(s [, sep]), join(l [, sep]).\n"
              "\n"
-             "Records:\n"
+             "Lists are values: a copy does not change when the original does. == and != compare lists, other operators are errors. Commands take elements, not lists (set det theta th[1]). List functions: len append range sum mean min max find split join.\n"},
+        {"records", "Records",
              "  p = {name: \"Au\", E: 2MeV}        Fields with names, values of any type.\n"
              "  p.E, p.E = 3MeV, p.th[1]         Reads and changes fields. Only existing fields can be assigned.\n"
-             "Records are values like lists. == and != compare all fields (in any order), other operators are\n"
-             "errors: use a field. fields(r) is a list of the field names. A record can not be a command argument,\n"
-             "use a field (set energy p.E).\n"
+             "  fields(p)                        A list of the field names.\n"
              "\n"
-             "Spectra as lists of records {channel, energy, counts}, energies from the calibration of spectra:\n"
-             "  s = spectrum(\"exp\")              \"exp\", \"sim\", \"ref\", a reaction (\"RBS 197Au\") or its number in\n"
-             "                                   \"show reactions\" (\"1\"). Optional second argument: the detector.\n"
-             "  do for [c in s] {t += c.counts}  Elements are records.\n"
-             "  l = spectra()                    List of {name, reaction, ds, data}, data as from spectrum().\n"
-             "Reaction spectra use the calibration of their product (\"set det calibration H ...\").\n"
-             "\n"
-             "Operators: + - * / % ** (power), == != < <= > >=, && || !, ?: (condition ? a : b),\n"
-             "\".\" (joins strings or lists), eq ne (compare strings), s[i:j] (substring, first character is 1).\n"
-             "Constants: true, false. Physical constants (e.g. const.pi) are in the const namespace, see below.\n"
-             "Functions: sqrt exp log log10 sin cos tan asin acos atan atan2 abs floor ceil int min max, strlen\n"
-             "substr strstrt words word trim sprintf gprintf, exists(\"name\"), value(q [, \"unit\"]), dim(q)\n"
-             "(dimension as a string), number(s), isnumber(s), pm(x, dx [, \"unit\"]) (e.g. \"32.62 +/- 0.24 tfu\",\n"
-             "unit can also be \"%\").\n"
-             "Isotopes and kinematics: mass(\"28Si\") (isotope), mass(\"Si\") (average), Z(\"Si\"), kin_rbs(m1, m2,\n"
-             "theta [, \"-\"]), kin_erd(m1, m2, theta) (kinematic factors, masses are isotopes, elements or masses,\n"
-             "\"-\" is the lower energy solution), kin_nra(\"2H\", \"16O\", \"1H\", theta, E [, Q]) (product energy, Q\n"
-             "from masses unless given), e.g. print 2MeV*kin_rbs(\"4He\", \"197Au\", 165deg). Cross sections:\n"
-             "sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV [, \"model\"]), sigma_erd(...).\n"
-             "Spectra: counts(low, high [, \"exp\"|\"sim\"|\"ref\"] [, detector]) (channels or energies, like roi),\n"
-             "channel(E), energy(ch).\n"
-             "\n"
-             "User functions (\"show user\" lists them), always called as f(x), no space before \"(\":\n"
-             "  sq(x) = x*x                      An expression, evaluated at each call, may use variables and\n"
-             "                                   namespaces.\n"
+             "Records are values like lists. == and != compare all fields. Commands take fields, not records (set energy p.E).\n"},
+        {"functions", "User functions",
+             "  sq(x) = x*x                      An expression, evaluated at each call.\n"
              "  OSi() = sample.layer[2].conc[\"O\"]/sample.layer[2].conc[\"Si\"]\n"
              "  function scan(t1, t2) = {        Statements: commands, flow control, local variables.\n"
              "      do for [th = t1:t2:5] { set det theta th*1deg; simulate }\n"
              "      return fit.chisq             Value of the call. \"return\" alone or the end: no value.\n"
              "  }\n"
              "  scan(150, 170)                   A call as a statement, its value (if any) is not used.\n"
-             "Variables assigned in a function (also loop variables) are local, \"global n\" in the function writes\n"
-             "the global variable n instead. Loaded scripts and eval run at the top level. A name is either a\n"
-             "(global) variable or a function, not both. Calls can be nested 100 deep (also recursion), use loops\n"
-             "instead.\n"
+             "  global n                         In a function: n is the global variable.\n"
              "\n"
-             "Modules:\n"
-             "  import foo                       Runs foo.jbs once (checked first, like load script), its\n"
-             "                                   variables and functions are then foo.x and foo.f(x).\n"
-             "  import \"dir/foo.jbs\"             Imports a file, also as foo.\n"
-             "  foo.file, foo.module             File of the module (full path) and its information (a record).\n"
-             "A module starts with a declaration, optionally with information (constant values), comments may be\n"
-             "before it:\n"
-             "  module {version: \"1.0\", authors: [\"A. Author\"], license: \"GPL-2.0-or-later\", description: \"...\"}\n"
-             "Its variables are the names assigned at its top level (outside of functions), its functions use them\n"
-             "directly (no \"global\"), other names assigned in functions are local, parameters hide variables of\n"
-             "the module.\n"
-             "  private x = 1, private x, y      Variables and functions only for the module, not foo.x elsewhere.\n"
-             "  private function f(x) = { ... }  (also private f(x) = ...)\n"
-             "A module does not see the variables or functions of the script importing it (or modules imported by\n"
-             "that script). Only the module changes its variables, foo.x = 1 is an error elsewhere. A module file\n"
-             "can not be run or loaded, only imported. A module is imported once (\"undefine foo\" removes it, as\n"
-             "does \"reset\"). Modules are looked for in the directory of the importing script, the current\n"
-             "directory and the user module directory (~/.jabs/modules, on Windows %APPDATA%\\jabs\\modules).\n"
-             "See docs/modules.md.\n"
-             "\n"
-             "Flow control:\n"
+             "Calls are f(x), with no space before \"(\". Variables assigned in a function are local unless declared global. A name is either a variable or a function, not both. \"show user\" lists the functions.\n"},
+        {"flow", "Flow control",
              "  if (x > 1) { ... } else { ... }\n"
-             "  while (n < 5) { ...; n = n + 1 }\n"
+             "  while (n < 5) { ...; n++ }\n"
              "  do for [th = 150:170:5] { set det theta th*1deg; simulate }\n"
              "  do for [f in \"a.dat b.dat\"] { load exp (f); fit fluence }\n"
              "  break, continue                  In loops.\n"
@@ -2030,38 +1953,69 @@ static const struct help_topic topics[] = {
              "                                   it sees parameters and locals, new variables are locals.\n"
              "  exit, exit error \"message\"       Stops the script, with an error if \"error\" is given.\n"
              "  again:                           A jump target (a name and \":\" on its own line).\n"
-             "  jump again                       Continues after the target. Targets in the same block or blocks\n"
-             "                                   around it can be jumped to (also out of loops), not into a block\n"
-             "                                   or out of a function.\n"
+             "  jump again                       Continues after the target.\n"
              "\n"
-             "See \"help functions\" for all functions, e.g. \"help kin_rbs\".\n"
+             "Jumps can leave blocks and loops, not enter a block or leave a function.\n"},
+        {"modules", "Modules",
+             "  import foo                       Runs foo.jbs once (checked first, like load script), its\n"
+             "                                   variables and functions are then foo.x and foo.f(x).\n"
+             "  import \"dir/foo.jbs\"             Imports a file, also as foo.\n"
+             "  foo.file, foo.module             File of the module (full path) and its information (a record).\n"
+             "  module {version: \"1.0\"}          Declaration, the first statement of a module file.\n"
+             "  private x = 1, private x, y      Variables and functions only for the module, not foo.x elsewhere.\n"
+             "  private function f(x) = { ... }  Also private f(x) = ...\n"
              "\n"
-             "Simulation, fit, detectors and sample can be accessed as values (see \"show members\"):\n"
-             "  sim.energy, det[1].theta, det[\"name\"].theta\n"
-             "                                   Simulation and detectors\n"
-             "  fitvar.thick1, fitvar.thick1.err Fit variables (\"show fit variables\"), errors of the last fit\n"
-             "  fit.chisq, fit.vars              Fit results, variables of the last fit (separated by spaces)\n"
-             "  fit.covar[a][b], fit.corr[a][b]  Covariance, correlation (a and b: e.g. \"thick1\" or 2 in fit.vars)\n"
-             "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"],\n"
-             "  sample.layer[1].areal[\"Si\"], sample.areal[\"Au\"]\n"
-             "                                   Sample. areal is the sum of layers, also for depth profiles\n"
-             "                                   (concentration is linear between points).\n"
-             "  const.c, const.e, const.h, const.hbar, const.k_B, const.N_A, const.u, const.m_e, const.m_p,\n"
-             "  const.m_n, const.eps0, const.alpha, const.r_e, const.pi\n"
-             "                                   Physical constants (SI), e.g. value(2MV*const.e, \"MeV\")\n"
-             "  script.file, script.line, script.function\n"
-             "                                   Where the expression is (function is \"\" outside functions)\n"
-             "err(expression) is the uncertainty of the expression from the last fit (propagated using covariances\n"
-             "of the fit variables). result(expression [, \"unit\"]) is pm(expression, err(expression)), e.g.\n"
-             "result(OSi()), result(sample.areal[\"Au\"]) or result(sample.layer[2].conc[\"O\"], \"%\"). Give err() and\n"
-             "result() an expression or a function, not a variable: variables are constants (a variable computed\n"
-             "from simulation, fit or sample values gives a warning). err() and result() evaluate the expression\n"
-             "many times, functions in it must not have side effects (commands, assignments to global variables or\n"
-             "namespaces, eval, exit).\n"
-             "Simulation, detectors and fit variables can be written (e.g. fitvar.thick1 = 30tfu) after\n"
-             "\"set strict false\".\n"
+             "A module sees only its own variables and functions, and only it changes them. Modules are looked for in the directory of the importing script, the current directory and ~/.jabs/modules (on Windows %APPDATA%\\jabs\\modules). See docs/modules.md.\n"},
+        {"scripts", "Script arguments and tests",
+             "  load script \"fit.jbs\" a.dat 165deg\n"
+             "                                   Runs a script with arguments.\n"
+             "  jabs fit.jbs -- a.dat 165deg     The same from the command line.\n"
+             "  f = arg()                        Takes the next argument (a string, a number when needed).\n"
+             "  th = arg(\"165deg\")               The default, if no arguments are left. nargs(): number left.\n"
+             "  assert(n == 3)                   Error \"assertion failed: n == 3\" if the condition is false.\n"
+             "  assert(x > 0, \"x is \" . x)       The message is added to the error.\n"
              "\n"
-             "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},
+             "Each script has its own arguments. jabs -e 'th = 165deg' fit.jbs runs statements before the scripts.\n"},
+        {"files", "Files",
+             "  f = fopen(\"out.csv\", \"w\")        Opens a file for writing (\"a\" appends), f is a handle.\n"
+             "  fprint(f, th, E)                 Writes like print: values separated by spaces and a newline.\n"
+             "  fprintf(f, \"%g,%g\\n\", th, E)     Formatted like sprintf(): no newline unless \"\\n\" is given.\n"
+             "  fclose(f)                        Closes the file (also closed by \"reset\" and when JaBS exits).\n"
+             "  f = fopen(\"a.gz\", \"wb\")          Binary (\"ab\" appends), fwrite(f, [31, 139]) writes bytes.\n"
+             "  l = readlines(\"a.dat\")           Lines of a file, a list of strings. string_bytes(s): bytes of s.\n"
+             "\n"
+             "File functions can not be used in err() or result().\n"},
+        {"values", "Simulation, fit, detectors and sample as values",
+             "  sim.energy                       Simulation settings (\"show members\" lists all).\n"
+             "  det[1].theta, det[\"name\"].theta  Detectors, by number or name.\n"
+             "  fitvar.thick1, fitvar.thick1.err Fit variables (\"show fit variables\"), errors of the last fit.\n"
+             "  fit.chisq, fit.vars              Fit results, variables of the last fit (separated by spaces).\n"
+             "  fit.covar[a][b], fit.corr[a][b]  Covariance, correlation (a, b: e.g. \"thick1\" or 2 in fit.vars).\n"
+             "  sample.layer[1].thickness        Sample: also n_layers, layer[i].conc[\"Si\"], layer[i].areal[\"Si\"].\n"
+             "  sample.areal[\"Au\"]               Sum of layers, also for depth profiles.\n"
+             "  script.file, script.line         Where the expression is (also script.function).\n"
+             "  result(OSi(), \"%\")               Value and uncertainty from the last fit, e.g. \"32.62 +/- 0.24 %\".\n"
+             "  err(sample.areal[\"Au\"])          Uncertainty from the last fit.\n"
+             "\n"
+             "Give err() and result() an expression or a function, not a variable: a variable is a constant. See \"help err\" and \"help result\".\n"},
+        {"spectra", "Spectra",
+             "  s = spectrum(\"exp\")              A list of records {channel, energy, counts}: \"exp\", \"sim\",\n"
+             "                                   \"ref\", a reaction (\"RBS 197Au\") or its number (\"1\").\n"
+             "  s = spectrum(\"sim\", 2)           Of detector 2.\n"
+             "  do for [c in s] {t += c.counts}  Elements are records.\n"
+             "  l = spectra()                    List of {name, reaction, ds, data}, data as from spectrum().\n"
+             "  counts(500, 600, \"exp\")          Sum of counts between channels or energies.\n"
+             "\n"
+             "Energies come from the calibration (of the product, for reaction spectra). See also channel(), energy() and spectrum_set().\n"},
+        {NULL, NULL, NULL}
+};
+
+static const struct help_topic topics[] = {
+            {"help", "Help on commands (help set detector), their keys (help set detector theta), functions (help sin)\nand these topics:\n"},
+            {"reactions", "RBS and ERD reactions are added automatically if there are none when a simulation or a fit starts.\nSee \"help add reaction\", \"help add reactions\", \"help show reactions\" and \"help kinematics\".\ndocs/reactions.md (in the source code) has details."},
+            {"sample", "The sample is layers (\"set sample\", \"add sample layer\") or a depth profile from a file\n(\"load sample\"), \"show sample\" shows it. docs/sample.md (in the source code) has details."},
+            {"functions", NULL}, /* List of functions, also help <function> */
+            {"syntax", NULL}, /* Sections in syntax_sections */
             {NULL, NULL}
 };
 
@@ -2134,7 +2088,10 @@ size_t script_help_words_at(const script_session *s, const char *text, size_t le
         free(name);
     }
     if(b > a && script_is_keyword(text + a, b - a)) {
+        char *keyword = strndup(text + a, b - a);
         (*words)[n++] = strdup("syntax");
+        (*words)[n++] = strdup(script_help_syntax_section_of(keyword));
+        free(keyword);
         return n;
     }
     const script_command *list = s->commands;
@@ -2251,8 +2208,69 @@ char *script_help_text(const script_session *s, const char * const *words, size_
     return out ? out : strdup("");
 }
 
+static void syntax_section_help(char **out, const struct syntax_section *sec) {
+    asprintf_append(out, "%s:\n", sec->title);
+    for(const char *line = sec->text; *line;) {
+        size_t len = strcspn(line, "\n");
+        if(line[0] == ' ' || len == 0) {
+            asprintf_append(out, "%.*s\n", (int)len, line);
+        } else {
+            char *para = strndup(line, len);
+            script_help_wrap(out, 0, 0, para);
+            free(para);
+        }
+        line += len + (line[len] == '\n');
+    }
+}
+
+static void syntax_help(char **out, const char *section) {
+    if(!section) {
+        asprintf_append(out, "Syntax of scripts, in sections (e.g. \"help syntax lists\", \"help syntax all\" shows all):\n");
+        for(const struct syntax_section *sec = syntax_sections; sec->name; sec++) {
+            asprintf_append(out, "  %-12s %s\n", sec->name, sec->title);
+        }
+        return;
+    }
+    int all = strcmp(section, "all") == 0;
+    for(const struct syntax_section *sec = syntax_sections; sec->name; sec++) {
+        if(all || strcmp(sec->name, section) == 0) {
+            asprintf_append(out, "%s", all && sec != syntax_sections ? "\n" : "");
+            syntax_section_help(out, sec);
+            if(!all) {
+                return;
+            }
+        }
+    }
+    if(!all) {
+        asprintf_append(out, "No section \"%s\" in help syntax.\n", section);
+        syntax_help(out, NULL);
+    }
+}
+
+const char *script_help_syntax_section_name(size_t i) {
+    return i < sizeof(syntax_sections) / sizeof(syntax_sections[0]) ? syntax_sections[i].name : NULL;
+}
+
+const char *script_help_syntax_section_of(const char *keyword) {
+    static const struct {
+        const char *keyword;
+        const char *section;
+    } map[] = {{"print", "statements"}, {"undefine", "variables"}, {"local", "variables"}, {"function", "functions"}, {"return", "functions"},
+               {"global", "functions"}, {"import", "modules"}, {"module", "modules"}, {"private", "modules"}};
+    for(size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+        if(strcmp(map[i].keyword, keyword) == 0) {
+            return map[i].section;
+        }
+    }
+    return "flow"; /* if, while, do, for, break, jump, eval, exit, ... */
+}
+
 static void help_text(char **out, const script_session *s, const char * const *words, size_t n) {
     const char *topic = n ? words[0] : "help";
+    if(strcmp(topic, "syntax") == 0) {
+        syntax_help(out, n > 1 ? words[1] : NULL);
+        return;
+    }
     if(n == 0) {
         asprintf_append(out, "These are possible subcommands of help:\n\n");
         const script_command *c_help = script_command_find(s->commands, "help");
@@ -2311,15 +2329,39 @@ static void help_text(char **out, const script_session *s, const char * const *w
                     asprintf_append(out, "\n");
                 }
             }
-            asprintf_append(out, "\n\nCommands print brief help on usage if you do something wrong.");
+            asprintf_append(out, "\n\nErrors in commands show their usage.");
         }
         asprintf_append(out, "\n");
         return;
     }
     size_t n_used;
     const script_command *c = command_path(s->commands, words, n, &n_used);
+    const script_keydef *k = c && n_used + 1 == n && c->args ? script_args_key_find(c->args, words[n_used], strlen(words[n_used])) : NULL;
+    if(k) { /* A key of the command, e.g. help set detector calibration */
+        char path[256] = "";
+        const script_command *list = s->commands;
+        for(size_t i = 0; i < n_used; i++) {
+            const script_command *found = script_command_find(list, words[i]);
+            snprintf(path + strlen(path), sizeof(path) - strlen(path), "%s ", found->name);
+            list = found->subcommands;
+        }
+        snprintf(path + strlen(path), sizeof(path) - strlen(path), "%s", k->key);
+        char *usage = script_args_usage(k->args);
+        asprintf_append(out, "Usage: %s%s", path, usage[0] ? " " : "");
+        script_help_wrap(out, 8 + strlen(path), 4, usage);
+        free(usage);
+        if(k->help) {
+            script_help_wrap(out, 0, 0, k->help);
+        }
+        script_args_keys_help(out, k->args);
+        return;
+    }
     if(!c || n_used != n) {
-        asprintf_append(out, "No help on \"%s\". \"help\" lists the topics, \"help functions\" the functions.\n", topic);
+        asprintf_append(out, "No help on \"");
+        for(size_t i = 0; i < n; i++) {
+            asprintf_append(out, "%s%s", i ? " " : "", words[i]);
+        }
+        asprintf_append(out, "\". \"help\" lists the topics, \"help functions\" the functions.\n");
         return;
     }
     char path[256] = "";
