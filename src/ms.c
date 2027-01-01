@@ -604,7 +604,25 @@ void ms_mix_quadratic_add(ms_mix *m, const ms_quadratic *q) {
 
 /* With t = a: k3 = 2 t (3 g^2 + 4 t^2), k4 = 48 t^2 (g^2 + t^2) = 8 k3 t - 16 t^4, variance = g^2 + 2 t^2 + sigma^2.
  * For |t| from t_min (sigma = 0) to t_max (g = 0) k4 increases monotonically; k4 outside its range is clamped. */
+#define MS_SHAPE_S2 (0.4) /* Part of z in v, see ms_shape_nodes() */
+static void ms_shape_nodes_k4(const ms_shape *shape, double *k4) { /* Fourth cumulant of the Gaussians of ms_shape_nodes() */
+    double mu[MS_SHAPE_NODES], sg[MS_SHAPE_NODES], w[MS_SHAPE_NODES];
+    ms_shape_nodes(shape, mu, sg, w);
+    double m2 = 0.0, m4 = 0.0; /* Mean is zero */
+    for(int j = 0; j < MS_SHAPE_NODES; j++) {
+        double v = sg[j] * sg[j];
+        m2 += w[j] * (mu[j] * mu[j] + v);
+        m4 += w[j] * (pow(mu[j], 4.0) + 6.0 * mu[j] * mu[j] * v + 3.0 * v * v);
+    }
+    *k4 = m4 - 3.0 * m2 * m2;
+}
+
 void ms_shape_fit(ms_shape *shape, double variance, double k3, double k4) {
+    /* Fitted to the cumulants of the Gaussians of ms_shape_nodes(): the variance is that of the shape, the third cumulant
+     * misses the skewness of the part linear in v, 6 a s^4 (g^2 + 4 a^2 c^2) + 8 a^3 s^6, so
+     * k3 = 6 a g^2 (1 - s^4) + 8 a^3 q with q = 1 - 3 c^2 s^4 - s^6 */
+    const double s2 = MS_SHAPE_S2, s4 = s2 * s2, c2 = 1.0 - s2;
+    const double q = 1.0 - 3.0 * c2 * s4 - s4 * s2;
     shape->g = sqrt(GSL_MAX_DBL(variance, 0.0));
     shape->a = 0.0;
     shape->sigma = 0.0;
@@ -612,47 +630,55 @@ void ms_shape_fit(ms_shape *shape, double variance, double k3, double k4) {
         return;
     }
     const double sgn = k3 < 0.0 ? -1.0 : 1.0, K = fabs(k3);
-    const double skew_max = 0.99 * 2.0 * M_SQRT2; /* g = sigma = 0 */
+    const double skew_max = 0.99 * 2.0 * M_SQRT2 * q; /* g = sigma = 0 */
     const double K_c = GSL_MIN_DBL(K, skew_max * pow(variance, 1.5));
-    double t_max = cbrt(K_c / 8.0);
-    /* t_min: K/(6 t) + 2 t^2/3 = variance, the smaller root; the left side decreases below (K/8)^(1/3) */
-    double lo = 0.0, hi = t_max;
+    const double t_max = cbrt(K_c / (8.0 * q)); /* g = 0 */
+#define MS_SHAPE_G2(t) GSL_MAX_DBL((K_c - 8.0 * q * (t) * (t) * (t)) / (6.0 * (t) * (1.0 - s4)), 0.0)
+    double lo = 0.0, hi = t_max; /* t_min: g^2 + 2 t^2 = variance (sigma = 0) */
     for(int i = 0; i < 100; i++) {
         double t = 0.5 * (lo + hi);
-        if(K_c / (6.0 * t) + 2.0 * t * t / 3.0 > variance) {
+        if(MS_SHAPE_G2(t) + 2.0 * t * t > variance) {
             lo = t;
         } else {
             hi = t;
         }
     }
     const double t_min = hi;
-    const double k4_min = 8.0 * K_c * t_min - 16.0 * pow(t_min, 4.0), k4_max = 8.0 * K_c * t_max - 16.0 * pow(t_max, 4.0);
-    double t;
-    if(k4 <= k4_min) {
-        t = t_min;
-    } else if(k4 >= k4_max) {
-        t = t_max;
-    } else {
-        lo = t_min;
-        hi = t_max;
-        for(int i = 0; i < 100; i++) {
-            t = 0.5 * (lo + hi);
-            if(8.0 * K_c * t - 16.0 * pow(t, 4.0) < k4) {
-                lo = t;
-            } else {
-                hi = t;
-            }
-        }
-        t = 0.5 * (lo + hi);
+    ms_shape trial = {.a = sgn * t_min, .g = sqrt(MS_SHAPE_G2(t_min))};
+    trial.sigma = sqrt(GSL_MAX_DBL(variance - pow2(trial.g) - 2.0 * t_min * t_min, 0.0));
+    double k4_min, k4_max;
+    ms_shape_nodes_k4(&trial, &k4_min);
+    ms_shape max = {.a = sgn * t_max, .g = 0.0, .sigma = sqrt(GSL_MAX_DBL(variance - 2.0 * t_max * t_max, 0.0))};
+    ms_shape_nodes_k4(&max, &k4_max);
+    if(k4 <= GSL_MIN_DBL(k4_min, k4_max)) {
+        *shape = (k4_min <= k4_max) ? trial : max;
+        return;
     }
-    const double g2 = GSL_MAX_DBL((K_c / (2.0 * t) - 4.0 * t * t) / 3.0, 0.0);
-    shape->a = sgn * t;
-    shape->g = sqrt(g2);
-    shape->sigma = sqrt(GSL_MAX_DBL(variance - g2 - 2.0 * t * t, 0.0));
+    if(k4 >= GSL_MAX_DBL(k4_min, k4_max)) {
+        *shape = (k4_min <= k4_max) ? max : trial;
+        return;
+    }
+    const int increasing = k4_max > k4_min;
+    lo = t_min;
+    hi = t_max;
+    for(int i = 0; i < 60; i++) {
+        double t = 0.5 * (lo + hi);
+        trial.a = sgn * t;
+        trial.g = sqrt(MS_SHAPE_G2(t));
+        trial.sigma = sqrt(GSL_MAX_DBL(variance - pow2(trial.g) - 2.0 * t * t, 0.0));
+        double k4_t;
+        ms_shape_nodes_k4(&trial, &k4_t);
+        if((k4_t < k4) == increasing) {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+#undef MS_SHAPE_G2
+    *shape = trial;
 }
 
 /* z = c u + s v: Gauss-Hermite in u, linear in v (v^2 replaced by its mean, its variance added to the width) */
-#define MS_SHAPE_S2 (0.4)
 void ms_shape_nodes(const ms_shape *shape, double mu[MS_SHAPE_NODES], double sigma[MS_SHAPE_NODES], double w[MS_SHAPE_NODES]) {
     static const double u[5] = {-2.8569700138728056, -1.3556261799742657, 0.0, 1.3556261799742657, 2.8569700138728056}; /* Probabilists' Gauss-Hermite */
     static const double wu[5] = {0.011257411327720691, 0.22207592200561265, 0.5333333333333333, 0.22207592200561265, 0.011257411327720691};

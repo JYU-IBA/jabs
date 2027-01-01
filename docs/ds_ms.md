@@ -94,10 +94,10 @@ energy are calculated exactly for this quadratic form. The incident and outgoing
 four cumulants. Cross terms between the incident and outgoing parts are not included, nor is the coupling with geometric
 straggling.
 
-The distribution of each component is X = *g z* + *a* (*z*² − 1) + σ*w*, where *z* and *w* are standard normal. The
-parameters are fitted to the variance, the third cumulant (including electronic straggling) and the fourth cumulant. The
-component is convoluted with the brick as five shifted Gaussians (Gauss-Hermite nodes in part of *z*), which keeps the
-mean and the variance exact.
+The distribution of each component is X = *g z* + *a* (*z*² − 1) + σ*w*, where *z* and *w* are standard normal,
+represented by five shifted Gaussians (Gauss-Hermite nodes in part of *z*) that are convoluted with the brick. The
+parameters are fitted so that the five Gaussians have the mean, the variance and the third cumulant (including electronic
+straggling) of the component exactly, and its fourth cumulant as closely as the family allows.
 
 The effect is largest at grazing angles, where the peak moves to lower energies and the low energy side becomes wider.
 Plural scattering, which is also important at grazing angles, is not included (see dual scattering). Simulations with MS

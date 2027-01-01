@@ -122,11 +122,11 @@ double ms_tau_star(const ms_model *ms, const ion_ms *s); /* Equivalent reduced t
 double ms_sz(double k, double m); /* HWHM scaling factor of alpha + k * beta, compared to alpha (Amsel et al. Eq. (72)) */
 double ms_leg_hwhm(const ms_model *ms, const ion_ms *s, const double a[2], const double b[2], double *nu); /* HWHM of energy spread a * alpha + b * beta in two orthogonal directions, shape returned in nu */
 void ms_mix_t(const ms_model *ms, double hwhm, double nu, ms_mix *out); /* Student's t (Pearson VII) distribution with given HWHM as scale mixture */
-void ms_mix_convolve(const ms_mix *a, const ms_mix *b, ms_mix *out); /* Means, variances and third cumulants of the pairs are summed, moments of the merged components are exact */
+void ms_mix_convolve(const ms_mix *a, const ms_mix *b, ms_mix *out); /* Cumulants of the pairs are summed, moments (up to the fourth) of the merged components are exact */
 void ms_quadratic_calculate(const double g_a[2], const double g_b[2], const double p[2], double c_path, const double H[2][2], ms_quadratic *q); /* Energy to second order in the angles of one leg, see ms.c */
-void ms_mix_quadratic_add(ms_mix *m, const ms_quadratic *q);
-void ms_shape_fit(ms_shape *shape, double variance, double k3, double k4); /* Variance and k3 exactly, k4 as closely as the family allows */
-void ms_shape_nodes(const ms_shape *shape, double mu[MS_SHAPE_NODES], double sigma[MS_SHAPE_NODES], double w[MS_SHAPE_NODES]); /* Gaussians (means, widths, weights) with the mean and variance of the shape */ /* Adds the second order terms to each component, with the angular variance of the component */
+void ms_mix_quadratic_add(ms_mix *m, const ms_quadratic *q); /* Adds the second order terms to each component, with the angular variance of the component */
+void ms_shape_fit(ms_shape *shape, double variance, double k3, double k4); /* The Gaussians of ms_shape_nodes() get the variance and k3 exactly, k4 as closely as the family allows */
+void ms_shape_nodes(const ms_shape *shape, double mu[MS_SHAPE_NODES], double sigma[MS_SHAPE_NODES], double w[MS_SHAPE_NODES]); /* Gaussians (means, widths, weights) with the mean and variance of the shape */
 void ms_mix_zero(ms_mix *m);
 double ms_mix_hwhm(const ms_mix *m);
 #ifdef __cplusplus
