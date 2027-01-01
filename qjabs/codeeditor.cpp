@@ -69,6 +69,7 @@
 #include <QScrollBar>
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QTimer>
 
 
 CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent), errorColor(Qt::red), warningColor(QColor(0xbf, 0x88, 0x03))
@@ -79,6 +80,15 @@ CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent), errorColor(Qt:
     completer->setWidget(this);
     completer->setCompletionMode(QCompleter::UnfilteredPopupCompletion); /* Items are already filtered */
     connect(completer, qOverload<const QString &>(&QCompleter::activated), this, &CodeEditor::insertCompletion);
+
+    briefHelpTimer = new QTimer(this);
+    briefHelpTimer->setSingleShot(true);
+    briefHelpTimer->setInterval(2000);
+    connect(briefHelpTimer, &QTimer::timeout, this, [this]() {
+        if(hasFocus() && !completer->popup()->isVisible()) {
+            briefHelpShow();
+        }
+    });
 
     connect(this, &CodeEditor::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
     connect(this, &CodeEditor::updateRequest, this, &CodeEditor::updateLineNumberArea);
@@ -351,8 +361,38 @@ void CodeEditor::setCompletionProvider(std::function<EditorCompletion(int)> prov
     completionProvider = provider;
 }
 
+void CodeEditor::setBriefHelpProvider(std::function<QString(int)> provider)
+{
+    briefHelpProvider = provider;
+}
+
+void CodeEditor::keyReleaseEvent(QKeyEvent *event)
+{
+    QPlainTextEdit::keyReleaseEvent(event);
+    if(event->key() == Qt::Key_F1 && event->modifiers() == Qt::NoModifier && !event->isAutoRepeat()) {
+        briefHelpShow();
+    }
+}
+
+void CodeEditor::briefHelpShow()
+{
+    if(!briefHelpProvider) {
+        return;
+    }
+    const QString text = briefHelpProvider(textCursor().position());
+    if(text.isEmpty()) {
+        QToolTip::hideText();
+        return;
+    }
+    QRect r = cursorRect();
+    QToolTip::showText(viewport()->mapToGlobal(r.bottomLeft()), "<pre>" + text.toHtmlEscaped() + "</pre>", viewport());
+}
+
 void CodeEditor::keyPressEvent(QKeyEvent *event)
 {
+    briefHelpTimer->stop();
+    QToolTip::hideText(); /* Brief help disappears when typing goes on */
+    const int revision = document()->revision();
     bool popup = completer->popup()->isVisible();
     if(popup) {
         switch(event->key()) {
@@ -383,6 +423,9 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
                 break;
         }
     }
+    if(event->key() == Qt::Key_F1 && event->modifiers() == Qt::NoModifier) {
+        return; /* Shown on release: a tooltip hides when a key is released */
+    }
     bool ctrlSpace = event->key() == Qt::Key_Space && (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier));
     if(ctrlSpace || (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier && !textCursor().hasSelection())) {
         QTextCursor tc = textCursor();
@@ -397,6 +440,9 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
     QPlainTextEdit::keyPressEvent(event);
     if(popup) {
         updateCompletion();
+    }
+    if(document()->revision() != revision) { /* Typed: brief help when typing stops */
+        briefHelpTimer->start();
     }
 }
 

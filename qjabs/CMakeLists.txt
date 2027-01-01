@@ -130,6 +130,7 @@ set(PROJECT_SOURCES
        spectrumplot.cpp spectrumplot.h
        codeeditor.cpp codeeditor.h
        highlighter.cpp highlighter.h
+       helpbrowser.cpp helpbrowser.h
        plotdialog.h plotdialog.cpp plotdialog.ui
        preferencesdialog.h preferencesdialog.cpp preferencesdialog.ui
        icons.qrc

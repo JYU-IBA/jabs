@@ -71,6 +71,7 @@ class QWidget;
 class QCompleter;
 class QStringListModel;
 class QMimeData;
+class QTimer;
 QT_END_NAMESPACE
 
 class LineNumberArea;
@@ -108,6 +109,7 @@ public:
     void setDiagnostics(const QVector<EditorDiagnostic> &diagnostics); /* Underlined, marked next to line numbers and shown as tooltips */
     void setDiagnosticColors(const QColor &error, const QColor &warning);
     void setCompletionProvider(std::function<EditorCompletion(int position)> provider); /* Tab (after text) and Ctrl+Space */
+    void setBriefHelpProvider(std::function<QString(int position)> provider); /* F1, and after typing stops: help at the cursor as a tooltip, empty if none */
     void setSingleLine(bool single); /* A command line: one line without line numbers, Enter emits returnPressed(), Up and Down browse history */
     void historyAdd(const QString &line);
 
@@ -117,6 +119,7 @@ signals:
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void keyReleaseEvent(QKeyEvent *event) override;
     bool viewportEvent(QEvent *event) override;
     void changeEvent(QEvent *event) override;
     void insertFromMimeData(const QMimeData *source) override;
@@ -136,6 +139,9 @@ private:
     void insertCompletionItem(const EditorCompletion::Item &item);
     void heightFit();
     void historyShow(int index);
+    void briefHelpShow();
+    std::function<QString(int)> briefHelpProvider;
+    QTimer *briefHelpTimer;
     bool singleLine = false;
     QStringList history;
     int historyIndex = 0; /* history.size(): the line being written */

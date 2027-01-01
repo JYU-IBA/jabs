@@ -7,7 +7,9 @@
 #include <QHBoxLayout>
 #include <QDebug>
 #include <QTextStream>
+#include <QMenu>
 #include "preferencesdialog.h"
+#include "helpbrowser.h"
 
 #include "script.h"
 #include "script_session.h"
@@ -22,7 +24,7 @@ int fit_iter_callback(fit_stats stats);
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow),
-      maxRecentFiles(5), jibal(NULL), session(NULL), highlighter(NULL), commandHighlighter(NULL), plotDialog(NULL),
+      maxRecentFiles(5), jibal(NULL), session(NULL), highlighter(NULL), commandHighlighter(NULL), helpBrowser(NULL), plotDialog(NULL),
       showIsotopes(false), plotIsotopesZ(JIBAL_ANY_Z), workerThread(nullptr), worker(nullptr), running(false), runMode(RUN_SCRIPT),
       actionStop(nullptr), runPanel(nullptr), runStatusLabel(nullptr), progressBar(nullptr), fitRow(nullptr), fitPhaseLabel(nullptr), fitIterLabel(nullptr),
       fitChisqLabel(nullptr), plotWhileFittingCheckBox(nullptr), endFitButton(nullptr), fitAbort(false), plotWhileFitting(false), applyingColors(false), applyColorsPending(false), snapshotPlotted(false), forcedColorScheme(Qt::ColorScheme::Unknown)
@@ -40,6 +42,11 @@ MainWindow::MainWindow(QWidget *parent)
     highlighter = new Highlighter(ui->editor->document());
     commandHighlighter = new Highlighter(ui->commandLineEdit->document()); /* Lines alone, with what is in memory */
     ui->commandLineEdit->setSingleLine(true);
+    QAction *helpAction = new QAction(tr("JaBS &Help"), this);
+    helpAction->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F1));
+    connect(helpAction, &QAction::triggered, this, [this]() {helpOpen(helpWordsAtCursor());});
+    ui->menu_Help->insertAction(ui->actionAbout, helpAction);
+    ui->menu_Help->insertSeparator(ui->actionAbout);
     analysisForced = true;
     analysisTimer = new QTimer(this);
     analysisTimer->setSingleShot(true);
@@ -52,6 +59,22 @@ MainWindow::MainWindow(QWidget *parent)
     ui->msgTextBrowser->setOpenLinks(false); /* We use the connection below to handle links */
     connect(this, &MainWindow::sendMessage, this, &MainWindow::receiveMessage);
     connect(ui->msgTextBrowser, &QTextBrowser::anchorClicked, this, &MainWindow::openLink);
+    ui->msgTextBrowser->setLineWrapMode(settings.value("messageWrap", false).toBool() ? QTextEdit::WidgetWidth : QTextEdit::NoWrap);
+    ui->msgTextBrowser->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(ui->msgTextBrowser, &QWidget::customContextMenuRequested, this, [this](const QPoint &pos) {
+        QTextBrowser *b = ui->msgTextBrowser;
+        QMenu *menu = b->createStandardContextMenu(pos + QPoint(b->horizontalScrollBar()->value(), b->verticalScrollBar()->value())); /* Document coordinates, e.g. for "Copy Link Location" */
+        menu->addSeparator();
+        QAction *wrap = menu->addAction(tr("Wrap Lines"));
+        wrap->setCheckable(true);
+        wrap->setChecked(ui->msgTextBrowser->lineWrapMode() != QTextEdit::NoWrap);
+        connect(wrap, &QAction::toggled, this, [this](bool on) {
+            ui->msgTextBrowser->setLineWrapMode(on ? QTextEdit::WidgetWidth : QTextEdit::NoWrap);
+            settings.setValue("messageWrap", on);
+        });
+        menu->exec(ui->msgTextBrowser->viewport()->mapToGlobal(pos));
+        delete menu;
+    });
     //connect(this, &MainWindow::runFinished, this, &MainWindow::scrollMsgBoxToBottom);
     originalPath = QDir::currentPath();
     ui->splitter->setSizes(QList<int>() << 1 << 3 << 1);
@@ -121,6 +144,8 @@ MainWindow::MainWindow(QWidget *parent)
     connect(ui->editor->document(), &QTextDocument::modificationChanged, this, &MainWindow::setNeedsSaving);
     ui->editor->setCompletionProvider([this](int position) {return completeScript(ui->editor->toPlainText(), position);});
     ui->commandLineEdit->setCompletionProvider([this](int position) {return completeScript(ui->commandLineEdit->toPlainText(), position);});
+    ui->editor->setBriefHelpProvider([this](int position) {return helpBrief(ui->editor->toPlainText(), position);});
+    ui->commandLineEdit->setBriefHelpProvider([this](int position) {return helpBrief(ui->commandLineEdit->toPlainText(), position);});
 }
 
 EditorCompletion MainWindow::completeScript(const QString &text, int position) const
@@ -540,6 +565,9 @@ int MainWindow::initSession()
     session->fit_iter_callback = &fit_iter_callback;
     highlighter->setSession(session);
     commandHighlighter->setSession(session);
+    if(helpBrowser) {
+        helpBrowser->setSession(session);
+    }
     analysisForced = true;
     analysisTimer->start();
     return 0;
@@ -575,6 +603,9 @@ void MainWindow::readSettings()
     editorFont.setPointSize(settings.value("editorFontSize", 11).toInt());
     ui->editor->setFont(editorFont);
     ui->commandLineEdit->setFont(editorFont);
+    if(helpBrowser) {
+        helpBrowser->setTextFont(editorFont);
+    }
 
     QString messageFontFamily = settings.value("messageFontFamily").toString();
     if(messageFontFamily.isEmpty()) {
@@ -1125,6 +1156,57 @@ void MainWindow::resetAll()
     warningCounter = 0;
 }
 
+
+QString MainWindow::helpBrief(const QString &text, int position) const
+{
+    if(!session || running) {
+        return QString();
+    }
+    const QByteArray utf8 = text.toUtf8();
+    char *brief = script_help_brief(session, utf8.constData(), (size_t)utf8.size(), (size_t)text.left(position).toUtf8().size());
+    QString out = QString::fromUtf8(brief);
+    free(brief);
+    return out;
+}
+
+QStringList MainWindow::helpWordsAtCursor() const
+{
+    QStringList words("help");
+    const CodeEditor *editor = ui->commandLineEdit->hasFocus() ? ui->commandLineEdit : (ui->editor->hasFocus() ? ui->editor : nullptr);
+    if(!editor || !session || running) {
+        return words;
+    }
+    const QString text = editor->toPlainText();
+    const QByteArray utf8 = text.toUtf8();
+    const size_t cursor = (size_t)text.left(editor->textCursor().position()).toUtf8().size();
+    char **w;
+    size_t n = script_help_words_at(session, utf8.constData(), (size_t)utf8.size(), cursor, &w);
+    words.clear();
+    for(size_t i = 0; i < n; i++) {
+        words << QString::fromUtf8(w[i]);
+        free(w[i]);
+    }
+    free(w);
+    return words;
+}
+
+void MainWindow::helpOpen(const QStringList &words)
+{
+    if(!session) {
+        return;
+    }
+    if(!helpBrowser) {
+        helpBrowser = new HelpBrowser(this);
+        helpBrowser->setTextFont(ui->editor->font());
+        helpBrowser->setSession(session);
+    } else if(!running) { /* User functions may have changed, not read while a run uses the session */
+        helpBrowser->setSession(session);
+    }
+    helpBrowser->helpShow(words);
+    helpBrowser->show();
+    helpBrowser->raise();
+    helpBrowser->activateWindow();
+}
 
 void MainWindow::on_actionAbout_triggered()
 {

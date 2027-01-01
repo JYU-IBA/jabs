@@ -181,6 +181,7 @@ private:
     script_session *session;
     Highlighter *highlighter;
     Highlighter *commandHighlighter;
+    class HelpBrowser *helpBrowser;
     QTimer *analysisTimer;
     QString analyzedText; /* Text of the latest analysis */
     bool analysisForced; /* Analyze even if text is unchanged, e.g. session changed */
@@ -208,6 +209,9 @@ private:
     JabsWorker *worker;
     bool running; /* Worker is running. GUI must not access session while this is true. */
     EditorCompletion completeScript(const QString &text, int position) const; /* Tab completion in the editor and the command line */
+    void helpOpen(const QStringList &words); /* Help browser, e.g. {"set", "detector"} */
+    QString helpBrief(const QString &text, int position) const; /* Brief help at position, empty if nothing specific */
+    QStringList helpWordsAtCursor() const; /* What is at the cursor of the focused editor or command line, {"help"} if nothing */
     RunMode runMode;
     QElapsedTimer runTimer;
     QAction *actionStop; /* In run panel (and shortcut) */
