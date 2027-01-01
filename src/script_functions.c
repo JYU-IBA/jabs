@@ -422,8 +422,6 @@ static script_value spectrum_data(const jabs_histogram *h, const detector *det) 
     script_shape_add(&shape, script_functions_fields[F_ENERGY]);
     script_shape_add(&shape, script_functions_fields[F_COUNTS]);
     script_value l = script_value_list();
-    script_value_data(&l)->items = malloc(sizeof(script_value) * (h->n ? h->n : 1));
-    script_value_data(&l)->cap = h->n ? h->n : 1;
     for(size_t i = 0; i < h->n; i++) {
         script_value c = script_value_record_new(shape);
         script_value_record_set(&c, 0, script_value_dimensionless((double)i));
@@ -593,7 +591,8 @@ static int fn_spectrum_set(script_interp *in, const script_value *a, size_t n, s
     jabs_histogram *h = jabs_histogram_alloc((l->n + compress - 1) / compress);
     jabs_histogram_reset(h);
     for(size_t i = 0; i < l->n; i++) { /* Compressed as in "load exp" */
-        const script_value *v = &l->items[i];
+        script_value tmp;
+        const script_value *v = script_list_item(l, i, &tmp);
         if(v->type == SCRIPT_VALUE_RECORD) {
             v = script_value_record_field(v, script_functions_fields[F_COUNTS]);
             if(!v) {

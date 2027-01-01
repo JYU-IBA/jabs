@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include <assert.h>
+#include <string.h>
 #include "units.h"
 
 #ifdef __cplusplus
@@ -76,10 +77,27 @@ static inline struct script_list *script_value_data(const script_value *v) { /* 
 typedef struct script_list {
     size_t n;
     size_t cap;
-    script_value *items; /* Record: fields in the order of the shape, in the same allocation */
+    union {
+        script_value *items; /* List, or record: fields in the order of the shape, in the same allocation */
+        double *nums; /* Packed list: numbers (SI), all with dimension dim */
+    } u;
     script_shape *shape; /* Record: names of the fields, NULL for a list */
     size_t refs; /* Values sharing this */
+    uint8_t packed; /* Numbers with one dimension, 8 bytes each. Decided by the first element, anything else unpacks. Never a record. */
+    script_dim dim; /* Packed */
 } script_list;
+
+static inline const script_value *script_list_item(const script_list *l, size_t i, script_value *tmp) { /* Element i (from 0), in tmp if packed. Not to be changed. */
+    assert(i < l->n);
+    if(!l->packed) {
+        return &l->u.items[i];
+    }
+    memset(tmp, 0, sizeof(*tmp));
+    tmp->type = SCRIPT_VALUE_NUMBER;
+    tmp->u.q.value = l->u.nums[i];
+    tmp->u.q.dim = l->dim;
+    return tmp;
+}
 
 typedef enum {
     SCRIPT_OP_NONE = 0,
@@ -99,6 +117,8 @@ script_value script_value_string(const char *s);
 script_value script_value_string_take(char *s);
 script_value script_value_list(void); /* Empty list */
 void script_value_list_append(script_value *list, script_value item); /* Takes item */
+void script_list_set(script_value *list, size_t i, script_value item); /* Takes item, replaces element i (from 0) */
+script_value *script_list_item_mut(script_value *list, size_t i); /* Element i (from 0) to change in place, own copy of the list, unpacked */
 size_t script_value_list_len(const script_value *v); /* 0 if not a list */
 script_shape *script_shape_new(void); /* No names, one reference */
 void script_shape_add(script_shape **shape, const char *name); /* Own copy if shared, name must be new */

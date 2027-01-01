@@ -151,7 +151,7 @@ static script_list *record_alloc(script_shape *shape) { /* Takes a reference of 
     script_list *l = calloc(1, sizeof(script_list) + sizeof(script_value) * shape->n);
     l->refs = 1;
     l->n = l->cap = shape->n;
-    l->items = (script_value *)(l + 1);
+    l->u.items = (script_value *)(l + 1);
     l->shape = shape;
     return l;
 }
@@ -168,23 +168,95 @@ void script_value_unshare(script_value *v) {
         l = calloc(1, sizeof(script_list));
         l->refs = 1;
         l->n = l->cap = old->n;
-        l->items = malloc(sizeof(script_value) * (l->cap ? l->cap : 1));
+        l->packed = old->packed;
+        l->dim = old->dim;
     }
-    for(size_t i = 0; i < old->n; i++) {
-        l->items[i] = script_value_copy(&old->items[i]);
+    if(l->packed) {
+        l->u.nums = malloc(sizeof(double) * (l->cap ? l->cap : 1));
+        if(old->n) {
+            memcpy(l->u.nums, old->u.nums, sizeof(double) * old->n);
+        }
+    } else {
+        if(!old->shape) {
+            l->u.items = malloc(sizeof(script_value) * (l->cap ? l->cap : 1));
+        }
+        for(size_t i = 0; i < old->n; i++) {
+            l->u.items[i] = script_value_copy(&old->u.items[i]);
+        }
     }
     v->u.list->refs--;
     v->u.list = l;
 }
 
+static int list_packs(const script_list *l, const script_value *item) { /* item can be stored in packed l as a number */
+    return item->type == SCRIPT_VALUE_NUMBER && script_dim_equal(item->u.q.dim, l->dim);
+}
+
+static void list_unpack(script_list *l) {
+    script_value *items = malloc(sizeof(script_value) * (l->cap ? l->cap : 1));
+    for(size_t i = 0; i < l->n; i++) {
+        items[i] = script_value_number(l->u.nums[i], l->dim);
+    }
+    free(l->u.nums);
+    l->u.items = items;
+    l->packed = 0;
+}
+
 void script_value_list_append(script_value *list, script_value item) {
     script_value_unshare(list);
     script_list *l = list->u.list;
+    if(l->n == 0) { /* The first element decides */
+        uint8_t packed = (item.type == SCRIPT_VALUE_NUMBER);
+        if(packed != l->packed) {
+            free(l->u.items);
+            l->u.items = NULL;
+            l->cap = 0;
+            l->packed = packed;
+        }
+        if(packed) {
+            l->dim = item.u.q.dim;
+        }
+    } else if(l->packed && !list_packs(l, &item)) {
+        list_unpack(l);
+    }
     if(l->n == l->cap) {
         l->cap = l->cap ? 2 * l->cap : 4;
-        l->items = realloc(l->items, l->cap * sizeof(script_value));
+        if(l->packed) {
+            l->u.nums = realloc(l->u.nums, l->cap * sizeof(double));
+        } else {
+            l->u.items = realloc(l->u.items, l->cap * sizeof(script_value));
+        }
     }
-    l->items[l->n++] = item;
+    if(l->packed) {
+        l->u.nums[l->n++] = item.u.q.value;
+    } else {
+        l->u.items[l->n++] = item;
+    }
+}
+
+void script_list_set(script_value *list, size_t i, script_value item) {
+    script_value_unshare(list);
+    script_list *l = list->u.list;
+    assert(i < l->n);
+    if(l->packed) {
+        if(list_packs(l, &item)) {
+            l->u.nums[i] = item.u.q.value;
+            return;
+        }
+        list_unpack(l);
+    }
+    script_value_free(&l->u.items[i]);
+    l->u.items[i] = item;
+}
+
+script_value *script_list_item_mut(script_value *list, size_t i) {
+    script_value_unshare(list);
+    script_list *l = list->u.list;
+    assert(i < l->n);
+    if(l->packed) {
+        list_unpack(l);
+    }
+    return &l->u.items[i];
 }
 
 size_t script_value_list_len(const script_value *v) {
@@ -206,8 +278,8 @@ script_value script_value_record(void) {
 }
 
 void script_value_record_set(script_value *rec, size_t i, script_value item) {
-    script_value_free(&rec->u.list->items[i]);
-    rec->u.list->items[i] = item;
+    script_value_free(&rec->u.list->u.items[i]);
+    rec->u.list->u.items[i] = item;
 }
 
 void script_value_record_add(script_value *rec, const char *name, script_value item) { /* A new record with one more field */
@@ -216,9 +288,9 @@ void script_value_record_add(script_value *rec, const char *name, script_value i
     script_shape_add(&shape, name);
     script_list *l = record_alloc(shape);
     for(size_t i = 0; i < old->n; i++) {
-        l->items[i] = script_value_copy(&old->items[i]);
+        l->u.items[i] = script_value_copy(&old->u.items[i]);
     }
-    l->items[old->n] = item;
+    l->u.items[old->n] = item;
     script_value_free(rec);
     rec->type = SCRIPT_VALUE_RECORD;
     rec->u.list = l;
@@ -229,7 +301,7 @@ script_value *script_value_record_field(const script_value *rec, const char *nam
         return NULL;
     }
     long i = script_shape_index(rec->u.list->shape, name);
-    return i < 0 ? NULL : &rec->u.list->items[i];
+    return i < 0 ? NULL : &rec->u.list->u.items[i];
 }
 
 script_value script_value_copy(const script_value *v) {
@@ -249,13 +321,18 @@ void script_value_free(script_value *v) {
     if(v->type == SCRIPT_VALUE_STRING) {
         free(v->u.str);
     } else if((v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD) && --v->u.list->refs == 0) {
-        for(size_t i = 0; i < v->u.list->n; i++) {
-            script_value_free(&v->u.list->items[i]);
-        }
-        if(v->u.list->shape) { /* Record: fields are in the same allocation */
-            script_shape_release(v->u.list->shape);
+        script_list *l = v->u.list;
+        if(l->packed) {
+            free(l->u.nums);
         } else {
-            free(v->u.list->items);
+            for(size_t i = 0; i < l->n; i++) {
+                script_value_free(&l->u.items[i]);
+            }
+            if(l->shape) { /* Record: fields are in the same allocation */
+                script_shape_release(l->shape);
+            } else {
+                free(l->u.items);
+            }
         }
         free(v->u.list);
     }
@@ -275,8 +352,9 @@ int script_value_equal(const script_value *a, const script_value *b) {
             if(a->u.list->n != b->u.list->n) {
                 return 0;
             }
-            for(size_t i = 0; i < a->u.list->n; i++) {
-                if(!script_value_equal(&a->u.list->items[i], &b->u.list->items[i])) {
+            for(size_t i = 0; i < a->u.list->n; i++) { /* Packed or not */
+                script_value ta, tb;
+                if(!script_value_equal(script_list_item(a->u.list, i, &ta), script_list_item(b->u.list, i, &tb))) {
                     return 0;
                 }
             }
@@ -286,8 +364,8 @@ int script_value_equal(const script_value *a, const script_value *b) {
                 return 0;
             }
             for(size_t i = 0; i < a->u.list->n; i++) {
-                const script_value *f = a->u.list->shape == b->u.list->shape ? &b->u.list->items[i] : script_value_record_field(b, a->u.list->shape->names[i]);
-                if(!f || !script_value_equal(&a->u.list->items[i], f)) {
+                const script_value *f = a->u.list->shape == b->u.list->shape ? &b->u.list->u.items[i] : script_value_record_field(b, a->u.list->shape->names[i]);
+                if(!f || !script_value_equal(&a->u.list->u.items[i], f)) {
                     return 0;
                 }
             }
@@ -370,7 +448,8 @@ char *script_value_to_string(const script_value *v) {
         char *s = malloc(cap);
         strcpy(s, rec ? "{" : "[");
         for(size_t i = 0; i < v->u.list->n; i++) {
-            const script_value *e = &v->u.list->items[i];
+            script_value tmp;
+            const script_value *e = script_list_item(v->u.list, i, &tmp);
             char *es = script_value_to_string(e);
             const char *name = rec ? v->u.list->shape->names[i] : "";
             size_t need = len + strlen(name) + strlen(es) + 7;
@@ -432,7 +511,8 @@ static int list_binop(script_op op, const script_value *a, const script_value *b
     if(op == SCRIPT_OP_CONCAT && both) {
         *out = script_value_copy(a);
         for(size_t i = 0; i < b->u.list->n; i++) {
-            script_value_list_append(out, script_value_copy(&b->u.list->items[i]));
+            script_value tmp;
+            script_value_list_append(out, script_value_copy(script_list_item(b->u.list, i, &tmp)));
         }
         return 0;
     }

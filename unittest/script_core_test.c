@@ -882,6 +882,66 @@ static void test_lists(void) {
     script_interp_free(in);
 }
 
+static int var_packed(script_interp *in, const char *name) { /* 1 packed list, 0 other list, -1 not a list */
+    const script_value *v = script_interp_var_get(in, name);
+    return v && v->type == SCRIPT_VALUE_LIST ? script_value_data(v)->packed : -1;
+}
+
+static void test_packed_lists(void) { /* Numbers with one dimension are stored as doubles, anything else unpacks once */
+    script_value l = script_value_list();
+    script_value_list_append(&l, script_value_number(1.0, script_dim_energy));
+    script_value_list_append(&l, script_value_number(2.0, script_dim_energy));
+    CHECK(script_value_data(&l)->packed && script_value_data(&l)->n == 2);
+    script_value c = script_value_copy(&l);
+    script_list_set(&c, 0, script_value_number(5.0, script_dim_energy)); /* Own copy, still packed */
+    CHECK(script_value_data(&c) != script_value_data(&l) && script_value_data(&c)->packed);
+    script_value tmp;
+    CHECK(script_value_num(script_list_item(script_value_data(&l), 0, &tmp)) == 1.0);
+    CHECK(script_value_num(script_list_item(script_value_data(&c), 0, &tmp)) == 5.0);
+    script_value_list_append(&c, script_value_dimensionless(3.0)); /* Another dimension unpacks, values stay */
+    CHECK(!script_value_data(&c)->packed && script_value_data(&c)->n == 3);
+    const script_value *e = script_list_item(script_value_data(&c), 1, &tmp);
+    CHECK(e != &tmp && script_value_num(e) == 2.0 && script_dim_equal(script_value_dim(e), script_dim_energy));
+    script_value n = script_value_list(); /* Same elements packed and not are equal */
+    script_value_list_append(&n, script_value_string("x"));
+    script_list_set(&n, 0, script_value_number(1.0, script_dim_energy));
+    script_value_list_append(&n, script_value_number(2.0, script_dim_energy));
+    CHECK(!script_value_data(&n)->packed && script_value_equal(&n, &l) && script_value_equal(&l, &n));
+    script_list_set(&l, 1, script_value_string("a")); /* Strings unpack */
+    CHECK(!script_value_data(&l)->packed && strcmp(script_value_str(script_list_item(script_value_data(&l), 1, &tmp)), "a") == 0);
+    script_value m = script_value_list();
+    script_value_list_append(&m, script_value_string("a")); /* An empty list is decided again by its first element */
+    script_value_free(script_list_item_mut(&m, 0));
+    script_value_data(&m)->n = 0;
+    script_value_list_append(&m, script_value_dimensionless(7.0));
+    CHECK(script_value_data(&m)->packed);
+    *script_list_item_mut(&m, 0) = script_value_string("b"); /* To change in place: unpacked */
+    CHECK(!script_value_data(&m)->packed && strcmp(script_value_str(script_list_item(script_value_data(&m), 0, &tmp)), "b") == 0);
+    script_value vals[] = {l, c, n, m};
+    for(size_t i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) {
+        script_value_free(&vals[i]);
+    }
+
+    test_host h;
+    script_interp *in = th_new(&h);
+    CHECK(run(&h, in, "a = [1, 2, 3]\nb = a\nb[2] = 20\nc = a[2:3]\nd = []\nd .= [1 keV]\nd = append(d, 2 keV)\ne = [[1, 2], [3]]\nf = [1, \"a\"]\ng = a . [4]\nprint a, b, c, d, e, f, g\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[1, 2, 3] [1, 20, 3] [2, 3] [1 keV, 2 keV] [[1, 2], [3]] [1, \"a\"] [1, 2, 3, 4]\n");
+    CHECK(var_packed(in, "a") == 1 && var_packed(in, "b") == 1 && var_packed(in, "c") == 1 && var_packed(in, "d") == 1 && var_packed(in, "g") == 1);
+    CHECK(var_packed(in, "e") == 0 && var_packed(in, "f") == 0);
+    CHECK(run(&h, in, "e[1][2] = 5\nb[1] = 1 keV\nd[2] = \"x\"\nprint e, b, d, a == [1, 2, 3], b == [1 keV, 20, 3]\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[[1, 5], [3]] [1 keV, 20, 3] [1 keV, \"x\"] 1 1\n");
+    CHECK(var_packed(in, "a") == 1 && var_packed(in, "b") == 0 && var_packed(in, "d") == 0 && var_packed(in, "e") == 0);
+    CHECK(run(&h, in, "s = 0\ndo for [x in a] {\n    s += x\n}\nprint s, sum(a), mean(a), min(a), max(a), find(a, 3), join(a, \"-\"), len(a), a[3], a[2]++, a\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "6 6 2 1 3 3 1-2-3 3 3 2 [1, 3, 3]\n");
+    CHECK(var_packed(in, "a") == 1);
+    CHECK(run(&h, in, "x = a[1][1]\n") == SCRIPT_EXEC_ERROR); /* Elements of packed lists are numbers */
+    check_diag(&h, "a[1][1]", "only strings and lists can be indexed (got number)");
+    CHECK(run(&h, in, "a[1][1] = 2\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "a[1][1] = 2", "only elements of a list can be assigned to (got number)");
+    CHECK(run(&h, in, "y = a[1].name\n") == SCRIPT_EXEC_ERROR);
+    script_interp_free(in);
+}
+
 static char *str_printf(const char *fmt, ...) { /* Allocated */
     va_list ap;
     va_start(ap, fmt);
@@ -1384,6 +1444,7 @@ int main(void) {
     test_functions();
     test_jumps();
     test_lists();
+    test_packed_lists();
     test_records();
     test_files();
     test_modules();
