@@ -160,7 +160,11 @@ int script_args_bind_text(const script_bind_ctx *ctx, const script_argdef *spec,
 char *script_args_usage(const script_argdef *spec); /* E.g. "[<detector>] <file>" */
 void script_list_add(char **list, const char *word); /* "a, b, c", *list can be NULL */
 char *script_list_wrap(const char *list); /* For messages: as is if short, otherwise on indented lines after a newline */
-void script_args_print_keys(const script_argdef *spec); /* Keys of KEYED arguments with help */
+/* Help text: appended to *out (can be NULL, see asprintf_append()) */
+void script_args_keys_help(char **out, const script_argdef *spec); /* Keys of KEYED arguments with help */
+const script_keydef *script_args_key_find(const script_argdef *spec, const char *word, size_t len); /* Key (also nested) named word[0, len) or its unique abbreviation, NULL if none */
+#define SCRIPT_HELP_WIDTH 100
+void script_help_wrap(char **out, size_t col, size_t indent, const char *text); /* Text from column col, words wrapped at SCRIPT_HELP_WIDTH, lines after the first (also after "\n" in text) indented, ends with a newline */
 
 #ifdef __cplusplus
 }

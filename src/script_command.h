@@ -35,7 +35,7 @@ script_command *script_command_list_append(script_command *head, script_command 
 void script_command_list_add_command(script_command **head, script_command *c_new);
 script_command *script_commands_create(script_session *s);
 script_command *script_commands_sort_all(script_command *head); /* Sorts all commands (tree) */
-void script_commands_print(const script_command *commands);
+void script_commands_help(char **out, const script_command *commands); /* Appends names and help to *out */
 void script_print_command_tree(const script_command *commands);
 script_command_status script_execute_command(script_session *s, const char *cmd);
 const script_command *script_command_find(const script_command *commands, const char *cmd_string); /* Exact or unique prefix */
@@ -104,6 +104,10 @@ script_command_status script_add_detector_default(script_session *s, struct scri
 script_command_status script_add_fit_range(script_session *s, struct script_args *a);
 script_command_status script_help(script_session *s, struct script_args *a);
 const char *script_help_topic_name(size_t i); /* NULL after the last topic */
+#define SCRIPT_HELP_WORDS_MAX 8
+size_t script_help_words_at(const script_session *s, const char *text, size_t len, size_t cursor, char ***words); /* Words for script_help_text() at cursor (byte offset) of text: the command (e.g. "set", "detector"), the function called or "syntax" for a keyword, else "help". Caller frees the words and the array. */
+char *script_help_brief(const script_session *s, const char *text, size_t len, size_t cursor); /* A few lines on the command, key of a command or function at cursor, NULL if nothing specific. Caller frees. */
+char *script_help_text(const script_session *s, const char * const *words, size_t n); /* What "help words" prints: a topic, a command (e.g. "set", "detector") or a function. Caller frees. */
 script_command_status script_help_version(script_session *s, struct script_args *a);
 script_command_status script_help_commands(script_session *s, struct script_args *a);
 script_command_status script_cwd(script_session *s, struct script_args *a);

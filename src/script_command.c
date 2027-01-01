@@ -38,6 +38,8 @@
 #include "script_session.h"
 #include "script_command.h"
 #include "script_host.h"
+#include "script/parser.h"
+#include "script/lexer.h"
 #include "script_props.h"
 #include "script_args.h"
 #include "table.h"
@@ -915,7 +917,7 @@ script_command *script_commands_create(script_session *s) {
     add(&c_set->subcommands, "detector", "Set detector properties.", script_set_detector, args_set_detector)->examples =
         "set detector theta 165deg phi 0deg solid 5msr     # Geometry, several properties at once\n"
         "set detector resolution 15keV                     # Energy resolution (FWHM)\n"
-        "set detector calibration slope 2keV offset 10keV  # Linear calibration, energy per channel and offset\n"
+        "set detector calibration slope 2keV offset 10keV  # Linear calibration: energy per channel, offset\n"
         "set detector calibration H slope 1.9keV           # Separate calibration for hydrogen\n"
         "set detector foil C 1000tfu                       # Foil in front of the detector\n"
         "set detector 2 theta 150deg                       # Detector number 2, see \"add detector\"";
@@ -927,8 +929,8 @@ script_command *script_commands_create(script_session *s) {
     add(&c->subcommands, "fast", "One phase fitting (fast phase only).", script_set_fit_fast, NULL);
     add(&c_set->subcommands, "sample", "Set sample.", script_set_sample, sample_spec)->examples =
         "set sample Au 30tfu Si 20000tfu                           # 30 tfu (1e15 at/cm2) of Au on Si\n"
-        "set sample Au 30tfu rough 20tfu SiO2 6500tfu Si 20000tfu  # Rough Au layer (gamma distribution, standard deviation 20 tfu)\n"
-        "set sample Au 300tfu density 19.3g/cm3 Si 20000tfu        # Density is used to show the thickness in nm\n"
+        "set sample Au 30tfu rough 20tfu SiO2 6500tfu Si 20000tfu  # Rough Au (gamma), sigma 20 tfu\n"
+        "set sample Au 300tfu density 19.3g/cm3 Si 20000tfu        # Density: thickness is also shown in nm\n"
         "set sample nosimplify SiO2 6500tfu Si 20000tfu            # Materials are not split to elements\n"
         "t = 30tfu; set sample Au t Si 20000tfu                   # Thickness of Au from a variable";
     c = add(&c_set->subcommands, "simulation", "Set simulation related things.", NULL, NULL);
@@ -961,7 +963,7 @@ script_command *script_commands_create(script_session *s) {
     (void) c2;
 #endif
     add(&c->subcommands, "roughness", "Load layer thickness table (roughness) from a file.", script_load_roughness, args_load_roughness)->examples =
-        "load roughness 1 \"roughness.txt\"  # Thickness distribution of layer 1, columns thickness (tfu) and weight";
+        "load roughness 1 \"roughness.txt\"  # Thickness distribution of layer 1: thickness (tfu), weight";
 
     c = add(&head, "show", "Show information on things.", NULL, NULL);
     add(&c->subcommands, "aperture", "Show aperture.", script_show_aperture, NULL);
@@ -996,7 +998,7 @@ script_command *script_commands_create(script_session *s) {
 
     c = add(&head, "test", "Test something.", NULL, NULL);
     add(&c->subcommands, "reference", "Test simulated spectrum against reference spectrum.", script_test_reference, args_test_reference)->examples =
-        "test reference [200:1000] 5e-3  # Simulated spectrum in channels 200-1000 matches the reference spectrum";
+        "test reference [200:1000] 5e-3  # Simulated spectrum in channels 200-1000 matches reference";
     add(&c->subcommands, "roi", "Test if simulated (or experimental) ROI sum is within relative tolerance.", script_test_roi, args_test_roi)->examples =
         "test roi [100:450] 1.92e8 1e-2  # Sum of simulated counts in channels 100-450 is 1.92e8 within 1 %";
 
@@ -1009,7 +1011,7 @@ script_command *script_commands_create(script_session *s) {
         "add fit range 2 [100:300]          # Channels of detector 2";
     add(&c->subcommands, "reaction", "Add a reaction.", script_add_reaction, reaction_spec)->examples =
         "add reaction RBS 197Au                        # Scattering from 197Au\n"
-        "add reaction RBS 16O cs Andersen max 1.769MeV  # Andersen cross section, incident ion energy up to 1.769 MeV\n"
+        "add reaction RBS 16O cs Andersen max 1.769MeV  # Andersen cross section up to 1.769 MeV\n"
         "add reaction ERD 1H                            # Recoils of 1H\n"
         "add reaction FILE \"reaction.r33\"               # Reaction from an R33 file";
     c2 = add(&c->subcommands, "sample", "Add something to the sample.", NULL, NULL);
@@ -1069,7 +1071,7 @@ script_command *script_commands_create(script_session *s) {
         "kinematics RBS 197Au               # Ion scattered from 197Au\n"
         "kinematics RBS 28Si cs Rutherford  # With Rutherford cross section\n"
         "kinematics ERD 1H                  # 1H recoiled by the ion, forward angles only\n"
-        "kinematics RBS- 12C                # Lower energy solution, possible when the ion is heavier than the target\n"
+        "kinematics RBS- 12C                # Lower energy solution (ion heavier than the target)\n"
         "kinematics FILE \"reaction.r33\"     # Reaction from an R33 file\n"
         "kinematics 1                       # Reaction number 1, see \"show reactions\"";
     (void) args_text;
@@ -1107,13 +1109,14 @@ script_command *script_commands_sort_all(script_command *head) {
 }
 
 
-void script_commands_print(const script_command *commands) {
+void script_commands_help(char **out, const script_command *commands) {
     size_t len_max = 0;
     for(const script_command *c = commands; c; c = c->next) {
         len_max = JABS_MAX(len_max, strlen(c->name));
     }
     for(const script_command *c = commands; c; c = c->next) {
-        jabs_message(MSG_INFO, " %*s    %s\n", (int)len_max, c->name, c->help_text ? c->help_text : "");
+        asprintf_append(out, " %*s    ", (int)len_max, c->name);
+        script_help_wrap(out, len_max + 5, len_max + 5, c->help_text ? c->help_text : "");
     }
 }
 
@@ -1620,7 +1623,10 @@ script_command_status script_set_channeling_slope(script_session *s, script_args
 script_command_status script_set_aperture(script_session *s, script_args *a) {
     simulation *sim = s->fit->sim;
     if(a->n == 0) {
-        script_args_print_help(a->cmd, "set aperture");
+        char *text = NULL;
+        script_args_help(&text, a->cmd, "set aperture");
+        jabs_message(MSG_INFO, "%s", text);
+        free(text);
         return SCRIPT_COMMAND_FAILURE;
     }
     sim->beam_aperture = aperture_set_from_argvals(sim->beam_aperture, a->v, a->n);
@@ -1865,11 +1871,11 @@ script_command_status script_add_fit_range(script_session *s, script_args *a) {
     return SCRIPT_COMMAND_SUCCESS;
 }
 
-static const script_command *command_path(const script_command *commands, const script_args *a, size_t *n_used) { /* E.g. "set detector" */
+static const script_command *command_path(const script_command *commands, const char * const *words, size_t n, size_t *n_used) { /* E.g. "set detector" */
     const script_command *c = NULL;
     *n_used = 0;
-    for(size_t i = 0; i < a->n && commands; i++) {
-        const script_command *found = script_command_find(commands, script_argval_string(&a->v[i]));
+    for(size_t i = 0; i < n && commands; i++) {
+        const script_command *found = script_command_find(commands, words[i]);
         if(!found) {
             break;
         }
@@ -1881,120 +1887,138 @@ static const script_command *command_path(const script_command *commands, const 
 }
 
 static const struct help_topic topics[] = {
-            {"help", "Help is available on following topics (e.g. help \"help\"), on commands (e.g. help set detector) and on functions (e.g. help kin_rbs):\n"},
-            {"simulate", "Simulate (or \"sim\") command will run a simulation.\nYou need to set sample with \"set sample\" and override defaults (run \"show sim\" ) first and, optionally, define reactions.\nSee also \"help reactions\", \"help sample\""},
+            {"help", "Help is available on following topics (e.g. help \"help\"), on commands (e.g. help set detector)\nand on functions (e.g. help kin_rbs):\n"},
+            {"simulate", "Simulate (or \"sim\") command will run a simulation.\nYou need to set sample with \"set sample\" and override defaults (run \"show sim\") first and,\noptionally, define reactions.\nSee also \"help reactions\", \"help sample\""},
             {"reactions", "Run \"help add reaction\" to see help on \"add reaction\".\nYou can see added reactions with \"show reactions\".\nRBS and ERDA reactions are added automatically if no reactions are added before running a simulation/fit."},
             {"sample", "Run \"help set sample\" to see help on set sample. You can also \"load sample\"."},
             {"functions", NULL}, /* List of functions, also help <function> */
             {"syntax",
              "Statements are separated by newlines or \";\". A line ending with \"\\\" continues on the next line.\n"
-             "Comments start with \"#\" (outside strings).\n"
+             "Comments start with \"#\" (outside strings). docs/syntax.md (in the source code) has more.\n"
              "\n"
              "Commands:\n"
-             "  set energy 2MeV                  Command, arguments separated by spaces. Commands can be abbreviated (set det).\n"
-             "  set energy (E*1.1)               Arguments can be expressions in parentheses, or variables (set energy E).\n"
-             "  load exp \"data file.dat\"         File names are strings, a variable is given in parentheses: load exp (f).\n"
+             "  set energy 2MeV                  Command and arguments separated by spaces, commands can be short.\n"
+             "  set energy (E*1.1)               Arguments can be expressions in parentheses, or variables.\n"
+             "  load exp \"data file.dat\"         File names are strings, a variable in parentheses: load exp (f).\n"
              "\n"
              "Variables and values:\n"
-             "  E = 2 MeV                        Numbers with units are quantities. Units can be combined (keV/ns, at/cm2).\n"
-             "  m = 0xFF                         Hexadecimal integer (255), no unit, at most 0x1FFFFFFFFFFFFF (2**53 - 1).\n"
+             "  E = 2 MeV                        Numbers with units are quantities. Units combine (keV/ns).\n"
+             "  m = 0xFF                         Hexadecimal integer (255), no unit, at most 2**53 - 1.\n"
              "  t = \"30 tfu\"                     Strings are converted to quantities when needed (t*2 is 60 tfu).\n"
-             "  print E/1keV, value(E, \"keV\")    Both give 2000. Dimensions are checked (1 m/m is 1, 1 keV + 1 m is an error).\n"
-             "  print \"E = \", E                  Prints values separated by spaces, quantities in a suitable unit. print(a, b) too.\n"
-             "  E += 100keV                      Same as E = E + 100keV, also -= *= /= %= and .= (strings and lists).\n"
-             "  i++, i--                         Adds or subtracts 1, i must be an integer (number or string). In an expression\n"
-             "                                   the value is i before the change, as in C: print i++, while(i++ < 3).\n"
-             "  undefine E                       Removes a variable (or a function).\n"
-             "Strings are in double quotes, with escapes \\n (newline), \\t, \\r, \\\\ and \\\" (\"a\\tb\\n\"), or in single quotes,\n"
-             "as written ('C:\\data\\a.dat', '' is a quote: 'it''s'). Other backslashes in double quotes are errors.\n"
+             "  print E/1keV, value(E, \"keV\")    Both give 2000. Dimensions are checked (1 keV + 1 m is an error).\n"
+             "  print \"E = \", E                  Values separated by spaces, quantities in a suitable unit.\n"
+             "  E += 100keV                      E = E + 100keV, also -= *= /= %= and .= (strings and lists).\n"
+             "  i++, i--                         Adds or subtracts 1 (integers). In an expression the value is i\n"
+             "                                   before the change, as in C: print i++, while(i++ < 3).\n"
+             "  undefine E                       Removes a variable (or a function, or a module).\n"
+             "Strings are in double quotes, with escapes \\n (newline), \\t, \\r, \\\\ and \\\" (\"a\\tb\\n\"), or in single\n"
+             "quotes, as written ('C:\\data\\a.dat', '' is a quote: 'it''s'). Other backslashes in double quotes are\n"
+             "errors.\n"
+             "\n"
+             "Local variables, in any block (loops, if, functions, the file) of scripts, modules and functions:\n"
+             "  local x = 1, local x, y          Variables of the block to its end. They hide variables with the\n"
+             "                                   same name (also of a module). A new one in each pass of a loop.\n"
+             "                                   Functions called in the block do not see them, eval and words of\n"
+             "                                   commands do.\n"
              "\n"
              "Script arguments:\n"
-             "  load script \"fit.jbs\" a.dat 165deg  Arguments of a script, also on the command line: jabs fit.jbs -- a.dat 165deg\n"
-             "  f = arg()                        Takes the next argument (a string, converted to a number when needed).\n"
-             "  th = arg(\"165deg\")               The default, if no arguments are left. nargs() is the number left.\n"
+             "  load script \"fit.jbs\" a.dat 165deg\n"
+             "                                   Arguments of a script, on the command line: jabs fit.jbs -- a.dat\n"
+             "  f = arg()                        Takes the next argument (a string, a number when needed).\n"
+             "  th = arg(\"165deg\")               The default, if no arguments are left. nargs(): number left.\n"
              "Each script has its own arguments. jabs -e 'th = 165deg' fit.jbs runs statements before the scripts.\n"
              "\n"
              "Tests:\n"
-             "  assert(n == 3)                   Error \"assertion failed: n == 3\" (with file and line) if the condition is false.\n"
+             "  assert(n == 3)                   Error \"assertion failed: n == 3\" if the condition is false.\n"
              "  assert(x > 0, \"x is \" . x)       The message is added to the error.\n"
              "\n"
              "Files:\n"
-             "  f = fopen(\"out.csv\", \"w\")       Opens a file for writing (\"a\" appends), f is a handle.\n"
+             "  f = fopen(\"out.csv\", \"w\")        Opens a file for writing (\"a\" appends), f is a handle.\n"
              "  fprint(f, th, E)                 Writes like print: values separated by spaces and a newline.\n"
-             "  fprintf(f, \"%g,%g\\n\", th, E)     Formatted like sprintf(), as in C: no newline unless \"\\n\" is given.\n"
-             "  fclose(f)                        Closes the file (files are also closed by \"reset\" and when JaBS exits).\n"
-             "  f = fopen(\"a.gz\", \"wb\")         Binary (\"ab\" appends): fwrite(f, [31, 139]) writes bytes, integers from 0 to 255.\n"
-             "  l = readlines(\"a.dat\")           Lines of a file, a list of strings. string_bytes(s) gives the bytes of a string.\n"
-             "Formats of sprintf() and fprintf() also understand \\n, \\t and \\\\ in single quotes, other backslashes are kept.\n"
-             "File functions can not be used in err() or result().\n"
-             "Bitwise operations on integers (0 to 2^53 - 1): bits_and(a, b), bits_or(a, b), bits_xor(a, b), bits_shift(a, n).\n"
+             "  fprintf(f, \"%g,%g\\n\", th, E)     Formatted like sprintf(): no newline unless \"\\n\" is given.\n"
+             "  fclose(f)                        Closes the file (also closed by \"reset\" and when JaBS exits).\n"
+             "  f = fopen(\"a.gz\", \"wb\")          Binary (\"ab\" appends), fwrite(f, [31, 139]) writes bytes.\n"
+             "  l = readlines(\"a.dat\")           Lines of a file, a list of strings. string_bytes(s): bytes of s.\n"
+             "Formats of sprintf() and fprintf() also understand \\n, \\t and \\\\ in single quotes, other backslashes\n"
+             "are kept. File functions can not be used in err() or result().\n"
+             "Bitwise operations on integers (0 to 2**53 - 1): bits_and(a, b), bits_or(a, b), bits_xor(a, b),\n"
+             "bits_shift(a, n).\n"
              "\n"
              "Lists:\n"
-             "  th = [150deg, 160deg, 170deg]    Elements are numbers, strings, lists or records. [] is an empty list.\n"
+             "  th = [150deg, 160deg, 170deg]    Elements are numbers, strings, lists or records. [] is empty.\n"
              "  th[1], th[2:3], th[2:*]          Element (the first is 1) and slices (lists).\n"
              "  th[2] = 165deg                   Changes an element, also nested (r[2][1] = 5).\n"
              "  th = append(th, 175deg)          Adds elements at the end. \".\" joins two lists: th . [175deg].\n"
              "  do for [t in th] { ... }         Loops over the elements, with their units.\n"
-             "Lists are values: a copy (assignment, function argument) does not change when the original does.\n"
-             "A copy shares the elements until one of them changes, x = append(x, ...) and x .= l add in place. == and != compare lists, other operators are errors:\n"
-             "use a loop or a function. A list can not be a command argument, use an element (set det theta th[1]).\n"
-             "List functions: len(l), append(l, x, ...), range(a, b [, step]), sum(l), mean(l), min(l), max(l), find(l, x), split(s [, sep]),\n"
-             "join(l [, sep]).\n"
+             "Lists are values: a copy (assignment, function argument) does not change when the original does. A\n"
+             "copy shares the elements until one of them changes, x = append(x, ...) and x .= l add in place.\n"
+             "== and != compare lists, other operators are errors: use a loop or a function. A list can not be a\n"
+             "command argument, use an element (set det theta th[1]).\n"
+             "List functions: len(l), append(l, x, ...), range(a, b [, step]), sum(l), mean(l), min(l), max(l),\n"
+             "find(l, x), split(s [, sep]), join(l [, sep]).\n"
              "\n"
              "Records:\n"
              "  p = {name: \"Au\", E: 2MeV}        Fields with names, values of any type.\n"
              "  p.E, p.E = 3MeV, p.th[1]         Reads and changes fields. Only existing fields can be assigned.\n"
-             "Records are values like lists. == and != compare all fields (in any order), other operators are errors: use a field.\n"
-             "fields(r) is a list of the field names. A record can not be a command argument, use a field (set energy p.E).\n"
-             "Spectra as lists of records {channel, energy, counts}, energies from the calibration of the spectrum:\n"
-             "  s = spectrum(\"exp\")              \"exp\", \"sim\", \"ref\", a reaction (\"RBS 197Au\") or its number in \"show reactions\" (\"1\").\n"
-             "  do for [c in s] {t += c.counts}  Optional second argument is the detector (number).\n"
-             "  l = spectra()                    List of {name, reaction, ds, data}, data as from spectrum(). Optional detector.\n"
+             "Records are values like lists. == and != compare all fields (in any order), other operators are\n"
+             "errors: use a field. fields(r) is a list of the field names. A record can not be a command argument,\n"
+             "use a field (set energy p.E).\n"
+             "\n"
+             "Spectra as lists of records {channel, energy, counts}, energies from the calibration of spectra:\n"
+             "  s = spectrum(\"exp\")              \"exp\", \"sim\", \"ref\", a reaction (\"RBS 197Au\") or its number in\n"
+             "                                   \"show reactions\" (\"1\"). Optional second argument: the detector.\n"
+             "  do for [c in s] {t += c.counts}  Elements are records.\n"
+             "  l = spectra()                    List of {name, reaction, ds, data}, data as from spectrum().\n"
              "Reaction spectra use the calibration of their product (\"set det calibration H ...\").\n"
              "\n"
              "Operators: + - * / % ** (power), == != < <= > >=, && || !, ?: (condition ? a : b),\n"
              "\".\" (joins strings or lists), eq ne (compare strings), s[i:j] (substring, first character is 1).\n"
              "Constants: true, false. Physical constants (e.g. const.pi) are in the const namespace, see below.\n"
-             "Functions: sqrt exp log log10 sin cos tan asin acos atan atan2 abs floor ceil int min max,\n"
-             "strlen substr strstrt words word trim sprintf gprintf, exists(\"name\"), value(q [, \"unit\"]),\n"
-             "dim(q) (dimension as a string), number(s), isnumber(s), pm(x, dx [, \"unit\"]) (e.g. \"32.62 +/- 0.24 tfu\",\n"
+             "Functions: sqrt exp log log10 sin cos tan asin acos atan atan2 abs floor ceil int min max, strlen\n"
+             "substr strstrt words word trim sprintf gprintf, exists(\"name\"), value(q [, \"unit\"]), dim(q)\n"
+             "(dimension as a string), number(s), isnumber(s), pm(x, dx [, \"unit\"]) (e.g. \"32.62 +/- 0.24 tfu\",\n"
              "unit can also be \"%\").\n"
-             "Isotopes and kinematics: mass(\"28Si\") (isotope), mass(\"Si\") (average), Z(\"Si\"),\n"
-             "kin_rbs(m1, m2, theta [, \"-\"]), kin_erd(m1, m2, theta) (kinematic factors, masses are isotopes, elements or masses,\n"
-             "\"-\" is the lower energy solution), kin_nra(\"2H\", \"16O\", \"1H\", theta, E [, Q]) (product energy, Q from masses\n"
-             "unless given), e.g. print 2MeV*kin_rbs(\"4He\", \"197Au\", 165deg). Cross sections: sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV\n"
-             "[, \"model\"]), sigma_erd(...).\n"
-             "Spectra: counts(low, high [, \"exp\"|\"sim\"|\"ref\"] [, detector]) (channels or energies, like roi), channel(E), energy(ch).\n"
+             "Isotopes and kinematics: mass(\"28Si\") (isotope), mass(\"Si\") (average), Z(\"Si\"), kin_rbs(m1, m2,\n"
+             "theta [, \"-\"]), kin_erd(m1, m2, theta) (kinematic factors, masses are isotopes, elements or masses,\n"
+             "\"-\" is the lower energy solution), kin_nra(\"2H\", \"16O\", \"1H\", theta, E [, Q]) (product energy, Q\n"
+             "from masses unless given), e.g. print 2MeV*kin_rbs(\"4He\", \"197Au\", 165deg). Cross sections:\n"
+             "sigma_rbs(\"4He\", \"197Au\", 165deg, 2MeV [, \"model\"]), sigma_erd(...).\n"
+             "Spectra: counts(low, high [, \"exp\"|\"sim\"|\"ref\"] [, detector]) (channels or energies, like roi),\n"
+             "channel(E), energy(ch).\n"
+             "\n"
              "User functions (\"show user\" lists them), always called as f(x), no space before \"(\":\n"
-             "  sq(x) = x*x                      An expression, evaluated at each call, may use variables and namespaces.\n"
+             "  sq(x) = x*x                      An expression, evaluated at each call, may use variables and\n"
+             "                                   namespaces.\n"
              "  OSi() = sample.layer[2].conc[\"O\"]/sample.layer[2].conc[\"Si\"]\n"
-             "  function scan(t1, t2) = {         Statements: commands, flow control, local variables.\n"
+             "  function scan(t1, t2) = {        Statements: commands, flow control, local variables.\n"
              "      do for [th = t1:t2:5] { set det theta th*1deg; simulate }\n"
-             "      return fit.chisq             Value of the call. \"return\" alone or the end of the function: no value.\n"
+             "      return fit.chisq             Value of the call. \"return\" alone or the end: no value.\n"
              "  }\n"
              "  scan(150, 170)                   A call as a statement, its value (if any) is not used.\n"
              "Variables assigned in a function (also loop variables) are local, \"global n\" in the function writes\n"
-             "the global variable n instead. Loaded scripts and eval run at the top level. A name is either a (global)\n"
-             "variable or a function, not both. Calls can be nested 100 deep (also recursion), use loops instead.\n"
-             "Local variables, in any block (loops, if, functions, the file) of scripts, modules and functions:\n"
-             "  local x = 1, local x, y          Variables of the block until its end, hide variables with the same name\n"
-             "                                   (also of a module). A new one in each pass of a loop. Functions called in the\n"
-             "                                   block do not see them, eval and words of commands do.\n"
-             "\n"             "Modules:\n"
-             "  import foo                       Runs foo.jbs once (checked first, like load script), its variables and functions\n"
-             "                                   are then foo.x and foo.f(x). import \"dir/foo.jbs\" imports a file, also as foo.\n"
-             "  foo.file, foo.module             The file of the module (full path) and its information (a record).\n"
-             "A module starts with a declaration, optionally with information (constant values), comments may be before it:\n"
+             "the global variable n instead. Loaded scripts and eval run at the top level. A name is either a\n"
+             "(global) variable or a function, not both. Calls can be nested 100 deep (also recursion), use loops\n"
+             "instead.\n"
+             "\n"
+             "Modules:\n"
+             "  import foo                       Runs foo.jbs once (checked first, like load script), its\n"
+             "                                   variables and functions are then foo.x and foo.f(x).\n"
+             "  import \"dir/foo.jbs\"             Imports a file, also as foo.\n"
+             "  foo.file, foo.module             File of the module (full path) and its information (a record).\n"
+             "A module starts with a declaration, optionally with information (constant values), comments may be\n"
+             "before it:\n"
              "  module {version: \"1.0\", authors: [\"A. Author\"], license: \"GPL-2.0-or-later\", description: \"...\"}\n"
-             "Its variables are the names assigned at its top level (outside of functions), its functions use them directly\n"
-             "(no \"global\"), other names assigned in functions are local, parameters hide variables of the module.\n"
-             "  private x = 1, private x, y      Variables and functions only for the module, not foo.x or foo.f() elsewhere.\n"
+             "Its variables are the names assigned at its top level (outside of functions), its functions use them\n"
+             "directly (no \"global\"), other names assigned in functions are local, parameters hide variables of\n"
+             "the module.\n"
+             "  private x = 1, private x, y      Variables and functions only for the module, not foo.x elsewhere.\n"
              "  private function f(x) = { ... }  (also private f(x) = ...)\n"
-             "A module does not see the variables or functions of the script importing it (or modules imported by that\n"
-             "script). Only the module changes its variables, foo.x = 1 is an error elsewhere. A module file can not be run\n"
-             "or loaded, only imported. A module is imported once (\"undefine foo\" removes it, as does\n"
-             "\"reset\"). Modules are looked for in the directory of the importing script, the current directory and the user\n"
-             "module directory (~/.jabs/modules, on Windows %APPDATA%\\jabs\\modules).\n"
+             "A module does not see the variables or functions of the script importing it (or modules imported by\n"
+             "that script). Only the module changes its variables, foo.x = 1 is an error elsewhere. A module file\n"
+             "can not be run or loaded, only imported. A module is imported once (\"undefine foo\" removes it, as\n"
+             "does \"reset\"). Modules are looked for in the directory of the importing script, the current\n"
+             "directory and the user module directory (~/.jabs/modules, on Windows %APPDATA%\\jabs\\modules).\n"
+             "See docs/modules.md.\n"
              "\n"
              "Flow control:\n"
              "  if (x > 1) { ... } else { ... }\n"
@@ -2002,32 +2026,40 @@ static const struct help_topic topics[] = {
              "  do for [th = 150:170:5] { set det theta th*1deg; simulate }\n"
              "  do for [f in \"a.dat b.dat\"] { load exp (f); fit fluence }\n"
              "  break, continue                  In loops.\n"
-             "  eval \"set energy 2MeV\"           Runs a string as a script. In a function it runs in the function: it sees\n"
-             "                                   parameters and locals and new variables are locals (globals need \"global\").\n"
+             "  eval \"set energy 2MeV\"           Runs a string as a script. In a function it runs in the function:\n"
+             "                                   it sees parameters and locals, new variables are locals.\n"
              "  exit, exit error \"message\"       Stops the script, with an error if \"error\" is given.\n"
              "  again:                           A jump target (a name and \":\" on its own line).\n"
-             "  jump again                       Continues after the target. Targets in the same block or blocks around it\n"
-             "                                   can be jumped to (also out of loops), not into a block or out of a function.\n"
+             "  jump again                       Continues after the target. Targets in the same block or blocks\n"
+             "                                   around it can be jumped to (also out of loops), not into a block\n"
+             "                                   or out of a function.\n"
              "\n"
              "See \"help functions\" for all functions, e.g. \"help kin_rbs\".\n"
              "\n"
              "Simulation, fit, detectors and sample can be accessed as values (see \"show members\"):\n"
-             "  sim.energy, det[1].theta, det[\"name\"].theta   Simulation and detectors\n"
-             "  fitvar.thick1, fitvar.thick1.err             Fit variables (see \"show fit variables\") and errors of the last fit\n"
-             "  fit.chisq, fit.vars                          Fit results, variables of the last fit (separated by spaces)\n"
-             "  fit.covar[a][b], fit.corr[a][b]              Covariance, correlation (a and b: e.g. \"thick1\" or 2 in fit.vars)\n"
-             "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"], sample.layer[1].areal[\"Si\"],\n"
-             "  sample.areal[\"Au\"] (sum of layers, also for depth profiles: concentration is linear between points)\n"
-             "  const.c, const.e, const.h, const.hbar, const.k_B, const.N_A, const.u, const.m_e, const.m_p, const.m_n,\n"
-             "  const.eps0, const.alpha, const.r_e, const.pi   Physical constants (SI), e.g. value(2MV*const.e, \"MeV\")\n"
-             "  script.file, script.line, script.function    Where the expression is (function is \"\" outside functions)\n"
-             "err(expression) is the uncertainty of the expression from the last fit (propagated using covariances of the\n"
-             "fit variables). result(expression [, \"unit\"]) is pm(expression, err(expression)), e.g. result(OSi()),\n"
-             "result(sample.areal[\"Au\"]) or result(sample.layer[2].conc[\"O\"], \"%\"). Give err() and result() an\n"
-             "expression or a function, not a variable: variables are constants (a variable computed from simulation,\n"
-             "fit or sample values gives a warning). err() and result() evaluate the expression many times, functions in it\n"
-             "must not have side effects (commands, assignments to global variables or namespaces, eval, exit).\n"
-             "Simulation, detectors and fit variables can be written (e.g. fitvar.thick1 = 30tfu) after \"set strict false\".\n"
+             "  sim.energy, det[1].theta, det[\"name\"].theta\n"
+             "                                   Simulation and detectors\n"
+             "  fitvar.thick1, fitvar.thick1.err Fit variables (\"show fit variables\"), errors of the last fit\n"
+             "  fit.chisq, fit.vars              Fit results, variables of the last fit (separated by spaces)\n"
+             "  fit.covar[a][b], fit.corr[a][b]  Covariance, correlation (a and b: e.g. \"thick1\" or 2 in fit.vars)\n"
+             "  sample.n_layers, sample.layer[1].thickness, sample.layer[1].conc[\"Si\"],\n"
+             "  sample.layer[1].areal[\"Si\"], sample.areal[\"Au\"]\n"
+             "                                   Sample. areal is the sum of layers, also for depth profiles\n"
+             "                                   (concentration is linear between points).\n"
+             "  const.c, const.e, const.h, const.hbar, const.k_B, const.N_A, const.u, const.m_e, const.m_p,\n"
+             "  const.m_n, const.eps0, const.alpha, const.r_e, const.pi\n"
+             "                                   Physical constants (SI), e.g. value(2MV*const.e, \"MeV\")\n"
+             "  script.file, script.line, script.function\n"
+             "                                   Where the expression is (function is \"\" outside functions)\n"
+             "err(expression) is the uncertainty of the expression from the last fit (propagated using covariances\n"
+             "of the fit variables). result(expression [, \"unit\"]) is pm(expression, err(expression)), e.g.\n"
+             "result(OSi()), result(sample.areal[\"Au\"]) or result(sample.layer[2].conc[\"O\"], \"%\"). Give err() and\n"
+             "result() an expression or a function, not a variable: variables are constants (a variable computed\n"
+             "from simulation, fit or sample values gives a warning). err() and result() evaluate the expression\n"
+             "many times, functions in it must not have side effects (commands, assignments to global variables or\n"
+             "namespaces, eval, exit).\n"
+             "Simulation, detectors and fit variables can be written (e.g. fitvar.thick1 = 30tfu) after\n"
+             "\"set strict false\".\n"
              "\n"
              "Scripts are checked before they are run, \"jabs --check script.jbs\" checks without running."},
             {NULL, NULL}
@@ -2037,15 +2069,197 @@ const char *script_help_topic_name(size_t i) {
     return i < sizeof(topics) / sizeof(topics[0]) ? topics[i].name : NULL;
 }
 
+static void help_text(char **out, const script_session *s, const char * const *words, size_t n);
+
+static char *sentence_first(const char *text) { /* Not cut at "e.g. 30deg". Caller frees. */
+    const char *end = text;
+    while((end = strstr(end, ". ")) && !isupper((unsigned char)end[2])) {
+        end++;
+    }
+    return strndup(text, end ? (size_t)(end - text) : strlen(text));
+}
+
+static size_t statement_start(const char *text, size_t cursor) { /* After the last newline, ";" or "{" before cursor outside strings */
+    size_t line = cursor;
+    while(line > 0 && text[line - 1] != '\n') {
+        line--;
+    }
+    size_t start = line;
+    char quote = 0;
+    for(size_t i = line; i < cursor; i++) {
+        if(quote) {
+            if(text[i] == '\\' && quote == '"' && i + 1 < cursor) {
+                i++;
+            } else if(text[i] == quote) {
+                quote = 0;
+            }
+        } else if(text[i] == '"' || text[i] == '\'') {
+            quote = text[i];
+        } else if(text[i] == ';' || text[i] == '{' || text[i] == '}') {
+            start = i + 1;
+        } else if(text[i] == '#') {
+            break;
+        }
+    }
+    return start;
+}
+
+size_t script_help_words_at(const script_session *s, const char *text, size_t len, size_t cursor, char ***words) {
+    *words = NULL;
+    if(cursor > len) {
+        cursor = len;
+    }
+    size_t a = cursor, b = cursor; /* Word at cursor */
+    while(a > 0 && script_is_ident_char(text[a - 1])) {
+        a--;
+    }
+    while(b < len && script_is_ident_char(text[b])) {
+        b++;
+    }
+    size_t n = 0;
+    *words = calloc(SCRIPT_HELP_WORDS_MAX, sizeof(char *));
+    if(b > a && b < len && text[b] == '(') { /* Call */
+        char *name = strndup(text + a, b - a);
+        script_function_info *funcs;
+        size_t n_funcs = script_interp_functions(s->interp, &funcs);
+        for(size_t i = 0; i < n_funcs && !n; i++) {
+            if(strcmp(funcs[i].name, name) == 0) {
+                (*words)[n++] = name;
+            }
+        }
+        free(funcs);
+        if(n) {
+            return n;
+        }
+        free(name);
+    }
+    if(b > a && script_is_keyword(text + a, b - a)) {
+        (*words)[n++] = strdup("syntax");
+        return n;
+    }
+    const script_command *list = s->commands;
+    size_t i = statement_start(text, a);
+    while(i < b && list && n < SCRIPT_HELP_WORDS_MAX) { /* Words of the command up to the one at cursor */
+        while(i < b && (text[i] == ' ' || text[i] == '\t')) {
+            i++;
+        }
+        size_t j = i;
+        while(j < len && !isspace((unsigned char)text[j])) {
+            j++;
+        }
+        if(j == i) {
+            break;
+        }
+        char *w = strndup(text + i, j - i);
+        const script_command *c = script_command_find(list, w);
+        free(w);
+        if(!c) {
+            break;
+        }
+        (*words)[n++] = strdup(c->name);
+        list = c->subcommands;
+        i = j;
+    }
+    if(!n) {
+        (*words)[n++] = strdup("help");
+    }
+    return n;
+}
+
 script_command_status script_help(script_session *s, script_args *a) {
-    const char *topic = a->n ? script_argval_string(&a->v[0]) : "help";
-    if(a->n == 0) {
-        jabs_message(MSG_INFO, "These are possible subcommands of help:\n\n");
+    const char *words[SCRIPT_HELP_WORDS_MAX];
+    size_t n = 0;
+    for(size_t i = 0; i < a->n && n < SCRIPT_HELP_WORDS_MAX; i++) {
+        words[n++] = script_argval_string(&a->v[i]);
+    }
+    char *text = script_help_text(s, words, n);
+    jabs_message(MSG_INFO, "%s", text); /* No help on something is not an error, a script goes on */
+    free(text);
+    return SCRIPT_COMMAND_SUCCESS;
+}
+
+char *script_help_brief(const script_session *s, const char *text, size_t len, size_t cursor) {
+    char **words;
+    size_t n = script_help_words_at(s, text, len, cursor, &words);
+    char *out = NULL;
+    size_t a = cursor > len ? len : cursor, b = a; /* Word at cursor */
+    while(a > 0 && script_is_ident_char(text[a - 1])) {
+        a--;
+    }
+    while(b < len && script_is_ident_char(text[b])) {
+        b++;
+    }
+    const script_command *c = NULL;
+    if(strcmp(words[0], "help") != 0 && strcmp(words[0], "syntax") != 0) {
+        size_t n_used;
+        c = command_path(s->commands, (const char * const *)words, n, &n_used);
+        if(!c || n_used != n) {
+            c = NULL;
+        }
+    }
+    const script_keydef *k = c && b > a ? script_args_key_find(c->args, text + a, b - a) : NULL;
+    if(k && strncmp(c->name, text + a, b - a) != 0) { /* A key of the command, e.g. theta of set detector */
+        char *usage = script_args_usage(k->args);
+        asprintf_append(&out, "%s%s%s", k->key, usage[0] ? " " : "", usage);
+        free(usage);
+        if(k->help) {
+            asprintf_append(&out, "\n");
+            script_help_wrap(&out, 0, 0, k->help);
+        }
+    } else if(c) {
+        char path[256] = "";
+        for(size_t i = 0; i < n; i++) {
+            snprintf(path + strlen(path), sizeof(path) - strlen(path), "%s%s", i ? " " : "", words[i]);
+        }
+        char *usage = script_args_usage(c->args);
+        asprintf_append(&out, "%s%s", path, usage[0] ? " " : "");
+        script_help_wrap(&out, strlen(path) + 1, 4, usage);
+        free(usage);
+        if(c->help_text) {
+            script_help_wrap(&out, 0, 0, c->help_text);
+        }
+    } else if(n == 1 && strcmp(words[0], "help") != 0 && strcmp(words[0], "syntax") != 0) { /* Function */
+        script_function_info *funcs;
+        size_t n_funcs = script_interp_functions(s->interp, &funcs);
+        for(size_t i = 0; i < n_funcs; i++) {
+            if(strcmp(funcs[i].name, words[0]) == 0) {
+                char *first = sentence_first(funcs[i].help);
+                asprintf_append(&out, "%s\n", funcs[i].usage);
+                script_help_wrap(&out, 0, 0, first);
+                free(first);
+                break;
+            }
+        }
+        free(funcs);
+    }
+    for(size_t i = 0; i < n; i++) {
+        free(words[i]);
+    }
+    free(words);
+    if(out) { /* Without the last newline */
+        size_t l = strlen(out);
+        while(l && out[l - 1] == '\n') {
+            out[--l] = '\0';
+        }
+    }
+    return out;
+}
+
+char *script_help_text(const script_session *s, const char * const *words, size_t n) {
+    char *out = NULL;
+    help_text(&out, s, words, n);
+    return out ? out : strdup("");
+}
+
+static void help_text(char **out, const script_session *s, const char * const *words, size_t n) {
+    const char *topic = n ? words[0] : "help";
+    if(n == 0) {
+        asprintf_append(out, "These are possible subcommands of help:\n\n");
         const script_command *c_help = script_command_find(s->commands, "help");
         if(c_help) {
-            script_commands_print(c_help->subcommands);
+            script_commands_help(out, c_help->subcommands);
         }
-        jabs_message(MSG_INFO, "\n");
+        asprintf_append(out, "\n");
     }
     script_function_info *funcs;
     size_t n_funcs = script_interp_functions(s->interp, &funcs);
@@ -2054,29 +2268,32 @@ script_command_status script_help(script_session *s, script_args *a) {
         for(size_t i = 0; i < n_funcs; i++) {
             w = GSL_MAX(w, strlen(funcs[i].usage));
         }
-        w = GSL_MIN(w, 40);
-        jabs_message(MSG_INFO, "Functions (\"help <function>\" shows one, user functions are defined like f(x) = x*x or function f(x) = { ... }, see \"help syntax\"):\n");
+        w = GSL_MIN(w, 30);
+        asprintf_append(out, "Functions (\"help <function>\" shows one). User functions are defined like f(x) = x*x or\nfunction f(x) = { ... }, see \"help syntax\".\n");
         for(size_t i = 0; i < n_funcs; i++) {
-            const char *help = funcs[i].help;
-            const char *end = help;
-            while((end = strstr(end, ". ")) && !isupper((unsigned char)end[2])) { /* First sentence, not "e.g. 30deg" */
-                end++;
-            }
-            int len = end ? (int)(end - help) : (int)strlen(help);
+            char *first = sentence_first(funcs[i].help);
             if(strlen(funcs[i].usage) > w) {
-                jabs_message(MSG_INFO, "  %s\n  %-*s  %.*s\n", funcs[i].usage, (int)w, "", len, help);
+                asprintf_append(out, "  %s\n  %-*s  ", funcs[i].usage, (int)w, "");
             } else {
-                jabs_message(MSG_INFO, "  %-*s  %.*s\n", (int)w, funcs[i].usage, len, help);
+                asprintf_append(out, "  %-*s  ", (int)w, funcs[i].usage);
             }
+            script_help_wrap(out, w + 4, w + 4, first);
+            free(first);
         }
         free(funcs);
-        return SCRIPT_COMMAND_SUCCESS;
+        return;
     }
-    for(size_t i = 0; a->n == 1 && i < n_funcs; i++) {
-        if(strcmp(funcs[i].name, topic) == 0) {
-            jabs_message(MSG_INFO, "%s\n\n%s.\n", funcs[i].usage, funcs[i].help);
+    size_t topic_len = strcspn(topic, "("); /* help sin() is help sin */
+    for(size_t i = 0; n == 1 && i < n_funcs; i++) {
+        if(strlen(funcs[i].name) == topic_len && strncmp(funcs[i].name, topic, topic_len) == 0 && strspn(topic + topic_len, "()") == strlen(topic + topic_len)) {
+            asprintf_append(out, "%s\n\n", funcs[i].usage);
+            char *text = NULL;
+            if(asprintf(&text, "%s.", funcs[i].help) >= 0) {
+                script_help_wrap(out, 0, 0, text);
+                free(text);
+            }
             free(funcs);
-            return SCRIPT_COMMAND_SUCCESS;
+            return;
         }
     }
     free(funcs);
@@ -2084,36 +2301,36 @@ script_command_status script_help(script_session *s, script_args *a) {
         if(strcmp(t->name, topic) != 0) {
             continue;
         }
-        jabs_message(MSG_INFO, "%s", t->help_text);
+        asprintf_append(out, "%s", t->help_text);
         if(strcmp(t->name, "help") == 0) {
             size_t i = 0;
             for(const struct help_topic *t2 = topics; t2->name != NULL; t2++) {
                 i++;
-                jabs_message(MSG_INFO, "%18s", t2->name);
+                asprintf_append(out, "%18s", t2->name);
                 if(i % 4 == 0) {
-                    jabs_message(MSG_INFO, "\n");
+                    asprintf_append(out, "\n");
                 }
             }
-            jabs_message(MSG_INFO, "\n\nCommands print brief help on usage if you do something wrong.");
+            asprintf_append(out, "\n\nCommands print brief help on usage if you do something wrong.");
         }
-        jabs_message(MSG_INFO, "\n");
-        return SCRIPT_COMMAND_SUCCESS;
+        asprintf_append(out, "\n");
+        return;
     }
     size_t n_used;
-    const script_command *c = command_path(s->commands, a, &n_used);
-    if(!c || n_used != a->n) {
-        jabs_message(MSG_INFO, "No help on \"%s\". \"help\" lists the topics, \"help functions\" the functions.\n", topic); /* Not an error, a script goes on */
-        return SCRIPT_COMMAND_SUCCESS;
+    const script_command *c = command_path(s->commands, words, n, &n_used);
+    if(!c || n_used != n) {
+        asprintf_append(out, "No help on \"%s\". \"help\" lists the topics, \"help functions\" the functions.\n", topic);
+        return;
     }
     char path[256] = "";
     const script_command *list = s->commands;
     for(size_t i = 0; i < n_used; i++) {
-        const script_command *found = script_command_find(list, script_argval_string(&a->v[i]));
+        const script_command *found = script_command_find(list, words[i]);
         snprintf(path + strlen(path), sizeof(path) - strlen(path), "%s%s", i ? " " : "", found->name);
         list = found->subcommands;
     }
-    script_args_print_help(c, path);
-    return SCRIPT_COMMAND_SUCCESS;
+    script_args_help(out, c, path);
+    return;
 }
 
 script_command_status script_help_version(script_session *s, script_args *a) {

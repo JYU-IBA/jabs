@@ -1416,17 +1416,17 @@ static int printed_already(printed *p, const script_keydef *keys) {
 
 #define KEY_COLUMN_WIDTH 36
 
-static void print_keys(const script_argdef *defs, int depth, printed *p) {
+static void keys_help(char **out, const script_argdef *defs, int depth, printed *p) {
     for(const script_argdef *d = defs; d && d->type != SCRIPT_ARGT_END && depth < 4; d++) {
         if(d->type == SCRIPT_ARGT_ALT) {
             for(const script_argdef * const *alt = d->alts; *alt; alt++) {
-                print_keys(*alt, depth, p);
+                keys_help(out, *alt, depth, p);
             }
         }
         if(d->type != SCRIPT_ARGT_KEYED || printed_already(p, d->keys)) {
             continue;
         }
-        jabs_message(MSG_INFO, "%*s<%s> is one of:\n", depth * 2, "", def_name(d));
+        asprintf_append(out, "%*s<%s> is one of:\n", depth * 2, "", def_name(d));
         for(const script_keydef *k = d->keys; k->key || k->args; k++) {
             if(!k->key) {
                 continue;
@@ -1436,21 +1436,92 @@ static void print_keys(const script_argdef *defs, int depth, printed *p) {
             int width = KEY_COLUMN_WIDTH - depth * 2; /* Same help column at every depth */
             int len = (int)(strlen(k->key) + (v[0] ? 1 + strlen(v) : 0));
             if(len <= width || !help[0]) {
-                jabs_message(MSG_INFO, "%*s  %s%s%-*s %s\n", depth * 2, "", k->key, v[0] ? " " : "", width - (int)strlen(k->key) - (v[0] ? 1 : 0), v, help);
+                asprintf_append(out, "%*s  %s%s%-*s ", depth * 2, "", k->key, v[0] ? " " : "", width - (int)strlen(k->key) - (v[0] ? 1 : 0), v);
             } else { /* Help on the next line */
-                jabs_message(MSG_INFO, "%*s  %s %s\n  %*s %s\n", depth * 2, "", k->key, v, KEY_COLUMN_WIDTH, "", help);
+                asprintf_append(out, "%*s  %s %s\n  %*s ", depth * 2, "", k->key, v, KEY_COLUMN_WIDTH, "");
             }
+            script_help_wrap(out, KEY_COLUMN_WIDTH + 3, KEY_COLUMN_WIDTH + 3, help);
             free(v);
         }
         for(const script_keydef *k = d->keys; k->key || k->args; k++) {
             if(k->args) {
-                print_keys(k->args, depth + 1, p);
+                keys_help(out, k->args, depth + 1, p);
             }
         }
     }
 }
 
-void script_args_print_keys(const script_argdef *spec) {
+void script_help_wrap(char **out, size_t col, size_t indent, const char *text) {
+    const size_t width = SCRIPT_HELP_WIDTH;
+    const char *c = text;
+    while(*c) {
+        if(*c == '\n') {
+            asprintf_append(out, "\n%*s", (int)indent, "");
+            col = indent;
+            c++;
+            continue;
+        }
+        if(*c == ' ') {
+            c++;
+            continue;
+        }
+        size_t len = strcspn(c, " \n");
+        int first = (c == text || c[-1] == '\n');
+        if(!first && col + 1 + len > width && col > indent) { /* A word longer than the line is not split */
+            asprintf_append(out, "\n%*s", (int)indent, "");
+            col = indent;
+            first = 1;
+        }
+        asprintf_append(out, "%s%.*s", first ? "" : " ", (int)len, c);
+        col += len + (first ? 0 : 1);
+        c += len;
+    }
+    asprintf_append(out, "\n");
+}
+
+static const script_keydef *key_find(const script_argdef *defs, const char *word, size_t len, int depth, int exact, int *n_prefix) {
+    const script_keydef *found = NULL;
+    for(const script_argdef *d = defs; d && d->type != SCRIPT_ARGT_END && depth < 4; d++) {
+        if(d->type == SCRIPT_ARGT_ALT) {
+            for(const script_argdef * const *alt = d->alts; *alt && !(exact && found); alt++) {
+                const script_keydef *k = key_find(*alt, word, len, depth, exact, n_prefix);
+                found = k ? k : found;
+            }
+        }
+        if(d->type != SCRIPT_ARGT_KEYED) {
+            continue;
+        }
+        for(const script_keydef *k = d->keys; k->key || k->args; k++) {
+            if(k->key && (exact ? strlen(k->key) == len : strlen(k->key) >= len) && strncmp(k->key, word, len) == 0 && found != k) {
+                if(exact) {
+                    return k;
+                }
+                found = k;
+                (*n_prefix)++;
+            }
+            if(k->args) {
+                const script_keydef *sub = key_find(k->args, word, len, depth + 1, exact, n_prefix);
+                if(sub && exact) {
+                    return sub;
+                }
+                found = sub ? sub : found;
+            }
+        }
+    }
+    return found;
+}
+
+const script_keydef *script_args_key_find(const script_argdef *spec, const char *word, size_t len) {
+    int n = 0;
+    const script_keydef *k = key_find(spec, word, len, 0, 1, &n);
+    if(k) {
+        return k;
+    }
+    k = key_find(spec, word, len, 0, 0, &n);
+    return n == 1 ? k : NULL; /* A unique abbreviation */
+}
+
+void script_args_keys_help(char **out, const script_argdef *spec) {
     printed p = {.n = 0};
-    print_keys(spec, 0, &p);
+    keys_help(out, spec, 0, &p);
 }

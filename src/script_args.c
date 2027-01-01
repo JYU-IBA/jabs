@@ -210,7 +210,7 @@ int script_check_command(const script_session *s, script_interp *in, const scrip
     return status == SCRIPT_COMMAND_FAILURE ? 1 : 0;
 }
 
-void script_args_print_examples(const script_command *c) {
+void script_args_examples_help(char **out, const script_command *c) {
     if(!c->examples) {
         return;
     }
@@ -226,7 +226,7 @@ void script_args_print_examples(const script_command *c) {
         width = JABS_MAX(width, (int)code_len);
         line += len + (end ? 1 : 0);
     }
-    jabs_message(MSG_INFO, "Examples:\n");
+    asprintf_append(out, "Examples:\n");
     for(const char *line = c->examples; *line;) {
         const char *end = strchr(line, '\n');
         size_t len = end ? (size_t)(end - line) : strlen(line);
@@ -236,25 +236,26 @@ void script_args_print_examples(const script_command *c) {
             code_len--;
         }
         if(hash) {
-            jabs_message(MSG_INFO, "  %-*.*s  %.*s\n", width, (int)code_len, line, (int)(len - (size_t)(hash - line)), hash);
+            asprintf_append(out, "  %-*.*s  %.*s\n", width, (int)code_len, line, (int)(len - (size_t)(hash - line)), hash);
         } else {
-            jabs_message(MSG_INFO, "  %.*s\n", (int)code_len, line);
+            asprintf_append(out, "  %.*s\n", (int)code_len, line);
         }
         line += len + (end ? 1 : 0);
     }
 }
 
-void script_args_print_help(const script_command *c, const char *path) {
+void script_args_help(char **out, const script_command *c, const char *path) {
     char *usage = script_args_usage(c->args);
-    jabs_message(MSG_INFO, "Usage: %s%s%s\n", path, usage[0] ? " " : "", usage);
+    asprintf_append(out, "Usage: %s%s", path, usage[0] ? " " : "");
+    script_help_wrap(out, 8 + strlen(path), 4, usage);
     free(usage);
     if(c->help_text) {
-        jabs_message(MSG_INFO, "%s\n", c->help_text);
+        script_help_wrap(out, 0, 0, c->help_text);
     }
-    script_args_print_keys(c->args);
-    script_args_print_examples(c);
+    script_args_keys_help(out, c->args);
+    script_args_examples_help(out, c);
     if(c->subcommands) {
-        jabs_message(MSG_INFO, "Subcommands:\n");
-        script_commands_print(c->subcommands);
+        asprintf_append(out, "Subcommands:\n");
+        script_commands_help(out, c->subcommands);
     }
 }

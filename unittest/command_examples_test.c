@@ -18,6 +18,7 @@
 #include <jibal.h>
 #include "script_session.h"
 #include "script_host.h"
+#include "script_command.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -146,6 +147,71 @@ static int check_errors(script_session *s, const char *text, size_t n_expected, 
     return 0;
 }
 
+static int check_help_words(const script_session *s) { /* Help at a cursor ('|') */
+    static const struct {
+        const char *text;
+        const char *words;
+    } cases[] = {
+        {"set det th|eta 160deg", "set detector"},
+        {"se|t energy 2MeV", "set"},
+        {"x = s|in(30deg)", "sin"},
+        {"do for [i = 1:2] { simu|late }", "simulate"},
+        {"do f|or [i = 1:2] { simulate }", "syntax"},
+        {"print \"a; set\"; fit| fluence", "fit"},
+        {"x| = 1", "help"},
+        {"load exp \"a.dat\"\nset det| theta 160deg", "set detector"},
+    };
+    int fails = 0;
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *bar = strchr(cases[i].text, '|');
+        char text[256];
+        size_t cursor = (size_t)(bar - cases[i].text);
+        snprintf(text, sizeof(text), "%.*s%s", (int)cursor, cases[i].text, bar + 1);
+        char **words;
+        size_t n = script_help_words_at(s, text, strlen(text), cursor, &words);
+        char got[256] = "";
+        for(size_t k = 0; k < n; k++) {
+            snprintf(got + strlen(got), sizeof(got) - strlen(got), "%s%s", k ? " " : "", words[k]);
+            free(words[k]);
+        }
+        free(words);
+        if(strcmp(got, cases[i].words) != 0) {
+            fprintf(stderr, "help words of \"%s\": got \"%s\", expected \"%s\"\n", cases[i].text, got, cases[i].words);
+            fails++;
+        }
+    }
+    return fails;
+}
+
+static int check_help_brief(const script_session *s) { /* Brief help at a cursor ('|'), NULL: none */
+    static const struct {
+        const char *text;
+        const char *has;
+    } cases[] = {
+        {"set det th|eta 160deg", "theta <"},
+        {"set d|et theta 160deg", "set detector"},
+        {"x = s|in(30deg)", "sin(angle)"},
+        {"simu|late", "simulate"},
+        {"x| = 1", NULL},
+        {"do f|or [i = 1:2] { simulate }", NULL},
+    };
+    int fails = 0;
+    for(size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *bar = strchr(cases[i].text, '|');
+        char text[256];
+        size_t cursor = (size_t)(bar - cases[i].text);
+        snprintf(text, sizeof(text), "%.*s%s", (int)cursor, cases[i].text, bar + 1);
+        char *brief = script_help_brief(s, text, strlen(text), cursor);
+        int ok = cases[i].has ? (brief && strstr(brief, cases[i].has) != NULL) : brief == NULL;
+        if(!ok) {
+            fprintf(stderr, "brief help of \"%s\": got \"%s\", expected %s%s%s\n", cases[i].text, brief ? brief : "(none)", cases[i].has ? "\"" : "", cases[i].has ? cases[i].has : "none", cases[i].has ? "\"" : "");
+            fails++;
+        }
+        free(brief);
+    }
+    return fails;
+}
+
 static int check_echo(script_session *s) { /* Each program run is echoed, also when a new one is at the address of the previous one (command lines of qjabs) */
 #ifdef _WIN32
     (void)s;
@@ -196,7 +262,7 @@ int main(void) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
-    int fails = check_echo(s) + check_highlight() + check_highlight_memory(s) + check_rejected(s) + check_unused_call(s)
+    int fails = check_help_words(s) + check_help_brief(s) + check_echo(s) + check_highlight() + check_highlight_memory(s) + check_rejected(s) + check_unused_call(s)
         + check_errors(s, "y = assert(1)\nprint 1 + assert(1)\nassert(1)\nh(x) = assert(x)\n", 3, "assert() has no value")
         + check_errors(s, "x = script.line . script.file . script.function\ny = script.foo\nprint script\n", 2, "use script.file, script.line or script.function")
         + check_errors(s, "script.line = 2\n", 1, "members of script can not be changed");
