@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <ctype.h>
 #include "ast.h"
 
 script_expr *script_expr_new(script_expr_kind kind, script_loc loc) {
@@ -129,6 +130,10 @@ script_stmt *script_stmt_clone(const script_stmt *s) {
     c->exit_error = s->exit_error;
     c->incr = s->incr;
     c->is_private = s->is_private;
+    int has_locals = s->kind == SCRIPT_STMT_BLOCK || s->kind == SCRIPT_STMT_COMMAND;
+    c->locals = strs_clone(s->locals, has_locals ? s->n_locals : 0);
+    c->ilocals = strs_clone(s->ilocals, has_locals ? s->n_locals : 0);
+    c->n_locals = s->n_locals;
     return c;
 }
 
@@ -164,7 +169,50 @@ void script_stmt_free(script_stmt *s) {
         free(s->names[i]);
     }
     free(s->names);
+    for(size_t i = 0; (s->kind == SCRIPT_STMT_BLOCK || s->kind == SCRIPT_STMT_COMMAND) && i < s->n_locals; i++) {
+        free(s->locals[i]);
+        free(s->ilocals[i]);
+    }
+    free(s->locals);
+    free(s->ilocals);
     free(s);
+}
+
+const char *script_scope_find(const script_scope *sc, const char *name) {
+    for(; sc; sc = sc->up) {
+        size_t n = sc->n_active < sc->block->n_locals ? sc->n_active : sc->block->n_locals;
+        for(size_t i = n; i-- > 0;) {
+            if(strcmp(sc->block->locals[i], name) == 0) {
+                return sc->block->ilocals[i];
+            }
+        }
+    }
+    return NULL;
+}
+
+int script_name_is_internal(const char *name) {
+    return strchr(name, '@') != NULL;
+}
+
+static void internal_names_strip(char *msg) { /* "x@1f.2" is shown as "x" */
+    char *w = msg;
+    for(const char *r = msg; *r;) {
+        if(*r == '@' && r > msg && (isalnum((unsigned char)r[-1]) || r[-1] == '_') && isxdigit((unsigned char)r[1])) {
+            r++;
+            while(isxdigit((unsigned char)*r)) {
+                r++;
+            }
+            if(*r == '.' && isxdigit((unsigned char)r[1])) {
+                r++;
+                while(isxdigit((unsigned char)*r)) {
+                    r++;
+                }
+            }
+            continue;
+        }
+        *w++ = *r++;
+    }
+    *w = '\0';
 }
 
 void script_program_free(script_program *p) {
@@ -210,6 +258,7 @@ const char *script_stmt_kind_name(script_stmt_kind kind) {
         case SCRIPT_STMT_IMPORT: return "import";
         case SCRIPT_STMT_MODULE: return "module";
         case SCRIPT_STMT_PRIVATE: return "private";
+        case SCRIPT_STMT_LOCAL: return "local";
     }
     return "unknown";
 }
@@ -256,6 +305,9 @@ void script_diag_add(script_diag **list, script_diag_severity severity, const ch
     va_start(ap, fmt);
     d->msg = vformat(fmt, ap);
     va_end(ap);
+    if(d->msg) {
+        internal_names_strip(d->msg);
+    }
     while(*list) {
         list = &(*list)->next;
     }

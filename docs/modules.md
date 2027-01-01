@@ -58,6 +58,8 @@ function add(n) = {
 
 - Other names assigned in functions are local to the call.
 - Parameters are local: a parameter hides a variable of the module with the same name.
+- `local x` declares a variable of the block around it, which also hides a variable of the module (see
+  [syntax.md](syntax.md#local-variables)). At the top level of the module a local variable is not a variable of the module.
 - `global` is an error in a module; functions do not need it.
 - `eval` in a function of the module follows the same rules.
 
@@ -65,7 +67,8 @@ Functions see the variables of their module only, not those of the script import
 
 All names assigned at the top level become variables of the module, also temporary ones such as counters of loops that build
 tables. A function that uses the same name in a loop changes the variable of the module. `--check` warns about that ("the loop
-changes "i", a variable of the module"). Build tables in functions, where the temporaries are local:
+changes "i", a variable of the module"). Declare the loop variable `local` in the function (`local i` before the loop), or build
+tables in functions, where the temporaries are local:
 
 ```
 private function squares_make(n) = {

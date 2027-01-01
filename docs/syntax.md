@@ -60,6 +60,23 @@ print "E = ", E              # Values separated by spaces, also print(a, b)
 
 A name is either a variable or a function, not both.
 
+### Local variables
+
+```
+do for [i = 1:3] {
+    local x = 2*i            # Variable of the block until its end
+    local a, b               # Declared without a value
+    print x
+}
+print exists("x")            # 0, unless the script has a variable x (not changed by the loop)
+```
+
+`local` declares variables of the block around it: a loop body, an `if` or `else` block, a function or the file. They are known
+from the declaration to the end of the block, including blocks inside it, and hide variables with the same name (global
+variables, variables of a module, locals of blocks around). A loop gets a new one in each pass. The value of the declaration is
+evaluated before the name is declared: `local x = x + 1` uses the `x` around. Functions called in the block do not see its local
+variables, `eval` and words of commands do. A local variable can not be declared twice in a block, nor be `global`.
+
 ## Operators
 
 | Operators | Description |
@@ -142,7 +159,8 @@ scan(150, 170)                   # A call as a statement, its value (if any) is 
 
 Variables assigned in a function (also loop variables) are local. `global n` in the function writes the global variable `n`
 instead. In modules functions use the variables of the module directly and `global` is not used (see
-[modules.md](modules.md)). Calls can be nested 100 deep (also recursion).
+[modules.md](modules.md)). `local` declares variables of a block inside the function (see above). Calls can be nested 100 deep
+(also recursion).
 
 ## Flow control
 

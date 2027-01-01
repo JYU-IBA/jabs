@@ -202,8 +202,9 @@ int script_check_command(const script_session *s, script_interp *in, const scrip
         }
     }
     script_diag *local = NULL;
+    script_scope scope = {.block = stmt, .n_active = stmt->n_locals}; /* Locals visible at the command, the innermost last */
     walk w = {.s = (script_session *)s, .st = stmt, .roles = roles, .visit = visit, .data = data,
-              .ctx = {.jibal = s->jibal, .in = in, .sim = s->fit->sim, .check = 1, .names = names, .filename = filename, .diags = diags ? diags : &local}};
+              .ctx = {.jibal = s->jibal, .in = in, .sim = s->fit->sim, .check = 1, .names = names, .filename = filename, .diags = diags ? diags : &local, .scope = stmt->n_locals ? &scope : NULL}};
     script_command_status status = walk_run(&w);
     script_diag_free(local);
     return status == SCRIPT_COMMAND_FAILURE ? 1 : 0;

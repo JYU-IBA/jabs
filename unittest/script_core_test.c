@@ -1535,6 +1535,42 @@ static void test_jumps(void) {
     script_interp_free(in);
 }
 
+static void test_locals(void) { /* local x: a variable of the block around until its end */
+    test_host h;
+    script_interp *in = th_new(&h);
+    CHECK(run(&h, in, "x = 10\ndo for [i = 1:3] {\n  local x = i * 2\n  x += 1\n  print x\n}\nprint x\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "3\n5\n7\n10\n");
+    CHECK(run(&h, in, "if(1) {\n  local a = \"in\"\n  if(1) {\n    local a = a . \"!\"\n    print a\n  }\n  print a\n}\nprint exists(\"a\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "in!\nin\n0\n"); /* The value of a declaration uses the variable around */
+    CHECK(run(&h, in, "do for [i = 1:2] {\n  local q\n  print exists(\"q\")\n  q = i\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "0\n0\n"); /* A new variable in each pass */
+    CHECK(run(&h, in, "if(1) {\n  local y = 7, \n}\n") == SCRIPT_EXEC_ERROR);
+    CHECK(run(&h, in, "if(1) {\n  local y, z\n  y = 1\n  z = 2\n  eval \"print y + z\"\n  print exists(\"z\")\n}\nprint exists(\"y\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "3\n1\n0\n"); /* eval sees the locals */
+    CHECK(run(&h, in, "function f(n) = {\n  local s = 0\n  do for [k = 1:n] {\n    local t = k\n    s += t\n  }\n  return s\n}\nprint f(4)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "10\n");
+    CHECK(run(&h, in, "w = 1\nfunction g() = {\n  global w\n  return w\n}\nif(1) {\n  local w = 2\n  print g()\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "1\n"); /* Functions do not see locals of the caller */
+    CHECK(run(&h, in, "if(1) {\n  local m = [1, 2]\n  m[1] = 5\n  m .= [3]\n  print m\n  y = 1 keV + 1\n}\n") == SCRIPT_EXEC_ERROR);
+    CHECK(strstr(h.out, "[5, 2, 3]") != NULL);
+    const char **names;
+    size_t n = script_interp_var_names(in, &names);
+    for(size_t i = 0; i < n; i++) {
+        CHECK(strchr(names[i], '@') == NULL); /* Removed also after an error */
+    }
+    free(names);
+    CHECK(run(&h, in, "do for [i = 1:3] {\n  local k = i\n  if(i == 2) { break }\n}\nprint exists(\"k\")\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "0\n");
+    CHECK(run(&h, in, "if(1) {\n  local e = 1 keV\n  cmd (e*2)\n}\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.cmds, "cmd <2 keV>\n");
+    CHECK(run(&h, in, "if(1) {\n  local a\n  local a\n}\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "local a twice", "\"a\" is already a local variable of this block");
+    CHECK(run(&h, in, "if(1) {\n  local u = 1 m + 1\n}\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "internal name", "incompatible dimensions");
+    CHECK(strchr(h.diags, '@') == NULL);
+    script_interp_free(in);
+}
+
 int main(void) {
     test_units();
     test_exact();
@@ -1547,6 +1583,7 @@ int main(void) {
     test_parser_incomplete();
     test_functions();
     test_jumps();
+    test_locals();
     test_lists();
     test_packed_lists();
     test_records();

@@ -37,6 +37,13 @@ static const check_case cases[] = {
     {"import plain\n", "plain.jbs\" is not a module", 0},
     {PRIV, NULL, 0}, /* A module checked by itself (jabs --check priv.jbs) */
     {"module\ni = 0\nfunction f() = {\n    do for [i = 1:2] {\n    }\n}\n", "the loop changes \"i\", a variable of the module", 1},
+    {"module\ni = 0\nfunction f() = {\n    local i\n    do for [i = 1:2] {\n    }\n}\n", NULL, 0},
+    {"if(1) {\n    local E = 1MeV\n    set energy E\n    set energy (E*2)\n}\n", NULL, 0}, /* Local variables in words of commands */
+    {"if(1) {\n    local E = 1MeV\n}\nset energy E\n", "undefined variable \"E\"", 0},
+    {"if(1) {\n    local a = 1\n}\nprint a\n", "undefined variable \"a\"", 0},
+    {"if(1) {\n    local a, a\n}\n", "\"a\" is already a local variable of this block", 0},
+    {"function f() = {\n    local a\n    global a\n}\n", "\"a\" is a local variable, it can not be global", 0},
+    {"local\n", "a variable name (local x, y or local x = 1)", 0},
     {"import foo\nprint foo.x, foo.bar(1), foo.file, foo.n\nfoo.bar(2)\n", NULL, 0},
     {"import foo\nprint foo.y\n", "module foo has no variable \"y\"", 0},
     {"import foo\nprint foo.bar(1, 2)\n", "function foo.bar takes 1 argument, 2 given", 0},

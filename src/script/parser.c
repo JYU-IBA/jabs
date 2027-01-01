@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include "parser.h"
 
 #define PARSER_DEPTH_MAX 200
@@ -29,6 +30,9 @@ typedef struct parser {
     int in_function; /* Body of function name(...) = { } */
     int module; /* Started with a module declaration */
     size_t n_top; /* Statements at the top level so far */
+    const script_scope *scope; /* Blocks with local variables around */
+    uintptr_t id; /* Of the program, internal names of local variables are unique among programs */
+    size_t n_ilocals; /* Local variables declared so far */
     const script_stmt *function; /* Its definition (parameters) */
     int la_valid; /* Lookahead: token la at la_from (expression mode), lexer after it la_to */
     script_lexer la_from;
@@ -36,7 +40,7 @@ typedef struct parser {
     script_token la;
 } parser;
 
-static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", "import", "module", "private", NULL};
+static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", "import", "module", "private", "local", NULL};
 
 int script_is_keyword(const char *name, size_t len) {
     for(const char **k = keywords; *k; k++) {
@@ -45,6 +49,36 @@ int script_is_keyword(const char *name, size_t len) {
         }
     }
     return 0;
+}
+
+static char *substr_dup(const char *s, size_t len);
+
+static char *name_resolved(const parser *p, const char *text, size_t len) { /* The internal name if a local variable */
+    char *name = substr_dup(text, len);
+    const char *internal = script_scope_find(p->scope, name);
+    if(internal) {
+        free(name);
+        name = substr_dup(internal, strlen(internal));
+    }
+    return name;
+}
+
+static void command_locals(const parser *p, script_stmt *s) { /* Local variables visible at a command, for its words (checks) */
+    const script_scope *chain[PARSER_DEPTH_MAX + 2];
+    size_t n = 0;
+    for(const script_scope *sc = p->scope; sc && n < sizeof(chain) / sizeof(chain[0]); sc = sc->up) {
+        chain[n++] = sc;
+    }
+    while(n-- > 0) { /* Outermost first, inner ones are found first (script_scope_find() searches from the end) */
+        const script_stmt *b = chain[n]->block;
+        size_t m = chain[n]->n_active < b->n_locals ? chain[n]->n_active : b->n_locals;
+        for(size_t i = 0; i < m; i++) {
+            s->locals = realloc(s->locals, sizeof(char *) * (s->n_locals + 1));
+            s->ilocals = realloc(s->ilocals, sizeof(char *) * (s->n_locals + 1));
+            s->locals[s->n_locals] = substr_dup(b->locals[i], strlen(b->locals[i]));
+            s->ilocals[s->n_locals++] = substr_dup(b->ilocals[i], strlen(b->ilocals[i]));
+        }
+    }
 }
 
 char *script_module_name(const char *spec) {
@@ -337,7 +371,7 @@ static script_expr *parse_primary(parser *p) {
             }
             script_token_free(&t2);
             e = script_expr_new(SCRIPT_EXPR_VAR, t.loc);
-            e->name = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
+            e->name = name_resolved(p, p->lx.text + t.loc.pos, t.loc.len);
             return e;
         }
         case SCRIPT_TOK_LBRACE:
@@ -648,7 +682,11 @@ static script_expr *parse_expr(parser *p) {
 }
 
 script_expr *script_parse_expression(const char *text, size_t start, size_t end, int line, int col, const char *filename, script_diag **diags) {
-    parser p = {.filename = filename, .diags = diags};
+    return script_parse_expression_scoped(text, start, end, line, col, filename, diags, NULL);
+}
+
+script_expr *script_parse_expression_scoped(const char *text, size_t start, size_t end, int line, int col, const char *filename, script_diag **diags, const script_scope *scope) {
+    parser p = {.filename = filename, .diags = diags, .scope = scope};
     script_lexer_init_at(&p.lx, text, end, start, line, col);
     script_expr *e = parse_expr(&p);
     if(e) {
@@ -858,7 +896,10 @@ static parse_status parse_function_definition(parser *p, const script_token *nam
         script_stmt_free(s);
         return PARSE_ERROR;
     }
+    const script_scope *outer = p->scope;
+    p->scope = NULL;
     s->value = parse_expr(p);
+    p->scope = outer;
     if(!s->value) {
         script_stmt_free(s);
         return PARSE_ERROR;
@@ -902,7 +943,7 @@ static int add_arg(parser *p, script_stmt *s, const script_token *first, const s
     if(concat) {
         a.kind = SCRIPT_ARG_EXPR;
         a.text = substr_dup(text, a.loc.len);
-        a.expr = script_parse_expression(p->lx.text, a.loc.pos, a.loc.pos + a.loc.len, a.loc.line, a.loc.col, p->filename, p->diags);
+        a.expr = script_parse_expression_scoped(p->lx.text, a.loc.pos, a.loc.pos + a.loc.len, a.loc.line, a.loc.col, p->filename, p->diags, p->scope);
         if(!a.expr) {
             p->failed = 1;
             free(a.text);
@@ -915,7 +956,7 @@ static int add_arg(parser *p, script_stmt *s, const script_token *first, const s
         a.text = substr_dup(text, a.loc.len);
         if(a.loc.len >= 2 && text[0] == '(' && matching_paren_end(text, a.loc.len) == a.loc.len - 1) {
             a.kind = SCRIPT_ARG_EXPR;
-            a.expr = script_parse_expression(p->lx.text, a.loc.pos + 1, a.loc.pos + a.loc.len - 1, a.loc.line, a.loc.col + 1, p->filename, p->diags);
+            a.expr = script_parse_expression_scoped(p->lx.text, a.loc.pos + 1, a.loc.pos + a.loc.len - 1, a.loc.line, a.loc.col + 1, p->filename, p->diags, p->scope);
             if(!a.expr) {
                 p->failed = 1;
                 free(a.text);
@@ -940,6 +981,7 @@ static parse_status parse_command(parser *p, script_stmt **out) {
     script_lexer save = p->lx;
     script_lexer_next(&p->lx, SCRIPT_LEX_ARG, &t);
     script_stmt *s = script_stmt_new(SCRIPT_STMT_COMMAND, t.loc);
+    command_locals(p, s);
     s->loc.len = 0;
     while(1) {
         if(is_end_of_statement(&t)) {
@@ -1101,7 +1143,7 @@ static parse_status parse_do_for(parser *p, script_token *kw, script_stmt **out)
         return PARSE_ERROR;
     }
     script_stmt *s = script_stmt_new(SCRIPT_STMT_FOR_RANGE, kw->loc);
-    s->var = substr_dup(p->lx.text + t.loc.pos, t.loc.len);
+    s->var = name_resolved(p, p->lx.text + t.loc.pos, t.loc.len);
     take(p, &t);
     if(t.type == SCRIPT_TOK_ASSIGN) {
         s->start = parse_expr(p);
@@ -1183,7 +1225,10 @@ static parse_status parse_function_block(parser *p, const script_token *kw, scri
     }
     p->in_function++;
     p->function = s;
+    const script_scope *outer = p->scope; /* A function does not see local variables around its definition */
+    p->scope = NULL;
     s->body = parse_block_body(p, t.loc, 1);
+    p->scope = outer;
     p->function = NULL;
     p->in_function--;
     if(!s->body) {
@@ -1442,7 +1487,7 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
             }
             skip(p);
             s->names = realloc(s->names, sizeof(char *) * (s->n_names + 1));
-            s->names[s->n_names++] = substr_dup(p->lx.text + t2.loc.pos, t2.loc.len);
+            s->names[s->n_names++] = name_resolved(p, p->lx.text + t2.loc.pos, t2.loc.len);
         }
         *out = s;
         return PARSE_OK;
@@ -1581,6 +1626,90 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
         *out = s;
         return PARSE_OK;
     }
+    if(KW("local")) { /* local a, b or local a = value: variables of the block until its end */
+        script_stmt *block = (script_stmt *)p->scope->block;
+        script_stmt *s = script_stmt_new(SCRIPT_STMT_LOCAL, t.loc);
+        s->n_locals = block->n_locals;
+        char **names = NULL; /* As written, added to the block after the value (local x = x + 1 uses the x around) */
+        script_loc *locs = NULL;
+        size_t n = 0;
+        int fail = 0;
+        while(!fail) {
+            script_token t2;
+            take(p, &t2);
+            if(t2.type != SCRIPT_TOK_IDENT || script_is_keyword(p->lx.text + t2.loc.pos, t2.loc.len)) {
+                error_unexpected(p, &t2, "a variable name (local x, y or local x = 1)");
+                script_token_free(&t2);
+                fail = 1;
+                break;
+            }
+            names = realloc(names, sizeof(char *) * (n + 1));
+            locs = realloc(locs, sizeof(script_loc) * (n + 1));
+            names[n] = substr_dup(p->lx.text + t2.loc.pos, t2.loc.len);
+            locs[n++] = t2.loc;
+            s->loc = loc_span(s->loc, t2.loc);
+            script_token_free(&t2);
+            peek(p, &t2);
+            if(t2.type == SCRIPT_TOK_ASSIGN && n == 1) {
+                script_token_free(&t2);
+                skip(p);
+                s->value = parse_expr(p);
+                if(!s->value) {
+                    fail = 1;
+                    break;
+                }
+                s->loc = loc_span(s->loc, s->value->loc);
+                break;
+            }
+            if(t2.type != SCRIPT_TOK_COMMA) {
+                script_token_free(&t2);
+                break;
+            }
+            script_token_free(&t2);
+            skip(p);
+        }
+        for(size_t i = 0; i < n && !fail; i++) {
+            for(size_t j = 0; j < block->n_locals; j++) {
+                if(strcmp(block->locals[j], names[i]) == 0) {
+                    error_at(p, locs[i], "\"%s\" is already a local variable of this block", names[i]);
+                    fail = 1;
+                    break;
+                }
+            }
+            for(size_t j = 0; j < i && !fail; j++) {
+                if(strcmp(names[j], names[i]) == 0) {
+                    error_at(p, locs[i], "\"%s\" is already a local variable of this block", names[i]);
+                    fail = 1;
+                }
+            }
+        }
+        for(size_t i = 0; i < n; i++) {
+            if(!fail) {
+                char internal[256];
+                snprintf(internal, sizeof(internal), "%.200s@%lx.%zx", names[i], (unsigned long)(p->id >> 4), p->n_ilocals++);
+                block->locals = realloc(block->locals, sizeof(char *) * (block->n_locals + 1));
+                block->ilocals = realloc(block->ilocals, sizeof(char *) * (block->n_locals + 1));
+                block->locals[block->n_locals] = names[i];
+                block->ilocals[block->n_locals++] = substr_dup(internal, strlen(internal));
+                s->names = realloc(s->names, sizeof(char *) * (s->n_names + 1));
+                s->names[s->n_names++] = substr_dup(internal, strlen(internal));
+            } else {
+                free(names[i]);
+            }
+        }
+        free(names);
+        free(locs);
+        if(fail) {
+            script_stmt_free(s);
+            return PARSE_ERROR;
+        }
+        if(s->value) {
+            s->target = script_expr_new(SCRIPT_EXPR_VAR, s->loc);
+            s->target->name = substr_dup(s->names[0], strlen(s->names[0]));
+        }
+        *out = s;
+        return PARSE_OK;
+    }
     if(KW("global")) {
         if(p->module) {
             error_at(p, t.loc, "\"global\" in a module: functions of a module use its variables (assigned or declared private at its top level) directly%s", NULL);
@@ -1601,6 +1730,13 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
                 return PARSE_ERROR;
             }
             char *name = substr_dup(p->lx.text + t2.loc.pos, t2.loc.len);
+            if(script_scope_find(p->scope, name)) {
+                error_at(p, t2.loc, "\"%s\" is a local variable, it can not be global", name);
+                free(name);
+                script_token_free(&t2);
+                script_stmt_free(s);
+                return PARSE_ERROR;
+            }
             for(size_t i = 0; p->function && i < p->function->n_names; i++) {
                 if(strcmp(p->function->names[i], name) == 0) {
                     error_at(p, t2.loc, "\"%s\" is a parameter, it can not be global", name);
@@ -1695,6 +1831,8 @@ static script_stmt *parse_block_body(parser *p, script_loc open_loc, int braced)
         script_stmt_free(block);
         return NULL;
     }
+    script_scope sc = {.block = block, .n_active = SIZE_MAX, .up = p->scope}; /* Locals of the block are known after their declarations */
+    p->scope = &sc;
     while(1) {
         script_token t;
         peek(p, &t);
@@ -1748,6 +1886,7 @@ static script_stmt *parse_block_body(parser *p, script_loc open_loc, int braced)
         }
         script_token_free(&t);
     }
+    p->scope = sc.up;
     p->depth--;
     return block;
 }
@@ -1862,7 +2001,7 @@ static void module_names_collect(module_names *mn, const script_stmt *s) { /* To
             }
             return;
         case SCRIPT_STMT_ASSIGN:
-            if(s->target->kind == SCRIPT_EXPR_VAR) {
+            if(s->target->kind == SCRIPT_EXPR_VAR && !script_name_is_internal(s->target->name)) {
                 names_add(&prog->module_vars, &prog->n_module_vars, s->target->name);
                 if(s->is_private) {
                     names_add(&prog->privates, &prog->n_privates, s->target->name);
@@ -1871,7 +2010,9 @@ static void module_names_collect(module_names *mn, const script_stmt *s) { /* To
             return;
         case SCRIPT_STMT_FOR_RANGE:
         case SCRIPT_STMT_FOR_IN:
-            names_add(&prog->module_vars, &prog->n_module_vars, s->var);
+            if(!script_name_is_internal(s->var)) {
+                names_add(&prog->module_vars, &prog->n_module_vars, s->var);
+            }
             break;
         case SCRIPT_STMT_PRIVATE:
             for(size_t i = 0; i < s->n_names; i++) {
@@ -1938,7 +2079,7 @@ static void module_analyze(parser *p, script_program *prog) { /* Variables and p
     module_check_functions(&mc, prog->body);
 }
 
-static script_program *parse_program(const char *text, size_t len, const char *filename, script_diag **diags, int in_function) {
+static script_program *parse_program(const char *text, size_t len, const char *filename, script_diag **diags, int in_function, const script_scope *scope) {
     script_program *prog = calloc(1, sizeof(script_program));
     if(!prog) {
         return NULL;
@@ -1946,7 +2087,7 @@ static script_program *parse_program(const char *text, size_t len, const char *f
     prog->text = substr_dup(text ? text : "", text ? len : 0);
     prog->len = text ? len : 0;
     prog->filename = filename ? substr_dup(filename, strlen(filename)) : NULL;
-    parser p = {.filename = prog->filename, .diags = diags, .in_function = in_function};
+    parser p = {.filename = prog->filename, .diags = diags, .in_function = in_function, .scope = scope, .id = (uintptr_t)prog};
     script_lexer_init(&p.lx, prog->text, prog->len);
     script_loc start = {0, 0, 1, 1};
     prog->body = parse_block_body(&p, start, 0);
@@ -1966,9 +2107,13 @@ static script_program *parse_program(const char *text, size_t len, const char *f
 }
 
 script_program *script_parse(const char *text, size_t len, const char *filename, script_diag **diags) {
-    return parse_program(text, len, filename, diags, 0);
+    return parse_program(text, len, filename, diags, 0, NULL);
 }
 
 script_program *script_parse_function_body(const char *text, size_t len, const char *filename, script_diag **diags) {
-    return parse_program(text, len, filename, diags, 1);
+    return parse_program(text, len, filename, diags, 1, NULL);
+}
+
+script_program *script_parse_scoped(const char *text, size_t len, const char *filename, script_diag **diags, int in_function, const script_scope *scope) {
+    return parse_program(text, len, filename, diags, in_function, scope);
 }

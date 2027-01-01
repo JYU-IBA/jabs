@@ -906,7 +906,7 @@ static int check_dim(binder *b, const script_argval *v, script_quantity q) {
 static int check_names(binder *b, const script_argval *v, const char *text, size_t len) { /* Static check of a word that is an expression */
     script_diag *d = NULL;
     const script_arg *a = v->src;
-    script_expr *e = script_parse_expression(text, 0, len, a->loc.line, a->loc.col, NULL, &d);
+    script_expr *e = script_parse_expression_scoped(text, 0, len, a->loc.line, a->loc.col, NULL, &d, b->ctx->scope);
     int bad = !e || script_diag_count(d, SCRIPT_DIAG_ERROR);
     script_diag_free(d);
     if(bad) {

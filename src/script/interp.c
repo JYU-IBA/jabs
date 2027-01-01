@@ -123,6 +123,7 @@ struct script_interp {
     size_t n_module_dirs;
     func_entry *funcs;
     call_frame *frame; /* Innermost call of a user function */
+    const script_scope *scope; /* Running blocks with local variables (of the running function or top level code), for eval and words of commands */
     int pure_only; /* err() is evaluating: no side effects, no output */
     script_exec_status pending_exit; /* exit in a function, ends the calling statement */
     const char *jump_target; /* SCRIPT_EXEC_JUMP: name of the target, in a block around */
@@ -343,8 +344,11 @@ int script_interp_var_set(script_interp *in, const char *name, const script_valu
     if(!name || !*name || !script_is_ident_start(*name)) {
         return -1;
     }
+    int internal = 0; /* Local variable of a block: "x@1f.2" */
     for(const char *c = name; *c; c++) {
-        if(!script_is_ident_char(*c)) {
+        if(*c == '@' && !internal) {
+            internal = 1;
+        } else if(!script_is_ident_char(*c) && !(internal && *c == '.')) {
             return -1;
         }
     }
@@ -803,11 +807,13 @@ size_t script_interp_var_names(const script_interp *in, const char ***names) {
     size_t j = 0;
     for(int i = 0; i < VAR_BUCKETS; i++) {
         for(var_entry *v = cur_scope(in)->vars[i]; v; v = v->next) {
-            (*names)[j++] = v->name;
+            if(!script_name_is_internal(v->name)) { /* Local variables of running blocks */
+                (*names)[j++] = v->name;
+            }
         }
     }
-    qsort(*names, n, sizeof(char *), cmp_str_ptr);
-    return n;
+    qsort(*names, j, sizeof(char *), cmp_str_ptr);
+    return j;
 }
 
 size_t script_interp_modules(const script_interp *in, const char ***names, const char ***files) {
@@ -1357,7 +1363,9 @@ static int fn_exists(script_interp *in, const script_value *a, size_t n, script_
         BERR("exists() takes a variable name as a string, e.g. exists(\"E\")");
     }
     int from_ns;
-    *out = script_value_dimensionless(var_lookup(in, script_value_str(&a[0]), &from_ns) != NULL);
+    const char *name = script_value_str(&a[0]);
+    const char *internal = script_scope_find(in->scope, name);
+    *out = script_value_dimensionless(var_lookup(in, internal ? internal : name, &from_ns) != NULL);
     return 0;
 }
 
@@ -3125,8 +3133,10 @@ static int eval_user_call(script_interp *in, const script_expr *e, user_func *f,
         call_frame frame = {.f = f, .args = args, .set = set, .ret = script_value_none()};
         call_frame *outer = in->frame;
         script_module *module_outer = in->module;
+        const script_scope *scope_outer = in->scope;
         in->frame = &frame;
         in->module = f->module; /* Globals and functions of the module where f was defined */
+        in->scope = NULL; /* Local variables of blocks around the call are not visible */
         f->calls++;
         script_exec_status st = SCRIPT_EXEC_OK;
         if(f->block) {
@@ -3138,6 +3148,7 @@ static int eval_user_call(script_interp *in, const script_expr *e, user_func *f,
         f->calls--;
         in->frame = outer;
         in->module = module_outer;
+        in->scope = scope_outer;
         vars_free(frame.locals);
         if(f->block) {
             if(st == SCRIPT_EXEC_EXIT || st == SCRIPT_EXEC_EXIT_ERROR) {
@@ -3484,7 +3495,7 @@ int script_interp_eval(script_interp *in, const script_expr *e, script_value *ou
 int script_interp_eval_string(script_interp *in, const char *expr, script_value *out) {
     script_diag *diags = NULL;
     const char *filename = in->prog ? in->prog->filename : NULL;
-    script_expr *e = script_parse_expression(expr, 0, strlen(expr), 1, 1, filename, &diags);
+    script_expr *e = script_parse_expression_scoped(expr, 0, strlen(expr), 1, 1, filename, &diags, in->scope);
     if(!e) {
         script_interp_report(in, diags);
         *out = script_value_none();
@@ -3503,7 +3514,7 @@ int script_interp_eval_word(script_interp *in, const char *text, script_value *o
     err[0] = '\0';
     in->capture = err;
     script_diag *diags = NULL;
-    script_expr *e = script_parse_expression(text, 0, strlen(text), 1, 1, NULL, &diags);
+    script_expr *e = script_parse_expression_scoped(text, 0, strlen(text), 1, 1, NULL, &diags, in->scope);
     int r = -1;
     *out = script_value_none();
     if(e) {
@@ -3912,6 +3923,12 @@ static void block_names_cb(const script_stmt *s, void *data) { /* Globals and lo
         }
         return;
     }
+    if(s->kind == SCRIPT_STMT_LOCAL) { /* Slots, also if only declared */
+        for(size_t i = 0; i < s->n_names; i++) {
+            strs_add(&f->locals, &f->n_locals, s->names[i]);
+        }
+        return;
+    }
     const char *name = NULL;
     if(s->kind == SCRIPT_STMT_ASSIGN && s->target->kind == SCRIPT_EXPR_VAR) {
         name = s->target->name;
@@ -4053,6 +4070,43 @@ static script_exec_status exec(script_interp *in, const script_stmt *s) {
     return st;
 }
 
+static void local_drop(script_interp *in, const char *name) { /* Local variable of a block (internal name), e.g. at the end of the block */
+    call_frame *fr = in->frame;
+    if(!fr) {
+        script_interp_var_unset(in, name);
+        return;
+    }
+    const name_slot *ns = func_map_find(fr->f, name, hash_str(name));
+    if(ns && ns->slot >= 0) {
+        script_value_free(&fr->args[ns->slot]);
+        fr->args[ns->slot] = script_value_none();
+        fr->set[ns->slot] = 0;
+        return;
+    }
+    for(var_entry **pv = &fr->locals; *pv; pv = &(*pv)->next) { /* Declared in eval */
+        if(strcmp((*pv)->name, name) == 0) {
+            var_entry *v = *pv;
+            *pv = v->next;
+            v->next = NULL;
+            vars_free(v);
+            return;
+        }
+    }
+}
+
+static script_exec_status exec_block_locals(script_interp *in, const script_stmt *s) { /* Block with local variables: removed when it ends, however it ends */
+    script_scope sc = {.block = s, .n_active = 0, .up = in->scope};
+    in->scope = &sc;
+    script_stmt plain = *s; /* Statements of the block without the scope */
+    plain.n_locals = 0;
+    script_exec_status st = exec_stmt(in, &plain);
+    for(size_t i = 0; i < s->n_locals; i++) {
+        local_drop(in, s->ilocals[i]);
+    }
+    in->scope = sc.up;
+    return st;
+}
+
 static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
     if(!s) {
         return SCRIPT_EXEC_OK;
@@ -4071,6 +4125,9 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
     }
     switch(s->kind) {
         case SCRIPT_STMT_BLOCK:
+            if(s->n_locals) {
+                return exec_block_locals(in, s);
+            }
             for(size_t i = 0; i < s->n_stmts; i++) {
                 script_exec_status st = exec(in, s->stmts[i]);
                 if(st == SCRIPT_EXEC_JUMP) {
@@ -4216,6 +4273,16 @@ static script_exec_status exec_stmt(script_interp *in, const script_stmt *s) {
         }
         case SCRIPT_STMT_PRIVATE: /* Only in modules (parser), names are hidden by the import */
             return SCRIPT_EXEC_OK;
+        case SCRIPT_STMT_LOCAL: {
+            script_scope *sc = (script_scope *)in->scope; /* Of the block of the declaration */
+            if(sc && sc->n_active < s->n_locals + s->n_names) {
+                sc->n_active = s->n_locals + s->n_names;
+            }
+            for(size_t i = 0; i < s->n_names; i++) { /* A new variable, also in each pass of a loop */
+                local_drop(in, s->names[i]);
+            }
+            return s->value ? exec_assign(in, s) : SCRIPT_EXEC_OK;
+        }
         case SCRIPT_STMT_BREAK:
         case SCRIPT_STMT_CONTINUE:
             if(in->loop_depth == 0) {
@@ -4280,7 +4347,7 @@ script_exec_status script_interp_run_program(script_interp *in, const script_pro
 }
 
 static script_program *parse_checked(script_interp *in, const char *text, size_t len, const char *filename, script_diag *diags, int body) { /* NULL if errors (reported). body: as a function body (eval in a function) */
-    script_program *prog = body ? script_parse_function_body(text, len, filename, &diags) : script_parse(text, len, filename, &diags);
+    script_program *prog = script_parse_scoped(text, len, filename, &diags, body, in->scope); /* eval sees local variables of blocks around */
     if(!prog) {
         script_diag_free(diags);
         return NULL;
@@ -4368,7 +4435,10 @@ script_exec_status script_interp_run_file_args(script_interp *in, const char *fi
     in->args = NULL; /* Kept for the caller */
     in->n_args = 0;
     script_interp_set_args(in, args, n);
+    const script_scope *scope_caller = in->scope; /* A loaded script runs at the top level */
+    in->scope = NULL;
     script_exec_status st = script_interp_run_string(in, text, len, filename);
+    in->scope = scope_caller;
     script_interp_set_args(in, NULL, 0);
     in->args = args_caller;
     in->n_args = n_caller;
@@ -4522,6 +4592,8 @@ static script_exec_status exec_import(script_interp *in, const script_stmt *s) {
     in->n_args = 0;
     in->i_arg = 0;
     in->module = m; /* Also checked in its scope */
+    const script_scope *scope_caller = in->scope;
+    in->scope = NULL;
     m->info = script_value_record();
     script_program *prog = parse_checked(in, text, len, file, NULL, 0);
     if(prog && !prog->module) {
@@ -4540,6 +4612,7 @@ static script_exec_status exec_import(script_interp *in, const script_stmt *s) {
     }
     script_exec_status st = prog ? script_interp_run_program(in, prog) : SCRIPT_EXEC_ERROR;
     m->prog = NULL;
+    in->scope = scope_caller;
     in->module = outer;
     in->args = args_caller;
     in->n_args = n_caller;
@@ -4647,6 +4720,7 @@ static void names_collect_cb(const script_stmt *s, void *data) {
             names_add_func(n, s->var, s->n_names);
             break;
         case SCRIPT_STMT_GLOBAL: /* Variables of the scope, also if only assigned by functions */
+        case SCRIPT_STMT_LOCAL:
             for(size_t i = 0; i < s->n_names; i++) {
                 names_add(n, s->names[i]);
             }

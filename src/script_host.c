@@ -644,10 +644,10 @@ static void hl_expr(hl_list *h, const script_expr *e, const check_ctx *known) { 
     }
 }
 
-static void hl_word_part(hl_list *h, const check_ctx *cc, script_loc loc, size_t start, size_t end) { /* Words are values or expressions (e.g. E*1.1) */
+static void hl_word_part(hl_list *h, const check_ctx *cc, const script_scope *scope, script_loc loc, size_t start, size_t end) { /* Words are values or expressions (e.g. E*1.1) */
     script_diag *diags = NULL;
     int col = loc.col + (int)(start - loc.pos);
-    script_expr *e = start < end ? script_parse_expression(h->text, start, end, loc.line, col, NULL, &diags) : NULL;
+    script_expr *e = start < end ? script_parse_expression_scoped(h->text, start, end, loc.line, col, NULL, &diags, scope) : NULL;
     if(e && !diags) {
         hl_expr(h, e, cc);
     }
@@ -655,19 +655,19 @@ static void hl_word_part(hl_list *h, const check_ctx *cc, script_loc loc, size_t
     script_diag_free(diags);
 }
 
-static void hl_word(hl_list *h, const check_ctx *cc, const script_arg *a) {
+static void hl_word(hl_list *h, const check_ctx *cc, const script_scope *scope, const script_arg *a) {
     const char *w = h->text + a->loc.pos;
     size_t len = a->loc.len;
     if(len >= 2 && w[0] == '[' && w[len - 1] == ']') { /* Range */
         const char *colon = memchr(w, ':', len);
         if(colon) {
             size_t c = a->loc.pos + (size_t)(colon - w);
-            hl_word_part(h, cc, a->loc, a->loc.pos + 1, c);
-            hl_word_part(h, cc, a->loc, c + 1, a->loc.pos + len - 1);
+            hl_word_part(h, cc, scope, a->loc, a->loc.pos + 1, c);
+            hl_word_part(h, cc, scope, a->loc, c + 1, a->loc.pos + len - 1);
         }
         return;
     }
-    hl_word_part(h, cc, a->loc, a->loc.pos, a->loc.pos + len);
+    hl_word_part(h, cc, scope, a->loc, a->loc.pos, a->loc.pos + len);
 }
 
 static script_hl_class hl_role_class(script_arg_role role) {
@@ -689,7 +689,8 @@ static script_hl_class hl_role_class(script_arg_role role) {
 static void hl_stmt(const check_ctx *cc, const script_stmt *st, const script_arg_role *roles) {
     hl_list *h = cc->hl;
     switch(st->kind) {
-        case SCRIPT_STMT_COMMAND:
+        case SCRIPT_STMT_COMMAND: {
+            script_scope scope = {.block = st, .n_active = st->n_locals}; /* Local variables visible at the command */
             for(size_t i = 0; i < st->n_args; i++) {
                 const script_arg *a = &st->args[i];
                 script_hl_class cls = hl_role_class(roles ? roles[i] : SCRIPT_ROLE_NONE);
@@ -700,13 +701,14 @@ static void hl_stmt(const check_ctx *cc, const script_stmt *st, const script_arg
                     } else if(a->kind == SCRIPT_ARG_EXPR) {
                         hl_expr(h, a->expr, NULL);
                     } else if(!roles || i > 0) {
-                        hl_word(h, cc, a);
+                        hl_word(h, cc, st->n_locals ? &scope : NULL, a);
                     }
                     continue;
                 }
                 hl_add(h, a->loc.pos, a->loc.len, cls);
             }
             break;
+        }
         case SCRIPT_STMT_ASSIGN:
             hl_expr(h, st->target, NULL);
             hl_expr(h, st->value, NULL);

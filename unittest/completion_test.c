@@ -75,6 +75,7 @@ static const test_case cases[] = {
     {"if (my", "myvar", NULL, 0, 1},
     {"print fit.", "fit.chisq", NULL, 0, -1},
     {"do for [th = 1:3] { set det theta t", "th", NULL, 0, 1},
+    {"if (1) {\n    local lvar = 1\n    set energy lv", "lvar", NULL, 0, 1}, /* Local variables as written */
     {"a = 1\nb = 2\nset energy ", "a b myvar", NULL, 0, -1},
     {"set ds ", "true false myvar", "det[ sim. pi", 0, -1},
     {"set energy ", "myvar det[ sim. fit.", "det sim", 0, -1},

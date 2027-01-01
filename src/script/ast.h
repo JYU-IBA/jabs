@@ -99,7 +99,8 @@ typedef enum {
     SCRIPT_STMT_JUMP, /* jump name: to a target in the same block or a block around it */
     SCRIPT_STMT_IMPORT, /* import name or import "file": var is the name of the module, names[0] the name or file as written */
     SCRIPT_STMT_MODULE, /* module or module {version: "1.0", ...}: the file is a module, value is its information (record literal) or NULL */
-    SCRIPT_STMT_PRIVATE /* private a, b: names of a module hidden from scripts importing it */
+    SCRIPT_STMT_PRIVATE, /* private a, b: names of a module hidden from scripts importing it */
+    SCRIPT_STMT_LOCAL /* local a, b or local a = value: variables of the block around, names are internal names (target: VAR of the first, value may be NULL) */
 } script_stmt_kind;
 
 typedef struct script_stmt {
@@ -124,7 +125,19 @@ typedef struct script_stmt {
     int exit_error; /* EXIT */
     int incr; /* ASSIGN: 1 for x++, -1 for x-- (value is x + 1 or x - 1), 0 otherwise */
     int is_private; /* ASSIGN, FUNCTION, FUNCTION_BLOCK: private x = 1, private function f() = { } */
+    char **locals; /* BLOCK: local variables declared in it (as written), in order. COMMAND: those visible (words are parsed later). */
+    char **ilocals; /* BLOCK, COMMAND: their internal names (e.g. "x@1f.2"), used in place of the names */
+    size_t n_locals; /* BLOCK, COMMAND; LOCAL: index of its first name in the locals of its block */
 } script_stmt;
+
+typedef struct script_scope { /* Blocks with local variables, innermost first */
+    const script_stmt *block;
+    size_t n_active; /* Locals of the block declared so far */
+    const struct script_scope *up;
+} script_scope;
+
+const char *script_scope_find(const script_scope *sc, const char *name); /* Internal name of local variable name, NULL if not local */
+int script_name_is_internal(const char *name); /* Internal name of a local variable */
 
 typedef enum {
     SCRIPT_DIAG_ERROR = 0,

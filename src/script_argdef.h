@@ -132,6 +132,7 @@ typedef struct script_bind_ctx {
     const char *filename;
     script_diag **diags;
     script_expect *expect; /* Completion, can be NULL */
+    const script_scope *scope; /* Check: local variables visible at the command, can be NULL */
 } script_bind_ctx;
 
 /* Values. Type of the argument is checked, a mismatch is a bug and it is reported. */
