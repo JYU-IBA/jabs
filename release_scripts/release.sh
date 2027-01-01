@@ -15,6 +15,7 @@ do_release() {
     git commit -m "Version bump to $new_version"
     git tag "v$new_version"
     echo "You can now push (I won't do it)"
+    echo "After pushing the tag (git push origin v$new_version), update the Homebrew formula: ./homebrew.sh"
 }
 
 if [ ! -z "$(git status -s)" ]; then
