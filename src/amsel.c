@@ -26,7 +26,7 @@
 
 int main(int argc, char **argv) {
     if(argc < 6) {
-        fprintf(stderr, "Usage: amsel <incident isotope> <material> <max depth> <incident E lab> <angle of incidence> [TF|LJ|Universal] [n_out] [bare|ZBL|neutral]\n");
+        fprintf(stderr, "Usage: amsel <incident isotope> <material> <max depth> <incident E lab> <angle of incidence> [TF|LJ|Universal] [n_out] [auto|bare|ZBL|neutral]\n");
         fprintf(stderr, "Angle of incidence is measured from the surface normal.\n");
         return EXIT_FAILURE;
     }
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
         type = jibal_option_get_value(ms_model_option, argv[6]);
     }
     int n_out = 50;
-    ms_screening_type screening = MS_SCREENING_BARE;
+    ms_screening_type screening = MS_SCREENING_AUTO;
     if(argc > 8) {
         screening = jibal_option_get_value(ms_screening_option, argv[8]);
     }

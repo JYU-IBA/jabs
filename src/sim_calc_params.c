@@ -56,7 +56,7 @@ sim_calc_params *sim_calc_params_defaults(sim_calc_params *p) {
     p->ds_accurate = FALSE;
     p->ds_reaction_spectra = DS_REACTION_SPECTRA_INCLUDED;
     p->ms = MS_MODEL_NONE;
-    p->ms_screening = MS_SCREENING_BARE;
+    p->ms_screening = MS_SCREENING_AUTO;
     p->stragg_shape = STRAGG_SHAPE_GAUSSIAN;
     p->rk4 = TRUE;
     p->nuclear_stopping = TRUE;

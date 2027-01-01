@@ -58,19 +58,29 @@ set ms TF
 | Setting | Default | Description |
 |---|---|---|
 | `ms` | `none` | `TF`, `LJ` or `Universal`: angular distributions for the Thomas-Fermi, Lenz-Jensen or universal (ZBL) potential. |
-| `ms_screening` | `bare` | Screening length with a fully stripped ion (`bare`), with the electrons bound to the ion in ZBL's effective charge (`ZBL`) or with a neutral ion (`neutral`). |
+| `ms_screening` | `auto` | Electrons bound to the ion in the screening length: `auto` (`bare` for H and He, `ZBL` for heavier ions), `ZBL`, `neutral` or `bare` (see below). |
 
 The angular spread is calculated from the universal projected angular distributions of Amsel, Battistig and L'Hoir (NIMB 201
 (2003) 325). In layers with several elements it is combined with the transformation method of Szilágyi, Pászti and Amsel
 (NIMB 100 (1995) 103). The energy spread follows from the angular spread and the correlated lateral spread, both on the way
 in and on the way out (Amsel et al. Sections 4.3 and 8.1).
 
+The screening length is a = 0.8853 *a*₀ / (*Z*<sub>1</sub>\*<sup>2/3</sup> + *Z*<sub>2</sub><sup>2/3</sup>)<sup>1/2</sup>
+(TF and LJ), where *Z*<sub>1</sub>\* is the number of electrons bound to the ion (Amsel et al. Section 2.2.2). With
+`ms_screening`:
+
+- `bare`: *Z*<sub>1</sub>\* = 0, a fully stripped ion, as for MeV H and He ions.
+- `ZBL`: *Z*<sub>1</sub>\* = *Z*<sub>1</sub> (1 − *q*), where *q* is the degree of ionization of ZBL at the velocity of the ion.
+  The number of electrons that screen may differ from the one that determines the effective charge in stopping.
+- `neutral`: *Z*<sub>1</sub>\* = *Z*<sub>1</sub>.
+- `auto` (default): `bare` for H and He, `ZBL` for heavier ions.
+
 For `Universal` the tables are calculated for the universal potential of Ziegler, Biersack and Littmark by the small
 angle transport theory of Sigmund and Winterbon, with the impulse approximation of the potential (program `ms_table` in
-src, not built by default). The screening length is 0.8854 *a*₀ / (*Z*<sub>1b</sub><sup>0.23</sup> +
-*Z*<sub>2</sub><sup>0.23</sup>), where *Z*<sub>1b</sub> is the number of electrons bound to the ion as set by `ms_screening`;
-`neutral` gives the usual universal screening length. In thin layers the universal potential gives a narrower core and
-longer tails than TF.
+src, not built by default). The screening length is 0.8854 *a*₀ / (*Z*<sub>1</sub>\*<sup>0.23</sup> +
+*Z*<sub>2</sub><sup>0.23</sup>), with *Z*<sub>1</sub>\* as above; `neutral` gives the usual universal screening length. Because
+of the power 0.23, even a fraction of an electron changes it considerably, which is why `auto` uses `bare` for H and He. In
+thin layers the universal potential gives a narrower core and longer tails than TF.
 
 The distributions are not Gaussian: they have long tails. Their shape is approximated by Pearson VII (Student's t)
 distributions, given as mixtures of ten Gaussians, so they can be convoluted with the Gaussian straggling and detector

@@ -281,6 +281,9 @@ double ms_bound_electrons(int Z1, double em) { /* Ion velocity is used for the r
 
 double ms_screening_length(ms_model_type type, ms_screening_type screening, int Z1, int Z2, double em) {
     double Z1b = 0.0; /* Electrons bound to the ion */
+    if(screening == MS_SCREENING_AUTO) {
+        screening = (Z1 <= 2) ? MS_SCREENING_BARE : MS_SCREENING_ZBL;
+    }
     if(screening == MS_SCREENING_ZBL) {
         Z1b = ms_bound_electrons(Z1, em);
     } else if(screening == MS_SCREENING_NEUTRAL) {

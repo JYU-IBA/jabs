@@ -142,7 +142,7 @@ const script_prop script_props[] = {
     PAR(JIBAL_CONFIG_VAR_BOOL, "geostragg", NULL, 0, geostragg, NULL, "Geometric straggling"),
     PAR(JIBAL_CONFIG_VAR_OPTION, "ms", NULL, 0, ms, ms_model_option, "Small angle multiple scattering model (none, TF or LJ)"),
     PAR(JIBAL_CONFIG_VAR_OPTION, "stragg_shape", NULL, 0, stragg_shape, stragg_shape_option, "Shape of electronic energy loss straggling: gaussian, or TPND (two-piece normal distribution with the third cumulant, skewed; for high resolution and thin layers)"),
-    PAR(JIBAL_CONFIG_VAR_OPTION, "ms_screening", NULL, 0, ms_screening, ms_screening_option, "Screening length in multiple scattering, bare (fully stripped ion) or ZBL (includes electrons bound to the ion)"),
+    PAR(JIBAL_CONFIG_VAR_OPTION, "ms_screening", NULL, 0, ms_screening, ms_screening_option, "Screening length in multiple scattering: auto (bare for H and He, ZBL for heavier ions), ZBL (includes the electrons bound to the ion), neutral (neutral ion) or bare (fully stripped ion)"),
     PAR(JIBAL_CONFIG_VAR_BOOL, "beta_manual", NULL, 0, beta_manual, NULL, "Manual exit angle calculation override"),
     PAR(JIBAL_CONFIG_VAR_SIZE, "cs_n_stragg_steps", NULL, 0, cs_n_stragg_steps, NULL, "Number of straggling steps in cross section calculation (0 = adaptive integration of straggling weighted cross sections)"),
     PAR(JIBAL_CONFIG_VAR_BOOL, "gaussian_accurate", NULL, 0, gaussian_accurate, NULL, "Accurate shape of Gaussians"),

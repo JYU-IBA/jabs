@@ -50,13 +50,15 @@ static const jibal_option ms_model_option[] = {
         {NULL, 0}
 };
 
-typedef enum ms_screening_type { /* Screening length a of Amsel et al. Eq. (7), a = 0.8853 a0 / sqrt(Z1b^(2/3) + Z2^(2/3)), Z1b is the number of electrons bound to the ion */
+typedef enum ms_screening_type { /* Screening length a of Amsel et al. Eq. (7), a = 0.8853 a0 / sqrt(Z1b^(2/3) + Z2^(2/3)), Z1b is the number of electrons bound to the ion (Z1* of Amsel et al.) */
+    MS_SCREENING_AUTO = 3, /* BARE for H and He, ZBL for heavier ions (Amsel et al. Section 2.2.2) */
     MS_SCREENING_BARE = 0, /* Z1b = 0, fully stripped ion */
     MS_SCREENING_ZBL = 1, /* Z1b = Z1 * (1 - q), q is the degree of ionization in ZBL (Ziegler, Biersack, Littmark 1985), which Amsel et al. refer to for partially stripped ions */
     MS_SCREENING_NEUTRAL = 2 /* Z1b = Z1, neutral atoms (the usual universal screening length) */
 } ms_screening_type;
 
 static const jibal_option ms_screening_option[] = {
+        {"auto", MS_SCREENING_AUTO},
         {"bare", MS_SCREENING_BARE},
         {"ZBL", MS_SCREENING_ZBL},
         {"neutral", MS_SCREENING_NEUTRAL},
