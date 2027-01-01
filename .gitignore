@@ -11,3 +11,4 @@ qjabs/.vscode/
 *.zip
 *.tar.gz
 qcustomplot
+.DS_Store
