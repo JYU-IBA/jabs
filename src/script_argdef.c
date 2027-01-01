@@ -1065,7 +1065,7 @@ static int resolve_detector(binder *b, script_argval *v) {
             return -1;
         }
         if(val.type == SCRIPT_VALUE_NUMBER) {
-            d = val.num;
+            d = script_value_num(&val);
             number = 1;
         } else {
             name = script_value_to_string(&val);

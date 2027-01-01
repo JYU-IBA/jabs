@@ -47,12 +47,12 @@ static int isotope_or_element(script_interp *in, const script_value *v, const ji
         SET_ERR("isotope data is not available");
         return -1;
     }
-    *isotope = jibal_isotope_find(jibal->isotopes, v->str, 0, 0);
+    *isotope = jibal_isotope_find(jibal->isotopes, script_value_str(v), 0, 0);
     if(!*isotope) {
-        *element = jibal_element_find(jibal->elements, v->str);
+        *element = jibal_element_find(jibal->elements, script_value_str(v));
     }
     if(!*isotope && !*element) {
-        SET_ERR("\"%s\" is not an isotope or an element", v->str);
+        SET_ERR("\"%s\" is not an isotope or an element", script_value_str(v));
         return -1;
     }
     return 0;
@@ -70,7 +70,7 @@ static int arg_isotope(script_interp *in, const script_value *v, const jibal_iso
                 common = element->isotopes[i];
             }
         }
-        SET_ERR("\"%s\" is an element, an isotope is needed (e.g. \"%s\")", v->str, common ? common->name : "28Si");
+        SET_ERR("\"%s\" is an element, an isotope is needed (e.g. \"%s\")", script_value_str(v), common ? common->name : "28Si");
         return -1;
     }
     return 0;
@@ -422,8 +422,8 @@ static script_value spectrum_data(const jabs_histogram *h, const detector *det) 
     script_shape_add(&shape, script_functions_fields[F_ENERGY]);
     script_shape_add(&shape, script_functions_fields[F_COUNTS]);
     script_value l = script_value_list();
-    l.list->items = malloc(sizeof(script_value) * (h->n ? h->n : 1));
-    l.list->cap = h->n ? h->n : 1;
+    script_value_data(&l)->items = malloc(sizeof(script_value) * (h->n ? h->n : 1));
+    script_value_data(&l)->cap = h->n ? h->n : 1;
     for(size_t i = 0; i < h->n; i++) {
         script_value c = script_value_record_new(shape);
         script_value_record_set(&c, 0, script_value_dimensionless((double)i));
@@ -580,11 +580,11 @@ static int fn_spectrum_set(script_interp *in, const script_value *a, size_t n, s
         SET_ERR("the reference spectrum is not for a detector, give no detector");
         return -1;
     }
-    if(a[1].type != SCRIPT_VALUE_LIST || a[1].list->n == 0) {
+    if(a[1].type != SCRIPT_VALUE_LIST || script_value_data(&a[1])->n == 0) {
         SET_ERR("counts must be a list of numbers (one per channel) or of records with field counts (as from spectrum()), not empty");
         return -1;
     }
-    const script_list *l = a[1].list;
+    const script_list *l = script_value_data(&a[1]);
     size_t compress = exp && det->compress ? det->compress : 1;
     if(exp && l->n > det->channels) {
         SET_ERR("%zu channels, the detector has %zu (set det channels)", l->n, det->channels);

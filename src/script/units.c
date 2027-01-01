@@ -164,6 +164,17 @@ script_dim script_dim_mul(script_dim a, script_dim b) {
     return out;
 }
 
+int script_dim_product(script_dim a, script_dim b, int sign, script_dim *out) { /* a*b (sign 1) or a/b (sign -1), -1 if an exponent is over 100 (as in script_dim_pow()) */
+    for(int i = 0; i < SCRIPT_DIM_N; i++) {
+        int e = a.e[i] + sign * b.e[i];
+        if(e > 100 || e < -100) {
+            return -1;
+        }
+        out->e[i] = (signed char)e;
+    }
+    return 0;
+}
+
 script_dim script_dim_div(script_dim a, script_dim b) {
     script_dim out;
     for(int i = 0; i < SCRIPT_DIM_N; i++) {

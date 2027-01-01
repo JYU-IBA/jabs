@@ -757,7 +757,7 @@ size_t script_interp_modules(const script_interp *in, const char ***names, const
     for(const script_module *m = cur_scope(in)->modules; m; m = m->next) { /* In the order of import */
         i--;
         (*names)[i] = m->name;
-        (*files)[i] = m->file.str;
+        (*files)[i] = script_value_str(&m->file);
     }
     return n;
 }
@@ -936,11 +936,11 @@ static int range_count(script_quantity qs, script_quantity qe, script_quantity q
 
 static int fn_minmax(const script_value *a, size_t n, script_value *out, char *err, int is_max) {
     if(n == 1 && a[0].type == SCRIPT_VALUE_LIST) { /* min(list) */
-        if(a[0].list->n == 0) {
+        if(script_value_data(&a[0])->n == 0) {
             BERR("empty list");
         }
-        n = a[0].list->n;
-        a = a[0].list->items;
+        n = script_value_data(&a[0])->n;
+        a = script_value_data(&a[0])->items;
     }
     script_quantity best;
     if(script_value_to_quantity(&a[0], &best, err)) {
@@ -968,9 +968,9 @@ static int fn_max(script_interp *in, const script_value *a, size_t n, script_val
 static int fn_len(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
     (void)in; (void)n;
     if(a[0].type == SCRIPT_VALUE_LIST) {
-        *out = script_value_dimensionless((double)a[0].list->n);
+        *out = script_value_dimensionless((double)script_value_data(&a[0])->n);
     } else if(a[0].type == SCRIPT_VALUE_STRING) {
-        *out = script_value_dimensionless((double)strlen(a[0].str));
+        *out = script_value_dimensionless((double)strlen(script_value_str(&a[0])));
     } else {
         BERR("needs a list or a string (got %s)", script_value_type_name(&a[0]));
     }
@@ -1004,7 +1004,7 @@ static int fn_sum_mean(const script_value *a, script_value *out, char *err, int 
     if(list_arg(&a[0], err)) {
         return -1;
     }
-    const script_list *l = a[0].list;
+    const script_list *l = script_value_data(&a[0]);
     if(l->n == 0) {
         if(mean) {
             BERR("empty list");
@@ -1050,8 +1050,8 @@ static int fn_find(script_interp *in, const script_value *a, size_t n, script_va
         return -1;
     }
     size_t found = 0;
-    for(size_t i = 0; i < a[0].list->n && !found; i++) {
-        if(script_value_equal(&a[0].list->items[i], &a[1])) {
+    for(size_t i = 0; i < script_value_data(&a[0])->n && !found; i++) {
+        if(script_value_equal(&script_value_data(&a[0])->items[i], &a[1])) {
             found = i + 1;
         }
     }
@@ -1067,8 +1067,8 @@ static int fn_join(script_interp *in, const script_value *a, size_t n, script_va
     char *sep = n > 1 ? script_value_to_string(&a[1]) : str_dup(" ");
     size_t len = 0;
     char *s = str_dup("");
-    for(size_t i = 0; i < a[0].list->n; i++) {
-        char *e = script_value_to_string(&a[0].list->items[i]);
+    for(size_t i = 0; i < script_value_data(&a[0])->n; i++) {
+        char *e = script_value_to_string(&script_value_data(&a[0])->items[i]);
         const char *parts[2] = {i ? sep : "", e};
         for(int k = 0; k < 2; k++) {
             size_t l = strlen(parts[k]);
@@ -1184,8 +1184,8 @@ static int fn_fields(script_interp *in, const script_value *a, size_t n, script_
         BERR("needs a record (got %s)", script_value_type_name(&a[0]));
     }
     *out = script_value_list();
-    for(size_t i = 0; i < a[0].list->n; i++) {
-        script_value_list_append(out, script_value_string(a[0].list->shape->names[i]));
+    for(size_t i = 0; i < script_value_data(&a[0])->n; i++) {
+        script_value_list_append(out, script_value_string(script_value_data(&a[0])->shape->names[i]));
     }
     return 0;
 }
@@ -1282,7 +1282,7 @@ static int fn_exists(script_interp *in, const script_value *a, size_t n, script_
         BERR("exists() takes a variable name as a string, e.g. exists(\"E\")");
     }
     int from_ns;
-    *out = script_value_dimensionless(var_lookup(in, a[0].str, &from_ns) != NULL);
+    *out = script_value_dimensionless(var_lookup(in, script_value_str(&a[0]), &from_ns) != NULL);
     return 0;
 }
 
@@ -1679,10 +1679,10 @@ static int fn_fwrite(script_interp *in, const script_value *a, size_t n, script_
         return -1;
     }
     int list = a[1].type == SCRIPT_VALUE_LIST;
-    size_t len = list ? a[1].list->n : 1;
+    size_t len = list ? script_value_data(&a[1])->n : 1;
     unsigned char *buf = malloc(len ? len : 1);
     for(size_t i = 0; i < len; i++) {
-        if(byte_value(list ? &a[1].list->items[i] : &a[1], &buf[i], err)) {
+        if(byte_value(list ? &script_value_data(&a[1])->items[i] : &a[1], &buf[i], err)) {
             free(buf);
             return -1;
         }
@@ -2290,8 +2290,8 @@ static int index_var_root(script_interp *in, const script_expr *e) { /* x[...] w
 
 static void field_names(const script_value *rec, char *buf, size_t n) { /* "a, b, c" */
     buf[0] = '\0';
-    for(size_t i = 0, l = 0; i < rec->list->n && l < n; i++) {
-        l += (size_t)snprintf(buf + l, n - l, "%s%s", i ? ", " : "", rec->list->shape->names[i]);
+    for(size_t i = 0, l = 0; i < script_value_data(rec)->n && l < n; i++) {
+        l += (size_t)snprintf(buf + l, n - l, "%s%s", i ? ", " : "", script_value_data(rec)->shape->names[i]);
     }
 }
 
@@ -2398,8 +2398,8 @@ static int element_ref(script_interp *in, const script_expr *e, const script_val
             char err[SCRIPT_ERR_LEN];
             int r = arg_int(&iv, &i, err);
             script_value_free(&iv);
-            if(!r && i >= 1 && i <= (long)base->list->n) {
-                *out = &base->list->items[i - 1];
+            if(!r && i >= 1 && i <= (long)script_value_data(base)->n) {
+                *out = &script_value_data(base)->items[i - 1];
             }
             return 0; /* Errors are reported when evaluated */
         }
@@ -2428,7 +2428,7 @@ static const script_value *field_cached(const script_value *rec, const script_ex
         return NULL;
     }
     script_expr *m = (script_expr *)e; /* Only the cache changes */
-    script_shape *shape = rec->list->shape;
+    script_shape *shape = script_value_data(rec)->shape;
     if(m->cache.shape != shape) {
         long i = script_shape_index(shape, e->name);
         if(i < 0) {
@@ -2438,7 +2438,7 @@ static const script_value *field_cached(const script_value *rec, const script_ex
         m->cache.shape = script_shape_ref(shape); /* Kept alive: the address is not reused for another shape */
         m->cache.index = (size_t)i;
     }
-    return &rec->list->items[m->cache.index];
+    return &script_value_data(rec)->items[m->cache.index];
 }
 
 static int eval_field(script_interp *in, const script_expr *e, script_value *out) { /* r.name */
@@ -2488,7 +2488,7 @@ static int eval_index(script_interp *in, const script_expr *e, script_value *out
         return -1;
     }
     int is_list = (base->type == SCRIPT_VALUE_LIST);
-    long len = is_list ? (long)base->list->n : (long)strlen(base->str);
+    long len = is_list ? (long)script_value_data(base)->n : (long)strlen(script_value_str(base));
     long i = 1, j = len;
     char err[SCRIPT_ERR_LEN];
     script_value v;
@@ -2521,13 +2521,13 @@ static int eval_index(script_interp *in, const script_expr *e, script_value *out
         }
     }
     if(!is_list) {
-        *out = script_value_string_take(substring(base->str, i, j));
+        *out = script_value_string_take(substring(script_value_str(base), i, j));
     } else if(!e->is_range) {
-        if(list_index(in, e->b, base->list->n, i, 0)) {
+        if(list_index(in, e->b, script_value_data(base)->n, i, 0)) {
             script_value_free(&owned);
             return -1;
         }
-        *out = script_value_copy(&base->list->items[i - 1]);
+        *out = script_value_copy(&script_value_data(base)->items[i - 1]);
     } else {
         if(i < 1 || i > len + 1 || j < i - 1 || j > len) { /* Start 1 to n + 1, end start - 1 (empty) to n */
             script_interp_error(in, e->loc, "slice %li:%li is out of range (list has %li element%s)", i, j, len, len == 1 ? "" : "s");
@@ -2536,7 +2536,7 @@ static int eval_index(script_interp *in, const script_expr *e, script_value *out
         }
         *out = script_value_list();
         for(long k = i; k <= j; k++) {
-            script_value_list_append(out, script_value_copy(&base->list->items[k - 1]));
+            script_value_list_append(out, script_value_copy(&script_value_data(base)->items[k - 1]));
         }
     }
     script_value_free(&owned);
@@ -2622,11 +2622,11 @@ static script_exec_status assign_element(script_interp *in, const script_expr *t
             fail = 1;
             break;
         }
-        if(list_index(in, chain[k]->b, target->list->n, idx[k], 0)) {
+        if(list_index(in, chain[k]->b, script_value_data(target)->n, idx[k], 0)) {
             fail = 1;
             break;
         }
-        target = &target->list->items[idx[k] - 1];
+        target = &script_value_data(target)->items[idx[k] - 1];
     }
     free(chain);
     free(idx);
@@ -3091,7 +3091,7 @@ static int eval_assert(script_interp *in, const script_expr *e, script_value *ou
     if(t) {
         return 0;
     }
-    const char *cond = e->val.type == SCRIPT_VALUE_STRING ? e->val.str : "condition";
+    const char *cond = e->val.type == SCRIPT_VALUE_STRING ? script_value_str(&e->val) : "condition";
     if(e->n_args < 2) {
         script_interp_error(in, e->loc, "assertion failed: %s", cond);
         return -1;
@@ -3548,8 +3548,8 @@ static int append_in_place(script_interp *in, const script_stmt *s, script_exec_
             script_interp_error(in, s->loc, "\"%s\" changed while values were added to it", name);
             *st = SCRIPT_EXEC_ERROR;
         } else if(concat) {
-            for(size_t i = 0; i < items[0].list->n; i++) {
-                script_value_list_append(x, script_value_copy(&items[0].list->items[i]));
+            for(size_t i = 0; i < script_value_data(&items[0])->n; i++) {
+                script_value_list_append(x, script_value_copy(&script_value_data(&items[0])->items[i]));
             }
         } else {
             for(size_t i = 0; i < n; i++) {
@@ -3744,7 +3744,7 @@ static script_exec_status exec_for_in(script_interp *in, const script_stmt *s) {
     char **words = NULL;
     size_t n;
     if(lv.type == SCRIPT_VALUE_LIST) { /* Elements, otherwise words of a string */
-        n = lv.list->n;
+        n = script_value_data(&lv)->n;
     } else {
         char *str = script_value_to_string(&lv);
         n = split_words(str, &words);
@@ -3758,7 +3758,7 @@ static script_exec_status exec_for_in(script_interp *in, const script_stmt *s) {
             result = SCRIPT_EXEC_ERROR;
             break;
         }
-        script_value v = lv.type == SCRIPT_VALUE_LIST ? script_value_copy(&lv.list->items[i]) : script_value_string(words[i]);
+        script_value v = lv.type == SCRIPT_VALUE_LIST ? script_value_copy(&script_value_data(&lv)->items[i]) : script_value_string(words[i]);
         if(loop_assign(in, s, &ve, &gen, &v)) {
             result = SCRIPT_EXEC_ERROR;
             break;
@@ -4460,7 +4460,7 @@ static void names_collect_expr(script_names *n, const script_expr *e) { /* exist
         return;
     }
     if(e->kind == SCRIPT_EXPR_CALL && e->name && strcmp(e->name, "exists") == 0 && e->n_args == 1 && e->args[0]->kind == SCRIPT_EXPR_LITERAL && e->args[0]->val.type == SCRIPT_VALUE_STRING) {
-        names_add(n, e->args[0]->val.str);
+        names_add(n, script_value_str(&e->args[0]->val));
     }
     names_collect_expr(n, e->a);
     names_collect_expr(n, e->b);

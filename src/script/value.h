@@ -15,6 +15,8 @@
 #ifndef JABS_SCRIPT_VALUE_H
 #define JABS_SCRIPT_VALUE_H
 
+#include <stdint.h>
+#include <assert.h>
 #include "units.h"
 
 #ifdef __cplusplus
@@ -40,12 +42,36 @@ typedef struct script_shape { /* Field names of records, shared by records with 
 } script_shape;
 
 typedef struct script_value {
-    script_value_type type;
-    double num; /* SI */
-    script_dim dim;
-    char *str;
-    struct script_list *list; /* Shared by copies (reference counted), see script_value_unshare(). Also fields of a record. */
+    uint8_t type; /* script_value_type */
+    uint8_t spare[7]; /* Free for later use, zero */
+    union { /* Only the member of the type is valid */
+        script_quantity q; /* NUMBER: value (SI) and dimension */
+        char *str; /* STRING */
+        struct script_list *list; /* LIST and RECORD: shared by copies (reference counted), see script_value_unshare() */
+    } u;
 } script_value;
+
+typedef char script_value_size_check[sizeof(script_value) == 24 ? 1 : -1]; /* Lists are arrays of these */
+
+static inline double script_value_num(const script_value *v) { /* Value of a NUMBER (SI) */
+    assert(v->type == SCRIPT_VALUE_NUMBER);
+    return v->u.q.value;
+}
+
+static inline script_dim script_value_dim(const script_value *v) { /* Dimension of a NUMBER */
+    assert(v->type == SCRIPT_VALUE_NUMBER);
+    return v->u.q.dim;
+}
+
+static inline const char *script_value_str(const script_value *v) { /* Text of a STRING */
+    assert(v->type == SCRIPT_VALUE_STRING);
+    return v->u.str;
+}
+
+static inline struct script_list *script_value_data(const script_value *v) { /* Elements of a LIST or fields of a RECORD */
+    assert(v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD);
+    return v->u.list;
+}
 
 typedef struct script_list {
     size_t n;

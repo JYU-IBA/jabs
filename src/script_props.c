@@ -417,12 +417,12 @@ static int fitvar_set(script_session *s, const script_path_segment *path, size_t
 static int fit_var_index(const fit_params *p, const script_value *v, size_t *i_v, char *err) {
     if(v->type == SCRIPT_VALUE_STRING) {
         for(size_t i = 0; i < p->n; i++) {
-            if(p->vars[i].active && strcmp(p->vars[i].name, v->str) == 0) {
+            if(p->vars[i].active && strcmp(p->vars[i].name, script_value_str(v)) == 0) {
                 *i_v = p->vars[i].i_v;
                 return 0;
             }
         }
-        SET_ERR("%s was not fitted in the last fit (see fit.vars)", v->str);
+        SET_ERR("%s was not fitted in the last fit (see fit.vars)", script_value_str(v));
         return -1;
     }
     double d;
@@ -538,7 +538,7 @@ static const char *element_index(const script_path_segment *seg, const char *pat
         SET_ERR("%s needs an element, e.g. %s[\"Si\"]", seg->name, path);
         return NULL;
     }
-    return seg->index[0].str;
+    return script_value_str(&seg->index[0]);
 }
 
 static int sample_get(script_session *s, const script_path_segment *path, size_t n, script_value *out, char *err) {
@@ -717,7 +717,7 @@ int script_ns_det_index(script_session *s, const script_value *v, size_t *i, cha
     simulation *sim = s->fit->sim;
     if(v->type == SCRIPT_VALUE_STRING) {
         for(size_t j = 0; j < sim->n_det; j++) {
-            if(sim->det[j]->name && strcmp(sim->det[j]->name, v->str) == 0) {
+            if(sim->det[j]->name && strcmp(sim->det[j]->name, script_value_str(v)) == 0) {
                 *i = j;
                 return 0;
             }
@@ -914,8 +914,8 @@ int script_prop_set(script_session *s, const script_prop *p, size_t i, const scr
             return 0;
         case JIBAL_CONFIG_VAR_BOOL: {
             int t;
-            if(v->type == SCRIPT_VALUE_STRING && (strcmp(v->str, "true") == 0 || strcmp(v->str, "false") == 0)) {
-                t = (strcmp(v->str, "true") == 0);
+            if(v->type == SCRIPT_VALUE_STRING && (strcmp(script_value_str(v), "true") == 0 || strcmp(script_value_str(v), "false") == 0)) {
+                t = (strcmp(script_value_str(v), "true") == 0);
             } else if(script_value_truth(v, &t, err)) {
                 return -1;
             }

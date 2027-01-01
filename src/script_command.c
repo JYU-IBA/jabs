@@ -491,23 +491,23 @@ script_command_status script_show_prop(script_session *s, script_args *a) {
     script_quantity u;
     switch(p->type) {
         case JIBAL_CONFIG_VAR_BOOL:
-            jabs_message(MSG_INFO, "%s = %s\n", p->legacy, v.num != 0.0 ? "true" : "false");
+            jabs_message(MSG_INFO, "%s = %s\n", p->legacy, script_value_num(&v) != 0.0 ? "true" : "false");
             break;
         case JIBAL_CONFIG_VAR_INT:
-            jabs_message(MSG_INFO, "%s = %i\n", p->legacy, (int)v.num);
+            jabs_message(MSG_INFO, "%s = %i\n", p->legacy, (int)script_value_num(&v));
             break;
         case JIBAL_CONFIG_VAR_SIZE:
-            jabs_message(MSG_INFO, "%s = %zu\n", p->legacy, (size_t)v.num);
+            jabs_message(MSG_INFO, "%s = %zu\n", p->legacy, (size_t)script_value_num(&v));
             break;
         case JIBAL_CONFIG_VAR_UNIT:
             if(p->unit && script_unit_parse_expr(p->unit, &u) == strlen(p->unit)) {
-                jabs_message(MSG_INFO, "%s = %g %s\n", p->legacy, v.num / u.value, p->unit);
+                jabs_message(MSG_INFO, "%s = %g %s\n", p->legacy, script_value_num(&v) / u.value, p->unit);
             } else {
-                jabs_message(MSG_INFO, "%s = %g\n", p->legacy, v.num);
+                jabs_message(MSG_INFO, "%s = %g\n", p->legacy, script_value_num(&v));
             }
             break;
         case JIBAL_CONFIG_VAR_DOUBLE:
-            jabs_message(MSG_INFO, "%s = %g\n", p->legacy, v.num);
+            jabs_message(MSG_INFO, "%s = %g\n", p->legacy, script_value_num(&v));
             break;
         default: {
             char *str = script_value_to_string(&v);

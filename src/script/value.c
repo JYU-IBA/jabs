@@ -60,12 +60,16 @@ const char *script_op_to_string(script_op op) {
 }
 
 script_value script_value_none(void) {
-    script_value v = {.type = SCRIPT_VALUE_NONE, .num = 0.0, .dim = SCRIPT_DIM_INIT_NONE, .str = NULL};
+    script_value v;
+    memset(&v, 0, sizeof(v)); /* Also the spare bytes and the whole union */
     return v;
 }
 
 script_value script_value_number(double num, script_dim dim) {
-    script_value v = {.type = SCRIPT_VALUE_NUMBER, .num = num, .dim = dim, .str = NULL};
+    script_value v = script_value_none();
+    v.type = SCRIPT_VALUE_NUMBER;
+    v.u.q.value = num;
+    v.u.q.dim = dim;
     return v;
 }
 
@@ -78,18 +82,17 @@ script_value script_value_string(const char *s) {
 }
 
 script_value script_value_string_take(char *s) {
-    script_value v = {.type = SCRIPT_VALUE_STRING, .num = 0.0, .dim = SCRIPT_DIM_INIT_NONE, .str = s};
-    if(!v.str) {
-        v.str = str_dup("");
-    }
+    script_value v = script_value_none();
+    v.type = SCRIPT_VALUE_STRING;
+    v.u.str = s ? s : str_dup("");
     return v;
 }
 
 script_value script_value_list(void) {
     script_value v = script_value_none();
     v.type = SCRIPT_VALUE_LIST;
-    v.list = calloc(1, sizeof(script_list));
-    v.list->refs = 1;
+    v.u.list = calloc(1, sizeof(script_list));
+    v.u.list->refs = 1;
     return v;
 }
 
@@ -154,10 +157,10 @@ static script_list *record_alloc(script_shape *shape) { /* Takes a reference of 
 }
 
 void script_value_unshare(script_value *v) {
-    if((v->type != SCRIPT_VALUE_LIST && v->type != SCRIPT_VALUE_RECORD) || v->list->refs == 1) {
+    if((v->type != SCRIPT_VALUE_LIST && v->type != SCRIPT_VALUE_RECORD) || v->u.list->refs == 1) {
         return;
     }
-    const script_list *old = v->list;
+    const script_list *old = v->u.list;
     script_list *l;
     if(old->shape) {
         l = record_alloc(script_shape_ref(old->shape));
@@ -170,13 +173,13 @@ void script_value_unshare(script_value *v) {
     for(size_t i = 0; i < old->n; i++) {
         l->items[i] = script_value_copy(&old->items[i]);
     }
-    v->list->refs--;
-    v->list = l;
+    v->u.list->refs--;
+    v->u.list = l;
 }
 
 void script_value_list_append(script_value *list, script_value item) {
     script_value_unshare(list);
-    script_list *l = list->list;
+    script_list *l = list->u.list;
     if(l->n == l->cap) {
         l->cap = l->cap ? 2 * l->cap : 4;
         l->items = realloc(l->items, l->cap * sizeof(script_value));
@@ -185,13 +188,13 @@ void script_value_list_append(script_value *list, script_value item) {
 }
 
 size_t script_value_list_len(const script_value *v) {
-    return v->type == SCRIPT_VALUE_LIST ? v->list->n : 0;
+    return v->type == SCRIPT_VALUE_LIST ? v->u.list->n : 0;
 }
 
 script_value script_value_record_new(script_shape *shape) {
     script_value v = script_value_none();
     v.type = SCRIPT_VALUE_RECORD;
-    v.list = record_alloc(script_shape_ref(shape));
+    v.u.list = record_alloc(script_shape_ref(shape));
     return v;
 }
 
@@ -203,12 +206,12 @@ script_value script_value_record(void) {
 }
 
 void script_value_record_set(script_value *rec, size_t i, script_value item) {
-    script_value_free(&rec->list->items[i]);
-    rec->list->items[i] = item;
+    script_value_free(&rec->u.list->items[i]);
+    rec->u.list->items[i] = item;
 }
 
 void script_value_record_add(script_value *rec, const char *name, script_value item) { /* A new record with one more field */
-    const script_list *old = rec->list;
+    const script_list *old = rec->u.list;
     script_shape *shape = script_shape_ref(old->shape);
     script_shape_add(&shape, name);
     script_list *l = record_alloc(shape);
@@ -218,23 +221,23 @@ void script_value_record_add(script_value *rec, const char *name, script_value i
     l->items[old->n] = item;
     script_value_free(rec);
     rec->type = SCRIPT_VALUE_RECORD;
-    rec->list = l;
+    rec->u.list = l;
 }
 
 script_value *script_value_record_field(const script_value *rec, const char *name) {
     if(rec->type != SCRIPT_VALUE_RECORD) {
         return NULL;
     }
-    long i = script_shape_index(rec->list->shape, name);
-    return i < 0 ? NULL : &rec->list->items[i];
+    long i = script_shape_index(rec->u.list->shape, name);
+    return i < 0 ? NULL : &rec->u.list->items[i];
 }
 
 script_value script_value_copy(const script_value *v) {
     script_value out = *v;
     if(v->type == SCRIPT_VALUE_STRING) {
-        out.str = str_dup(v->str);
+        out.u.str = str_dup(v->u.str);
     } else if(v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD) {
-        v->list->refs++;
+        v->u.list->refs++;
     }
     return out;
 }
@@ -243,19 +246,18 @@ void script_value_free(script_value *v) {
     if(!v) {
         return;
     }
-    if(v->str) {
-        free(v->str);
-    }
-    if(v->list && --v->list->refs == 0) {
-        for(size_t i = 0; i < v->list->n; i++) {
-            script_value_free(&v->list->items[i]);
+    if(v->type == SCRIPT_VALUE_STRING) {
+        free(v->u.str);
+    } else if((v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD) && --v->u.list->refs == 0) {
+        for(size_t i = 0; i < v->u.list->n; i++) {
+            script_value_free(&v->u.list->items[i]);
         }
-        if(v->list->shape) { /* Record: fields are in the same allocation */
-            script_shape_release(v->list->shape);
+        if(v->u.list->shape) { /* Record: fields are in the same allocation */
+            script_shape_release(v->u.list->shape);
         } else {
-            free(v->list->items);
+            free(v->u.list->items);
         }
-        free(v->list);
+        free(v->u.list);
     }
     *v = script_value_none();
 }
@@ -266,26 +268,26 @@ int script_value_equal(const script_value *a, const script_value *b) {
     }
     switch(a->type) {
         case SCRIPT_VALUE_NUMBER:
-            return a->num == b->num && script_dim_equal(a->dim, b->dim);
+            return a->u.q.value == b->u.q.value && script_dim_equal(a->u.q.dim, b->u.q.dim);
         case SCRIPT_VALUE_STRING:
-            return strcmp(a->str, b->str) == 0;
+            return strcmp(a->u.str, b->u.str) == 0;
         case SCRIPT_VALUE_LIST:
-            if(a->list->n != b->list->n) {
+            if(a->u.list->n != b->u.list->n) {
                 return 0;
             }
-            for(size_t i = 0; i < a->list->n; i++) {
-                if(!script_value_equal(&a->list->items[i], &b->list->items[i])) {
+            for(size_t i = 0; i < a->u.list->n; i++) {
+                if(!script_value_equal(&a->u.list->items[i], &b->u.list->items[i])) {
                     return 0;
                 }
             }
             return 1;
         case SCRIPT_VALUE_RECORD: /* Same fields (in any order) with equal values */
-            if(a->list->n != b->list->n) {
+            if(a->u.list->n != b->u.list->n) {
                 return 0;
             }
-            for(size_t i = 0; i < a->list->n; i++) {
-                const script_value *f = a->list->shape == b->list->shape ? &b->list->items[i] : script_value_record_field(b, a->list->shape->names[i]);
-                if(!f || !script_value_equal(&a->list->items[i], f)) {
+            for(size_t i = 0; i < a->u.list->n; i++) {
+                const script_value *f = a->u.list->shape == b->u.list->shape ? &b->u.list->items[i] : script_value_record_field(b, a->u.list->shape->names[i]);
+                if(!f || !script_value_equal(&a->u.list->items[i], f)) {
                     return 0;
                 }
             }
@@ -300,7 +302,7 @@ const char *script_value_type_name(const script_value *v) {
         case SCRIPT_VALUE_NONE:
             return "undefined";
         case SCRIPT_VALUE_NUMBER:
-            return script_dim_is_none(v->dim) ? "number" : "quantity";
+            return script_dim_is_none(v->u.q.dim) ? "number" : "quantity";
         case SCRIPT_VALUE_STRING:
             return "string";
         case SCRIPT_VALUE_LIST:
@@ -313,14 +315,14 @@ const char *script_value_type_name(const script_value *v) {
 
 int script_value_to_quantity(const script_value *v, script_quantity *out, char *err) {
     if(v->type == SCRIPT_VALUE_NUMBER) {
-        out->value = v->num;
-        out->dim = v->dim;
+        out->value = v->u.q.value;
+        out->dim = v->u.q.dim;
         return 0;
     }
     if(v->type == SCRIPT_VALUE_STRING) {
-        int e = script_quantity_parse(v->str, out);
+        int e = script_quantity_parse(v->u.str, out);
         if(e) {
-            SET_ERR("can not convert string \"%s\" to a number: %s", v->str, script_quantity_parse_error_string(e));
+            SET_ERR("can not convert string \"%s\" to a number: %s", v->u.str, script_quantity_parse_error_string(e));
             return -1;
         }
         return 0;
@@ -330,7 +332,7 @@ int script_value_to_quantity(const script_value *v, script_quantity *out, char *
         return -1;
     }
     if(v->type == SCRIPT_VALUE_RECORD) {
-        SET_ERR("expected a number, got a record (use a field, e.g. r.%s)", v->list->n ? v->list->shape->names[0] : "name");
+        SET_ERR("expected a number, got a record (use a field, e.g. r.%s)", v->u.list->n ? v->u.list->shape->names[0] : "name");
         return -1;
     }
     SET_ERR("value is undefined");
@@ -354,11 +356,11 @@ int script_value_to_number(const script_value *v, double *out, char *err) {
 
 char *script_value_to_string(const script_value *v) {
     if(v->type == SCRIPT_VALUE_STRING) {
-        return str_dup(v->str);
+        return str_dup(v->u.str);
     }
     if(v->type == SCRIPT_VALUE_NUMBER) {
         char buf[128];
-        script_quantity q = {.value = v->num, .dim = v->dim};
+        script_quantity q = {.value = v->u.q.value, .dim = v->u.q.dim};
         script_quantity_format(q, buf, sizeof(buf));
         return str_dup(buf);
     }
@@ -367,10 +369,10 @@ char *script_value_to_string(const script_value *v) {
         size_t len = 1, cap = 64;
         char *s = malloc(cap);
         strcpy(s, rec ? "{" : "[");
-        for(size_t i = 0; i < v->list->n; i++) {
-            const script_value *e = &v->list->items[i];
+        for(size_t i = 0; i < v->u.list->n; i++) {
+            const script_value *e = &v->u.list->items[i];
             char *es = script_value_to_string(e);
-            const char *name = rec ? v->list->shape->names[i] : "";
+            const char *name = rec ? v->u.list->shape->names[i] : "";
             size_t need = len + strlen(name) + strlen(es) + 7;
             if(need > cap) {
                 cap = 2 * need;
@@ -389,16 +391,16 @@ char *script_value_to_string(const script_value *v) {
 
 int script_value_truth(const script_value *v, int *out, char *err) {
     if(v->type == SCRIPT_VALUE_NUMBER) {
-        *out = (v->num != 0.0);
+        *out = (v->u.q.value != 0.0);
         return 0;
     }
     if(v->type == SCRIPT_VALUE_STRING) {
         script_quantity q;
-        if(script_quantity_parse(v->str, &q) == 0) {
+        if(script_quantity_parse(v->u.str, &q) == 0) {
             *out = (q.value != 0.0);
             return 0;
         }
-        SET_ERR("string \"%s\" can not be used as a condition", v->str);
+        SET_ERR("string \"%s\" can not be used as a condition", v->u.str);
         return -1;
     }
     if(v->type == SCRIPT_VALUE_LIST) {
@@ -429,8 +431,8 @@ static int list_binop(script_op op, const script_value *a, const script_value *b
     int both = (a->type == SCRIPT_VALUE_LIST && b->type == SCRIPT_VALUE_LIST);
     if(op == SCRIPT_OP_CONCAT && both) {
         *out = script_value_copy(a);
-        for(size_t i = 0; i < b->list->n; i++) {
-            script_value_list_append(out, script_value_copy(&b->list->items[i]));
+        for(size_t i = 0; i < b->u.list->n; i++) {
+            script_value_list_append(out, script_value_copy(&b->u.list->items[i]));
         }
         return 0;
     }
@@ -505,7 +507,7 @@ int script_value_binop(script_op op, const script_value *a, const script_value *
         return 0;
     }
     if((op == SCRIPT_OP_EQ || op == SCRIPT_OP_NE) && a->type == SCRIPT_VALUE_STRING && b->type == SCRIPT_VALUE_STRING) {
-        int eq = (strcmp(a->str, b->str) == 0);
+        int eq = (strcmp(a->u.str, b->u.str) == 0);
         *out = script_value_dimensionless(op == SCRIPT_OP_EQ ? eq : !eq);
         return 0;
     }
@@ -520,10 +522,10 @@ int script_value_binop(script_op op, const script_value *a, const script_value *
     script_quantity qa, qb;
 numbers:
     if(a->type == SCRIPT_VALUE_NUMBER && b->type == SCRIPT_VALUE_NUMBER) {
-        qa.value = a->num;
-        qa.dim = a->dim;
-        qb.value = b->num;
-        qb.dim = b->dim;
+        qa.value = a->u.q.value;
+        qa.dim = a->u.q.dim;
+        qb.value = b->u.q.value;
+        qb.dim = b->u.q.dim;
     } else if(script_value_to_quantity(a, &qa, err) || script_value_to_quantity(b, &qb, err)) {
         return -1;
     }
@@ -537,15 +539,23 @@ numbers:
             *out = script_value_number(op == SCRIPT_OP_ADD ? qa.value + qb.value : qa.value - qb.value, qa.dim);
             return 0;
         case SCRIPT_OP_MUL:
-            *out = script_value_number(qa.value * qb.value, script_dim_mul(qa.dim, qb.dim));
-            return 0;
-        case SCRIPT_OP_DIV:
+        case SCRIPT_OP_DIV: {
+            script_dim d;
+            if(script_dim_product(qa.dim, qb.dim, op == SCRIPT_OP_MUL ? 1 : -1, &d)) {
+                SET_ERR("unit exponent out of range (over 100) in \"%s\"", script_op_to_string(op));
+                return -1;
+            }
+            if(op == SCRIPT_OP_MUL) {
+                *out = script_value_number(qa.value * qb.value, d);
+                return 0;
+            }
             if(qb.value == 0.0) {
                 SET_ERR("division by zero");
                 return -1;
             }
-            *out = script_value_number(qa.value / qb.value, script_dim_div(qa.dim, qb.dim));
+            *out = script_value_number(qa.value / qb.value, d);
             return 0;
+        }
         case SCRIPT_OP_MOD:
             if(!script_dim_equal(qa.dim, qb.dim)) {
                 return dim_mismatch(op, qa.dim, qb.dim, err);

@@ -223,16 +223,16 @@ static int is_ns_name(const char *base, size_t root_len) {
 
 static void add_value_fields(cctx *cc, const char *base, size_t base_len, const script_value *v, const script_shape **seen) { /* Of records in v, any depth */
     if(v->type == SCRIPT_VALUE_RECORD) {
-        if(v->list->shape != *seen) {
-            *seen = v->list->shape;
-            for(size_t i = 0; i < v->list->shape->n; i++) {
-                add_member(cc, base, base_len, v->list->shape->names[i]);
+        if(script_value_data(v)->shape != *seen) {
+            *seen = script_value_data(v)->shape;
+            for(size_t i = 0; i < script_value_data(v)->shape->n; i++) {
+                add_member(cc, base, base_len, script_value_data(v)->shape->names[i]);
             }
         }
     }
     if(v->type == SCRIPT_VALUE_RECORD || v->type == SCRIPT_VALUE_LIST) {
-        for(size_t i = 0; i < v->list->n; i++) {
-            add_value_fields(cc, base, base_len, &v->list->items[i], seen);
+        for(size_t i = 0; i < script_value_data(v)->n; i++) {
+            add_value_fields(cc, base, base_len, &script_value_data(v)->items[i], seen);
         }
     }
 }
@@ -328,8 +328,8 @@ static void add_fields(cctx *cc, const char *base, size_t base_len) { /* base: e
         free(expr);
         if(!r) {
             if(v.type == SCRIPT_VALUE_RECORD) {
-                for(size_t i = 0; i < v.list->shape->n; i++) {
-                    add_member(cc, base, base_len, v.list->shape->names[i]);
+                for(size_t i = 0; i < script_value_data(&v)->shape->n; i++) {
+                    add_member(cc, base, base_len, script_value_data(&v)->shape->names[i]);
                 }
             }
             script_value_free(&v);

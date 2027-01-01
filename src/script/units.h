@@ -72,6 +72,7 @@ int script_dim_equal(script_dim a, script_dim b);
 int script_dim_is_none(script_dim d);
 script_dim script_dim_mul(script_dim a, script_dim b);
 script_dim script_dim_div(script_dim a, script_dim b);
+int script_dim_product(script_dim a, script_dim b, int sign, script_dim *out); /* Checked a*b or a/b (sign -1), -1 if out of range */
 int script_dim_pow(script_dim a, int n, script_dim *out);
 const char *script_dim_name(script_dim d); /* NULL if unnamed */
 void script_dim_to_string(script_dim d, char *buf, size_t n);

@@ -103,6 +103,49 @@ static void test_units(void) {
     CHECK_STR(buf, "2000 keV");
 }
 
+static void test_value_layout(void) { /* One member of the union by type, copies and freeing */
+    CHECK(sizeof(script_value) == 24);
+    script_value none = script_value_none();
+    int zero = 1;
+    for(size_t i = 0; i < sizeof(none.spare); i++) {
+        zero = zero && none.spare[i] == 0;
+    }
+    CHECK(none.type == SCRIPT_VALUE_NONE && zero);
+    script_value q = script_value_number(2.5, script_dim_energy);
+    script_value qc = script_value_copy(&q);
+    CHECK(script_value_equal(&q, &qc) && script_value_num(&qc) == 2.5 && script_dim_equal(script_value_dim(&qc), script_dim_energy));
+    script_value s = script_value_string("abc");
+    script_value sc = script_value_copy(&s);
+    CHECK(script_value_equal(&s, &sc) && script_value_str(&sc) != script_value_str(&s)); /* Strings are copied */
+    script_value e = script_value_string_take(NULL);
+    CHECK(e.type == SCRIPT_VALUE_STRING && strcmp(script_value_str(&e), "") == 0);
+    script_value l = script_value_list();
+    script_value_list_append(&l, script_value_copy(&q));
+    script_value_list_append(&l, script_value_copy(&s));
+    script_value lc = script_value_copy(&l);
+    CHECK(script_value_data(&lc) == script_value_data(&l) && script_value_data(&l)->refs == 2); /* Shared until changed */
+    script_value_list_append(&lc, script_value_dimensionless(1));
+    CHECK(script_value_data(&lc) != script_value_data(&l) && script_value_data(&l)->n == 2 && script_value_data(&lc)->n == 3);
+    script_value r = script_value_record();
+    script_value_record_add(&r, "x", script_value_copy(&l));
+    script_value rc = script_value_copy(&r);
+    CHECK(script_value_equal(&r, &rc) && !script_value_equal(&r, &l));
+    script_value vals[] = {q, qc, s, sc, e, l, lc, r, rc};
+    for(size_t i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) {
+        script_value_free(&vals[i]);
+        CHECK(vals[i].type == SCRIPT_VALUE_NONE);
+    }
+    char err[SCRIPT_ERR_LEN];
+    script_value m90 = script_value_number(1.0, script_dim_none), m = script_value_number(1.0, script_dim_none), out;
+    m90.u.q.dim.e[SCRIPT_DIM_LENGTH] = 90;
+    m.u.q.dim.e[SCRIPT_DIM_LENGTH] = 10;
+    CHECK(script_value_binop(SCRIPT_OP_MUL, &m90, &m, &out, err) == 0 && script_value_dim(&out).e[SCRIPT_DIM_LENGTH] == 100);
+    m.u.q.dim.e[SCRIPT_DIM_LENGTH] = 11;
+    CHECK(script_value_binop(SCRIPT_OP_MUL, &m90, &m, &out, err) != 0 && strstr(err, "unit exponent out of range"));
+    m.u.q.dim.e[SCRIPT_DIM_LENGTH] = -11;
+    CHECK(script_value_binop(SCRIPT_OP_DIV, &m90, &m, &out, err) != 0 && strstr(err, "unit exponent out of range"));
+}
+
 static void test_values(void) {
     char err[SCRIPT_ERR_LEN];
     script_value a = script_value_number(2000.0 * KEV, script_dim_energy);
@@ -110,19 +153,19 @@ static void test_values(void) {
     script_value s = script_value_string("2 MeV");
     script_value out;
     CHECK(script_value_binop(SCRIPT_OP_MUL, &a, &b, &out, err) == 0);
-    CHECK_CLOSE(out.num, 4000.0 * KEV);
-    CHECK(script_dim_equal(out.dim, script_dim_energy));
+    CHECK_CLOSE(script_value_num(&out), 4000.0 * KEV);
+    CHECK(script_dim_equal(script_value_dim(&out), script_dim_energy));
     CHECK(script_value_binop(SCRIPT_OP_ADD, &a, &b, &out, err) != 0); /* energy + number */
     CHECK(script_value_binop(SCRIPT_OP_MUL, &s, &b, &out, err) == 0); /* "2 MeV" * 2 */
-    CHECK_CLOSE(out.num, 4000.0 * KEV);
+    CHECK_CLOSE(script_value_num(&out), 4000.0 * KEV);
     CHECK(script_value_binop(SCRIPT_OP_DIV, &a, &s, &out, err) == 0); /* 2 MeV / "2 MeV" */
-    CHECK_CLOSE(out.num, 1.0);
-    CHECK(script_dim_is_none(out.dim));
+    CHECK_CLOSE(script_value_num(&out), 1.0);
+    CHECK(script_dim_is_none(script_value_dim(&out)));
     CHECK(script_value_binop(SCRIPT_OP_CONCAT, &s, &b, &out, err) == 0);
-    CHECK_STR(out.str, "2 MeV2");
+    CHECK_STR(script_value_str(&out), "2 MeV2");
     script_value_free(&out);
     CHECK(script_value_binop(SCRIPT_OP_POW, &a, &b, &out, err) == 0);
-    CHECK(out.dim.e[SCRIPT_DIM_LENGTH] == 4);
+    CHECK(script_value_dim(&out).e[SCRIPT_DIM_LENGTH] == 4);
     script_value bad = script_value_string("nope");
     CHECK(script_value_binop(SCRIPT_OP_MUL, &bad, &b, &out, err) != 0);
     CHECK(strstr(err, "nope") != NULL);
@@ -515,7 +558,7 @@ static void test_interp(void) {
         CHECK(run(&h, in, "load recursive_test.jbs\n") == SCRIPT_EXEC_ERROR);
         CHECK(strstr(h.diags, "nested too deeply") != NULL);
         const script_value *d = script_interp_var_get(in, "depth");
-        CHECK(d && d->num == SCRIPT_INTERP_DEPTH_MAX_DEFAULT - 1);
+        CHECK(d && script_value_num(d) == SCRIPT_INTERP_DEPTH_MAX_DEFAULT - 1);
         remove("recursive_test.jbs");
     }
     script_interp_free(in);
@@ -570,7 +613,7 @@ static void test_eval_word_and_names(void) {
     script_value v;
     char err[SCRIPT_ERR_LEN];
     CHECK(script_interp_eval_word(in, "2*t", &v, err) == 0);
-    CHECK_CLOSE(v.num, 1000.0 * 1e19);
+    CHECK_CLOSE(script_value_num(&v), 1000.0 * 1e19);
     script_value_free(&v);
     h.n_errors = 0;
     CHECK(script_interp_eval_word(in, "t2", &v, err) != 0);
@@ -1332,6 +1375,7 @@ int main(void) {
     test_units();
     test_exact();
     test_eval_word_and_names();
+    test_value_layout();
     test_values();
     test_lexer();
     test_interp();
