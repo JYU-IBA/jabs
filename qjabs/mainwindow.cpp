@@ -22,7 +22,7 @@ int fit_iter_callback(fit_stats stats);
 MainWindow::MainWindow(QWidget *parent)
     : QMainWindow(parent)
     , ui(new Ui::MainWindow),
-      maxRecentFiles(5), jibal(NULL), session(NULL), highlighter(NULL), plotDialog(NULL),
+      maxRecentFiles(5), jibal(NULL), session(NULL), highlighter(NULL), commandHighlighter(NULL), plotDialog(NULL),
       showIsotopes(false), plotIsotopesZ(JIBAL_ANY_Z), workerThread(nullptr), worker(nullptr), running(false), runMode(RUN_SCRIPT),
       actionStop(nullptr), runPanel(nullptr), runStatusLabel(nullptr), progressBar(nullptr), fitRow(nullptr), fitPhaseLabel(nullptr), fitIterLabel(nullptr),
       fitChisqLabel(nullptr), plotWhileFittingCheckBox(nullptr), endFitButton(nullptr), fitAbort(false), plotWhileFitting(false), applyingColors(false), applyColorsPending(false), snapshotPlotted(false), forcedColorScheme(Qt::ColorScheme::Unknown)
@@ -38,6 +38,8 @@ MainWindow::MainWindow(QWidget *parent)
     QIcon icon(":/icons/jabs.svg");
     QApplication::setWindowIcon(icon);
     highlighter = new Highlighter(ui->editor->document());
+    commandHighlighter = new Highlighter(ui->commandLineEdit->document()); /* Lines alone, with what is in memory */
+    ui->commandLineEdit->setSingleLine(true);
     analysisForced = true;
     analysisTimer = new QTimer(this);
     analysisTimer->setSingleShot(true);
@@ -117,16 +119,16 @@ MainWindow::MainWindow(QWidget *parent)
     ui->msgTextBrowser->ensureCursorVisible();
     /* Modification flag of the document, not textChanged(), which is emitted also when only formats change (e.g. syntax highlighting after colors are applied) */
     connect(ui->editor->document(), &QTextDocument::modificationChanged, this, &MainWindow::setNeedsSaving);
-    ui->editor->setCompletionProvider([this](int position) {return completeScript(position);});
+    ui->editor->setCompletionProvider([this](int position) {return completeScript(ui->editor->toPlainText(), position);});
+    ui->commandLineEdit->setCompletionProvider([this](int position) {return completeScript(ui->commandLineEdit->toPlainText(), position);});
 }
 
-EditorCompletion MainWindow::completeScript(int position) const
+EditorCompletion MainWindow::completeScript(const QString &text, int position) const
 {
     EditorCompletion ec;
     if(!session || running) {
         return ec;
     }
-    const QString text = ui->editor->toPlainText();
     const QByteArray utf8 = text.toUtf8();
     size_t cursor = text.left(position).toUtf8().size();
     script_completion *c = script_complete(session, utf8.constData(), utf8.size(), cursor);
@@ -275,6 +277,7 @@ MainWindow::~MainWindow()
     closeSession();
     delete [] recentFileActs;
     delete highlighter;
+    delete commandHighlighter;
     delete ui;
 }
 
@@ -341,6 +344,7 @@ void MainWindow::startWorker(const QStringList &lines, RunMode mode)
     snapshotPlotted = false;
     jabs_abort_set(FALSE);
     highlighter->setSessionBusy(true);
+    commandHighlighter->setSessionBusy(true);
     analysisTimer->stop();
     enableRun(false);
     showRunPanel(true);
@@ -535,6 +539,7 @@ int MainWindow::initSession()
     }
     session->fit_iter_callback = &fit_iter_callback;
     highlighter->setSession(session);
+    commandHighlighter->setSession(session);
     analysisForced = true;
     analysisTimer->start();
     return 0;
@@ -569,6 +574,7 @@ void MainWindow::readSettings()
     editorFont.setFamily(editorFontFamily);
     editorFont.setPointSize(settings.value("editorFontSize", 11).toInt());
     ui->editor->setFont(editorFont);
+    ui->commandLineEdit->setFont(editorFont);
 
     QString messageFontFamily = settings.value("messageFontFamily").toString();
     if(messageFontFamily.isEmpty()) {
@@ -613,6 +619,7 @@ void MainWindow::applyColors()
         editorPalette.setColor(QPalette::ButtonText, lineNumbers);
     }
     ui->editor->setPalette(editorPalette);
+    ui->commandLineEdit->setPalette(editorPalette);
     struct {
         script_hl_class cls;
         const char *key;
@@ -640,9 +647,11 @@ void MainWindow::applyColors()
         }
         format.setFontItalic(style.italic);
         highlighter->setClassFormat(style.cls, format);
+        commandHighlighter->setClassFormat(style.cls, format);
     }
     ui->editor->setDiagnosticColors(colorProfile.color("editorError", Qt::red), colorProfile.color("editorWarning", QColor(0xbf, 0x88, 0x03)));
     highlighter->rehighlight();
+    commandHighlighter->rehighlight();
 
     QPalette messagePalette;
     if(colorProfile.color("messageBackground").isValid()) {
@@ -830,6 +839,7 @@ void MainWindow::onRunFinished(bool error, qsizetype lineno)
 {
     running = false;
     highlighter->setSessionBusy(false);
+    commandHighlighter->setSessionBusy(false);
     analysisForced = true; /* Detectors etc. may have changed */
     analysisTimer->start();
     showRunPanel(false);
@@ -1128,7 +1138,9 @@ void MainWindow::on_commandLineEdit_returnPressed()
     }
     warningCounter = 0;
     updateListOfVisibleGraphs();
-    startWorker(QStringList(ui->commandLineEdit->text()), RUN_COMMAND_LINE);
+    const QString line = ui->commandLineEdit->toPlainText();
+    ui->commandLineEdit->historyAdd(line);
+    startWorker(QStringList(line), RUN_COMMAND_LINE);
 }
 
 void MainWindow::on_msgTextBrowser_textChanged()
@@ -1295,4 +1307,5 @@ void MainWindow::analyzeScript()
         QDir::setCurrent(filedirpath); /* Loaded scripts are relative to the script */
     }
     ui->editor->setDiagnostics(highlighter->analyze(filename, session != nullptr));
+    commandHighlighter->rehighlight(); /* Names in memory may have changed */
 }

@@ -68,6 +68,7 @@
 #include <QAbstractItemView>
 #include <QScrollBar>
 #include <QKeyEvent>
+#include <QMimeData>
 
 
 CodeEditor::CodeEditor(QWidget *parent) : QPlainTextEdit(parent), errorColor(Qt::red), warningColor(QColor(0xbf, 0x88, 0x03))
@@ -101,7 +102,71 @@ int CodeEditor::lineNumberAreaWidth()
 
 void CodeEditor::updateLineNumberAreaWidth(int /* newBlockCount */)
 {
-    setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);
+    setViewportMargins(singleLine ? 0 : lineNumberAreaWidth(), 0, 0, 0);
+}
+
+void CodeEditor::setSingleLine(bool single)
+{
+    singleLine = single;
+    lineNumberArea->setVisible(!single);
+    setWordWrapMode(single ? QTextOption::NoWrap : QTextOption::WrapAnywhere);
+    setVerticalScrollBarPolicy(single ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    setHorizontalScrollBarPolicy(single ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded);
+    setTabChangesFocus(false);
+    updateLineNumberAreaWidth(0);
+    heightFit();
+}
+
+void CodeEditor::heightFit()
+{
+    if(!singleLine) {
+        setMinimumHeight(0);
+        setMaximumHeight(QWIDGETSIZE_MAX);
+        return;
+    }
+    int h = fontMetrics().lineSpacing() + 2 * (int)document()->documentMargin() + 2 * frameWidth();
+    setFixedHeight(h);
+}
+
+void CodeEditor::changeEvent(QEvent *event)
+{
+    QPlainTextEdit::changeEvent(event);
+    if(event->type() == QEvent::FontChange) {
+        heightFit();
+    }
+}
+
+void CodeEditor::insertFromMimeData(const QMimeData *source)
+{
+    if(singleLine && source->hasText()) { /* Lines of pasted text are joined */
+        QString text = source->text();
+        text.replace("\r\n", " ").replace('\n', ' ').replace('\r', ' ');
+        textCursor().insertText(text);
+        return;
+    }
+    QPlainTextEdit::insertFromMimeData(source);
+}
+
+void CodeEditor::historyAdd(const QString &line)
+{
+    if(!line.trimmed().isEmpty() && (history.isEmpty() || history.last() != line)) {
+        history.append(line);
+    }
+    historyIndex = history.size();
+    historyDraft.clear();
+}
+
+void CodeEditor::historyShow(int index)
+{
+    if(index < 0 || index > history.size() || index == historyIndex) {
+        return;
+    }
+    if(historyIndex == history.size()) {
+        historyDraft = toPlainText();
+    }
+    historyIndex = index;
+    setPlainText(index == history.size() ? historyDraft : history[index]);
+    moveCursor(QTextCursor::End);
 }
 
 void CodeEditor::updateLineNumberArea(const QRect &rect, int dy)
@@ -302,11 +367,27 @@ void CodeEditor::keyPressEvent(QKeyEvent *event)
                 break;
         }
     }
+    if(singleLine) {
+        switch(event->key()) {
+            case Qt::Key_Enter:
+            case Qt::Key_Return:
+                emit returnPressed();
+                return;
+            case Qt::Key_Up:
+                historyShow(historyIndex - 1);
+                return;
+            case Qt::Key_Down:
+                historyShow(historyIndex + 1);
+                return;
+            default:
+                break;
+        }
+    }
     bool ctrlSpace = event->key() == Qt::Key_Space && (event->modifiers() & (Qt::ControlModifier | Qt::MetaModifier));
     if(ctrlSpace || (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier && !textCursor().hasSelection())) {
         QTextCursor tc = textCursor();
         QString before = tc.block().text().left(tc.positionInBlock());
-        if(ctrlSpace || !before.trimmed().isEmpty()) {
+        if(ctrlSpace || !before.trimmed().isEmpty() || singleLine) {
             complete();
             return;
         }

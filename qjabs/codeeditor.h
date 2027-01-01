@@ -70,6 +70,7 @@ class QSize;
 class QWidget;
 class QCompleter;
 class QStringListModel;
+class QMimeData;
 QT_END_NAMESPACE
 
 class LineNumberArea;
@@ -107,11 +108,18 @@ public:
     void setDiagnostics(const QVector<EditorDiagnostic> &diagnostics); /* Underlined, marked next to line numbers and shown as tooltips */
     void setDiagnosticColors(const QColor &error, const QColor &warning);
     void setCompletionProvider(std::function<EditorCompletion(int position)> provider); /* Tab (after text) and Ctrl+Space */
+    void setSingleLine(bool single); /* A command line: one line without line numbers, Enter emits returnPressed(), Up and Down browse history */
+    void historyAdd(const QString &line);
+
+signals:
+    void returnPressed();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     bool viewportEvent(QEvent *event) override;
+    void changeEvent(QEvent *event) override;
+    void insertFromMimeData(const QMimeData *source) override;
 
 private slots:
     void updateLineNumberAreaWidth(int newBlockCount);
@@ -126,6 +134,12 @@ private:
     void updateCompletion();
     void showCompletionPopup();
     void insertCompletionItem(const EditorCompletion::Item &item);
+    void heightFit();
+    void historyShow(int index);
+    bool singleLine = false;
+    QStringList history;
+    int historyIndex = 0; /* history.size(): the line being written */
+    QString historyDraft; /* The line being written while browsing */
     std::function<EditorCompletion(int)> completionProvider;
     QCompleter *completer;
     QStringListModel *completionModel;

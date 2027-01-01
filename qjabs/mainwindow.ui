@@ -138,7 +138,7 @@
                 </widget>
                </item>
                <item>
-                <widget class="QLineEdit" name="commandLineEdit"/>
+                <widget class="CodeEditor" name="commandLineEdit"/>
                </item>
               </layout>
              </item>

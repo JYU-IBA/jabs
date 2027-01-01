@@ -180,6 +180,7 @@ private:
     struct jibal *jibal;
     script_session *session;
     Highlighter *highlighter;
+    Highlighter *commandHighlighter;
     QTimer *analysisTimer;
     QString analyzedText; /* Text of the latest analysis */
     bool analysisForced; /* Analyze even if text is unchanged, e.g. session changed */
@@ -206,7 +207,7 @@ private:
     QThread *workerThread;
     JabsWorker *worker;
     bool running; /* Worker is running. GUI must not access session while this is true. */
-    EditorCompletion completeScript(int position) const; /* Tab completion in the editor */
+    EditorCompletion completeScript(const QString &text, int position) const; /* Tab completion in the editor and the command line */
     RunMode runMode;
     QElapsedTimer runTimer;
     QAction *actionStop; /* In run panel (and shortcut) */
