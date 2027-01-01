@@ -75,29 +75,45 @@ const char *detector_type_name(const detector *det) {
     return detector_option[det->type].s;
 }
 
-int detector_sanity_check(const detector *det, size_t n_channels) {
+int detector_calibrations_check(const detector *det, size_t n_channels) {
+    for(int Z = JIBAL_ANY_Z; Z <= (int)det->cal_Z_max; Z++) {
+        const calibration *c = detector_get_calibration(det, Z);
+        if(!c || (Z != JIBAL_ANY_Z && c == det->calibration)) {
+            continue;
+        }
+        if(calibration_is_monotonically_increasing(c, n_channels) == FALSE) {
+            char which[32] = "";
+            if(Z != JIBAL_ANY_Z) {
+                snprintf(which, sizeof(which), " of Z = %i", Z);
+            }
+            jabs_message(MSG_ERROR, "Detector calibration%s does not increase monotonically over %zu channels (slope %g keV/ch).\n", which, n_channels, calibration_get_param(c, CALIBRATION_PARAM_SLOPE) / C_KEV);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int detector_sanity_check(const detector *det) {
     if(!det) {
         jabs_message(MSG_ERROR, "No detector!\n");
         return -1;
     }
-    if(!isfinite(det->calibration->resolution) || det->calibration->resolution <= 0.0) {
-        jabs_message(MSG_ERROR, "Warning: detector resolution (%g) is negative or not finite.\n", det->calibration->resolution);
-        return -1;
-    }
-    if(det->calibration->resolution_slope < 0.0) {
-        jabs_message(MSG_ERROR, "Resolution slope is negative (%g), usually it should be positive\n", det->calibration->resolution_slope);
-        return -1;
-    }
-    if(calibration_is_monotonically_increasing(det->calibration, n_channels) == FALSE) {
-        jabs_message(MSG_ERROR, "Warning: detector default calibration is not monotonically increasing! (is slope, %g keV/ch, negative? are %zu channels too much?)\n", calibration_get_param(det->calibration, CALIBRATION_PARAM_SLOPE) / C_KEV, n_channels);
-        return -1;
-    }
-    for(int Z = 0; Z <= (int)det->cal_Z_max; Z++) {
+    for(int Z = JIBAL_ANY_Z; Z <= (int)det->cal_Z_max; Z++) {
         const calibration *c = detector_get_calibration(det, Z);
-        if(det->calibration == c || !c) /* Z calibration is same as default (fallback) or NULL (shouldn't happen) */
+        if(!c || (Z != JIBAL_ANY_Z && c == det->calibration)) {
             continue;
-        if(calibration_is_monotonically_increasing(det->calibration, det->channels) == FALSE) {
-            jabs_message(MSG_ERROR, "Warning: detector calibration for Z = %i is not monotonically increasing!\n", Z);
+        }
+        char which[32] = "";
+        if(Z != JIBAL_ANY_Z) {
+            snprintf(which, sizeof(which), " of Z = %i", Z);
+        }
+        const double unit = detector_param_unit_factor(det);
+        if(!isfinite(c->resolution) || c->resolution <= 0.0) {
+            jabs_message(MSG_ERROR, "Detector resolution%s (%g%s) must be positive.\n", which, c->resolution / unit, detector_param_unit(det));
+            return -1;
+        }
+        if(!isfinite(c->resolution_slope) || c->resolution_slope < 0.0) {
+            jabs_message(MSG_ERROR, "Detector resolution slope%s (%g%s) can not be negative.\n", which, c->resolution_slope / unit, detector_param_unit(det));
             return -1;
         }
     }
@@ -117,7 +133,7 @@ int detector_sanity_check(const detector *det, size_t n_channels) {
         return -1;
     }
     if(det->type == DETECTOR_TOF && det->length < 1 * C_MM) {
-        jabs_message(MSG_ERROR, "Warning: ToF length is small (%g mm)\n", det->length/C_MM);
+        jabs_message(MSG_ERROR, "ToF length (%g mm) must be at least 1 mm.\n", det->length/C_MM);
         return -1;
     }
     return 0;

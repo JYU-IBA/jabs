@@ -185,6 +185,12 @@ sim_workspace *sim_workspace_init(const jibal *jibal, const simulation *sim, con
     ws->ion.E = sim->beam_E;
     ws->ion.S = pow2(sim->beam_E_broad / C_FWHM);
 
+    if(detector_sanity_check(det)) {
+        jabs_message(MSG_ERROR, "Detector \"%s\" failed sanity check!\n", det->name);
+        free(ws);
+        return NULL;
+    }
+
     sim_workspace_recalculate_n_channels(ws, ws->sim);
 
     if(ws->n_channels == 0) {
@@ -193,7 +199,7 @@ sim_workspace *sim_workspace_init(const jibal *jibal, const simulation *sim, con
         return NULL;
     }
 
-    if(detector_sanity_check(det, ws->n_channels)) {
+    if(detector_calibrations_check(det, ws->n_channels)) {
         jabs_message(MSG_ERROR, "Detector \"%s\" failed sanity check!\n", det->name);
         free(ws);
         return NULL;

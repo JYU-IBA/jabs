@@ -79,7 +79,8 @@ inline double detector_calibrated(const detector *det, int Z, size_t ch) {return
 int detector_set_calibration_Z(const jibal_config *jibal_config, detector *det, calibration *cal, int Z); /* Sets Z specific calibration, (re)allocates space for det->calibration_Z if required. */
 int detector_calibration_Z_allocate(detector *det, int Z_max);
 const char *detector_type_name(const detector *det);
-int detector_sanity_check(const detector *det, size_t n_channels);
+int detector_sanity_check(const detector *det); /* Resolution, pile-up and ToF parameters */
+int detector_calibrations_check(const detector *det, size_t n_channels); /* Calibrations increase monotonically */
 detector *detector_default(detector *det); /* if det is NULL, this returns pointer to a newly allocated det */
 void detector_free(detector *det);
 void detector_calibrations_free(detector *det);
