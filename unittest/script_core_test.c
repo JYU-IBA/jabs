@@ -1124,6 +1124,20 @@ static void test_bits(void) {
         check_diag(&h, bad[i][0], bad[i][1]);
         free(script);
     }
+    CHECK(run(&h, in, "print 0xFF, 0X1f + 1, -0x10, bits_and(0xFFFF, 0xFF00), 0xEDB88320 == 3988292384, 0x1FFFFFFFFFFFFF == 2**53 - 1\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "255 32 -16 65280 1 1\n");
+    const char *bad_hex[][2] = {
+        {"0x20000000000000", "hexadecimal number is too large"},
+        {"0x1keV", "invalid hexadecimal number"},
+        {"0xFG", "invalid hexadecimal number"},
+        {"0x1.5", "invalid hexadecimal number"},
+    };
+    for(size_t i = 0; i < sizeof(bad_hex) / sizeof(bad_hex[0]); i++) {
+        char *script = str_printf("x = %s\n", bad_hex[i][0]);
+        CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+        check_diag(&h, bad_hex[i][0], bad_hex[i][1]);
+        free(script);
+    }
     CHECK(run(&h, in, "print string_bytes(\"A b\"), string_bytes(\"\xc3\xa4\"), string_bytes(\"\"), string_bytes(12)\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "[65, 32, 98] [195, 164] [] [49, 50]\n");
     script_interp_free(in);

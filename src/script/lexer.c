@@ -268,7 +268,38 @@ static void lex_word(script_lexer *lx, script_token *tok) {
     }
 }
 
+static int lex_hex(script_lexer *lx, script_token *tok) { /* 0xFF: dimensionless integer, no unit */
+    if(cur(lx) != '0' || (peek(lx, 1) != 'x' && peek(lx, 1) != 'X') || !isxdigit((unsigned char)peek(lx, 2))) {
+        return 0;
+    }
+    tok_begin(lx, tok, SCRIPT_TOK_NUMBER);
+    advance(lx, 2);
+    double num = 0.0;
+    while(isxdigit((unsigned char)cur(lx))) {
+        int c = cur(lx);
+        num = 16.0 * num + (isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
+        advance(lx, 1);
+    }
+    tok->num = num;
+    tok->dim = script_dim_none;
+    if(num >= 9007199254740992.0) { /* 2^53, integers above are not exact */
+        tok->type = SCRIPT_TOK_ERROR;
+        tok->err = "hexadecimal number is too large (maximum is 0x1FFFFFFFFFFFFF)";
+    } else if(script_is_ident_char(cur(lx)) || cur(lx) == '.') {
+        while(script_is_ident_char(cur(lx)) || cur(lx) == '.') {
+            advance(lx, 1);
+        }
+        tok->type = SCRIPT_TOK_ERROR;
+        tok->err = "invalid hexadecimal number (digits are 0-9 and A-F, no units)";
+    }
+    tok_end(lx, tok);
+    return 1;
+}
+
 static void lex_number(script_lexer *lx, script_token *tok) {
+    if(lex_hex(lx, tok)) {
+        return;
+    }
     tok_begin(lx, tok, SCRIPT_TOK_NUMBER);
     double num;
     size_t n = script_number_scan(lx->text + lx->pos, &num);

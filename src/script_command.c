@@ -1897,6 +1897,7 @@ static const struct help_topic topics[] = {
              "\n"
              "Variables and values:\n"
              "  E = 2 MeV                        Numbers with units are quantities. Units can be combined (keV/ns, at/cm2).\n"
+             "  m = 0xFF                         Hexadecimal integer (255), no unit, at most 0x1FFFFFFFFFFFFF (2**53 - 1).\n"
              "  t = \"30 tfu\"                     Strings are converted to quantities when needed (t*2 is 60 tfu).\n"
              "  print E/1keV, value(E, \"keV\")    Both give 2000. Dimensions are checked (1 m/m is 1, 1 keV + 1 m is an error).\n"
              "  print \"E = \", E                  Prints values separated by spaces, quantities in a suitable unit. print(a, b) too.\n"
