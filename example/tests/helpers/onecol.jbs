@@ -1,20 +1,36 @@
 #!/usr/bin/env jabs
 # Module for 1-column ASCII spectra: counts of channel 0, 1, 2, ... one per line. Lines starting with "#" are comments.
 # import "onecol.jbs", then onecol.write("a.dat", spectrum("sim")) and onecol.load_exp("a.dat", 1).
+# write_gz("a.dat.gz", s) writes the same text compressed (gzip module, in the script language).
+import gzip
 
 format = "1-column ASCII"
-n_written = 0 # Files written by write()
+n_written = 0 # Files written by write() and write_gz()
 
-function write(file, s) = { # s: a spectrum as from spectrum()
+function text(s) = { # Contents of the file, s: a spectrum as from spectrum()
+    t = "# " . format . ", " . len(s) . " channels\n"
+    do for [c in s] {
+        t .= c.counts . "\n"
+    }
+    return t
+}
+
+function write(file, s) = {
     global n_written
     f = fopen(file, "w")
-    fprint(f, "# " . format . ", " . len(s) . " channels")
-    do for [c in s] {
-        fprint(f, c.counts)
-    }
+    fprintf(f, "%s", text(s))
     fclose(f)
     n_written++
     return len(s)
+}
+
+function write_gz(file, s) = { # The value is the size of the file
+    global n_written
+    f = fopen(file, "wb")
+    n = fwrite(f, gzip.compress(string_bytes(text(s))))
+    fclose(f)
+    n_written++
+    return n
 }
 
 function read(file) = { # List of counts

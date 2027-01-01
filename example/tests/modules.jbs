@@ -19,6 +19,31 @@ s = spectrum("sim")
 assert(onecol.write("modules_sim_out.dat", s) == len(s))
 assert(onecol.n_written == 1) # Changed by the module ("global n_written" in write())
 
+assert(onecol.write_gz("modules_sim_out.dat.gz", s) < strlen(onecol.text(s))/2) # gzip, compressed by the script language
+assert(onecol.n_written == 2)
+
+# gzip module (DEFLATE in the script language), its own import: onecol's imports are not seen here
+import "helpers/gzip.jbs"
+assert(gzip.crc32(string_bytes("123456789")) == 0xCBF43926) # Check value of CRC-32
+b = string_bytes(onecol.text(s))
+z = gzip.compress(b)
+assert(z[1:4] == [0x1F, 0x8B, 8, 0] && len(z) < len(b)/2)
+assert(gzip.decompress(z) == b)
+run = []
+do for [i = 1:1000] {
+    run .= [65]
+}
+far = [] # Not periodic
+x = 1
+do for [i = 1:20000] {
+    x = (x*75 + 74) % 65537
+    far .= [x % 256]
+}
+edge = run . [0, 255] . far . run[1:300] . far[1:500] . [10, 13] # Matches of 258 bytes and distances over 16384
+do for [t in [[], [7], run, edge, range(0, 0xFF)]] {
+    assert(gzip.decompress(gzip.compress(t)) == t, "round trip of " . len(t) . " bytes")
+}
+
 # The written file as the experimental spectrum: same counts, calibration of the detector
 assert(onecol.load_exp("modules_sim_out.dat", 1) == len(s))
 ex = spectrum("exp")

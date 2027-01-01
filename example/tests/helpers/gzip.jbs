@@ -1,0 +1,298 @@
+#!/usr/bin/env jabs
+# Module: gzip (RFC 1952) and DEFLATE (RFC 1951) in the script language. Data are lists of bytes (integers 0 to 255).
+# compress(bytes) gives a gzip file (LZ77 and fixed Huffman codes), decompress(bytes) reads one (stored and fixed Huffman blocks).
+# E.g. f = fopen("a.gz", "wb"); fwrite(f, gzip.compress(string_bytes(text))); fclose(f)
+
+# CRC-32
+crc_table = []
+do for [n = 0:255] {
+    c = n
+    do for [k = 1:8] {
+        c = bits_and(c, 1) ? bits_xor(0xEDB88320, bits_shift(c, -1)) : bits_shift(c, -1)
+    }
+    crc_table .= [c]
+}
+
+function crc32(bytes) = {
+    c = 0xFFFFFFFF
+    do for [b in bytes] {
+        c = bits_xor(crc_table[bits_and(bits_xor(c, b), 0xFF) + 1], bits_shift(c, -8))
+    }
+    return bits_xor(c, 0xFFFFFFFF)
+}
+
+function reversed(code, n) = { # Huffman codes are packed from the most significant bit
+    r = 0
+    do for [k = 1:n] {
+        r = bits_or(bits_shift(r, 1), bits_and(code, 1))
+        code = bits_shift(code, -1)
+    }
+    return r
+}
+
+# Fixed Huffman codes of literals and lengths 0 to 287 (element 1 is symbol 0), and of distances 0 to 29
+lit_code = []
+lit_bits = []
+do for [s = 0:287] {
+    if(s < 144) {
+        b = 8
+        c = 48 + s
+    } else if(s < 256) {
+        b = 9
+        c = 400 + s - 144
+    } else if(s < 280) {
+        b = 7
+        c = s - 256
+    } else {
+        b = 8
+        c = 192 + s - 280
+    }
+    lit_code .= [reversed(c, b)]
+    lit_bits .= [b]
+}
+dist_rev = []
+do for [s = 0:29] {
+    dist_rev .= [reversed(s, 5)]
+}
+len_base = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+len_extra = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+dist_base = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+dist_extra = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+len_code = [0, 0, 0] # Code (0 to 28) of lengths 0 to 258 (element 1 is length 0)
+do for [k = 1:29] {
+    top = k < 29 ? len_base[k + 1] - 1 : 258
+    do for [l = len_base[k]:top] {
+        len_code .= [k - 1]
+    }
+}
+dist_code = [] # Code (0 to 29) of distances 1 to 32768
+do for [k = 1:30] {
+    top = k < 30 ? dist_base[k + 1] - 1 : 32768
+    do for [d = dist_base[k]:top] {
+        dist_code .= [k - 1]
+    }
+}
+no_match = []
+do for [i = 1:32768] {
+    no_match .= [0]
+}
+
+# Bit writer: bits are added from the least significant bit of each byte
+w_out = []
+w_acc = 0
+w_bits = 0
+
+function put(value, n) = {
+    global w_out, w_acc, w_bits
+    w_acc = bits_or(w_acc, bits_shift(value, w_bits))
+    w_bits += n
+    while(w_bits >= 8) {
+        w_out .= [bits_and(w_acc, 0xFF)]
+        w_acc = bits_shift(w_acc, -8)
+        w_bits -= 8
+    }
+}
+
+function deflate(data) = { # One block with fixed Huffman codes, matches from hash chains of 3 bytes
+    global w_out, w_acc, w_bits
+    w_out = []
+    w_acc = 0
+    w_bits = 0
+    put(1, 1) # Last block
+    put(1, 2) # Fixed Huffman codes
+    n = len(data)
+    head = no_match # Latest position of each hash, 0: none
+    prev = [] # Previous position with the same hash
+    do for [i = 1:n] {
+        prev .= [0]
+    }
+    i = 1
+    while(i <= n) {
+        best = 0
+        dist = 0
+        if(i + 2 <= n) {
+            h = bits_and(bits_xor(bits_xor(bits_shift(data[i], 10), bits_shift(data[i + 1], 5)), data[i + 2]), 0x7FFF) + 1
+            j = head[h]
+            longest = min(258, n - i + 1)
+            chain = 0
+            while(j > 0 && i - j <= 32768 && chain < 64) {
+                if(data[j + best] == data[i + best]) {
+                    l = 0
+                    while(l < longest && data[j + l] == data[i + l]) {
+                        l++
+                    }
+                    if(l > best) {
+                        best = l
+                        dist = i - j
+                        if(l == longest) {
+                            break
+                        }
+                    }
+                }
+                j = prev[j]
+                chain++
+            }
+        }
+        step = 1
+        if(best >= 3) {
+            k = len_code[best + 1]
+            put(lit_code[258 + k], lit_bits[258 + k]) # Symbol 257 + k
+            if(len_extra[k + 1]) {
+                put(best - len_base[k + 1], len_extra[k + 1])
+            }
+            k = dist_code[dist]
+            put(dist_rev[k + 1], 5)
+            if(dist_extra[k + 1]) {
+                put(dist - dist_base[k + 1], dist_extra[k + 1])
+            }
+            step = best
+        } else {
+            put(lit_code[data[i] + 1], lit_bits[data[i] + 1])
+        }
+        do for [p = i:i + step - 1] { # Positions to the hash chains
+            if(p + 2 <= n) {
+                h = bits_and(bits_xor(bits_xor(bits_shift(data[p], 10), bits_shift(data[p + 1], 5)), data[p + 2]), 0x7FFF) + 1
+                prev[p] = head[h]
+                head[h] = p
+            }
+        }
+        i += step
+    }
+    put(lit_code[257], lit_bits[257]) # End of block
+    if(w_bits > 0) {
+        w_out .= [w_acc]
+    }
+    return w_out
+}
+
+function le32(x) = {
+    return [bits_and(x, 0xFF), bits_and(bits_shift(x, -8), 0xFF), bits_and(bits_shift(x, -16), 0xFF), bits_shift(x, -24)]
+}
+
+function compress(data) = { # gzip file: header (no name, time 0), DEFLATE data, CRC-32, size
+    return [0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF] . deflate(data) . le32(crc32(data)) . le32(bits_and(len(data), 0xFFFFFFFF))
+}
+
+# Bit reader
+r_in = []
+r_pos = 1
+r_acc = 0
+r_bits = 0
+
+function get(n) = { # n bits as an integer, the first bit is the least significant
+    global r_pos, r_acc, r_bits
+    while(r_bits < n) {
+        assert(r_pos <= len(r_in), "unexpected end of compressed data")
+        r_acc = bits_or(r_acc, bits_shift(r_in[r_pos], r_bits))
+        r_pos++
+        r_bits += 8
+    }
+    v = bits_and(r_acc, bits_shift(1, n) - 1)
+    r_acc = bits_shift(r_acc, -n)
+    r_bits -= n
+    return v
+}
+
+function get_code(n) = { # n bits of a Huffman code, the first bit is the most significant
+    c = 0
+    do for [k = 1:n] {
+        c = 2*c + get(1)
+    }
+    return c
+}
+
+function symbol() = { # Fixed Huffman code of a literal or length
+    c = get_code(7)
+    if(c <= 23) {
+        return 256 + c
+    }
+    c = 2*c + get(1)
+    if(c >= 48 && c <= 191) {
+        return c - 48
+    }
+    if(c >= 192 && c <= 199) {
+        return 280 + c - 192
+    }
+    c = 2*c + get(1)
+    return 144 + c - 400
+}
+
+function inflate(data, start) = { # DEFLATE data from byte start, the value is {bytes, next} (next: first byte after the data)
+    global r_in, r_pos, r_acc, r_bits
+    r_in = data
+    r_pos = start
+    r_acc = 0
+    r_bits = 0
+    out = []
+    last = 0
+    while(!last) {
+        last = get(1)
+        type = get(2)
+        if(type == 0) { # Stored: from the next byte
+            r_acc = 0
+            r_bits = 0
+            assert(r_pos + 3 <= len(r_in), "unexpected end of compressed data")
+            n = r_in[r_pos] + 256*r_in[r_pos + 1]
+            assert(bits_xor(n, r_in[r_pos + 2] + 256*r_in[r_pos + 3]) == 0xFFFF, "corrupt stored block")
+            assert(r_pos + 3 + n <= len(r_in), "unexpected end of compressed data")
+            if(n > 0) {
+                out .= r_in[r_pos + 4:r_pos + 3 + n]
+            }
+            r_pos += 4 + n
+            continue
+        }
+        assert(type == 1, type == 2 ? "dynamic Huffman codes are not supported" : "invalid block type")
+        while(1) {
+            s = symbol()
+            if(s < 256) {
+                out .= [s]
+                continue
+            }
+            if(s == 256) {
+                break
+            }
+            assert(s <= 285, "invalid length code " . s)
+            k = s - 257
+            l = len_base[k + 1] + (len_extra[k + 1] ? get(len_extra[k + 1]) : 0)
+            k = get_code(5)
+            assert(k <= 29, "invalid distance code " . k)
+            d = dist_base[k + 1] + (dist_extra[k + 1] ? get(dist_extra[k + 1]) : 0)
+            assert(d <= len(out), "distance " . d . " is beyond the start")
+            from = len(out) - d
+            do for [m = 1:l] { # May overlap what is being written
+                out .= [out[from + m]]
+            }
+        }
+    }
+    return {bytes: out, next: r_pos}
+}
+
+function decompress(data) = { # gzip file (one member), CRC-32 and size are checked
+    assert(len(data) >= 18 && data[1] == 0x1F && data[2] == 0x8B, "not a gzip file")
+    assert(data[3] == 8, "unknown compression method " . data[3])
+    flags = data[4]
+    assert(bits_and(flags, 0xE0) == 0, "reserved flags are set")
+    pos = 11
+    if(bits_and(flags, 4)) { # Extra field
+        pos += 2 + data[pos] + 256*data[pos + 1]
+    }
+    do for [flag in [8, 16]] { # Name, comment: zero terminated
+        if(bits_and(flags, flag)) {
+            while(data[pos] != 0) {
+                pos++
+            }
+            pos++
+        }
+    }
+    if(bits_and(flags, 2)) { # Header CRC
+        pos += 2
+    }
+    r = inflate(data, pos)
+    p = r.next
+    assert(p + 7 <= len(data), "gzip trailer is missing")
+    crc = data[p] + 256*(data[p + 1] + 256*(data[p + 2] + 256*data[p + 3]))
+    size = data[p + 4] + 256*(data[p + 5] + 256*(data[p + 6] + 256*data[p + 7]))
+    assert(crc == crc32(r.bytes), "CRC-32 does not match")
+    assert(size == bits_and(len(r.bytes), 0xFFFFFFFF), "size does not match")
+    return r.bytes
+}
