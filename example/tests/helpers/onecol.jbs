@@ -1,0 +1,34 @@
+#!/usr/bin/env jabs
+# Module for 1-column ASCII spectra: counts of channel 0, 1, 2, ... one per line. Lines starting with "#" are comments.
+# import "onecol.jbs", then onecol.write("a.dat", spectrum("sim")) and onecol.load_exp("a.dat", 1).
+
+format = "1-column ASCII"
+n_written = 0 # Files written by write()
+
+function write(file, s) = { # s: a spectrum as from spectrum()
+    global n_written
+    f = fopen(file, "w")
+    fprint(f, "# " . format . ", " . len(s) . " channels")
+    do for [c in s] {
+        fprint(f, c.counts)
+    }
+    fclose(f)
+    n_written++
+    return len(s)
+}
+
+function read(file) = { # List of counts
+    counts = []
+    do for [line in readlines(file)] {
+        line = trim(line)
+        if(line eq "" || substr(line, 1, 1) eq "#") {
+            continue
+        }
+        assert(isnumber(line), file . ": \"" . line . "\" is not a number of counts")
+        counts .= [number(line)]
+    }
+    return counts
+}
+
+load_exp(file, detector) = spectrum_set("exp", read(file), detector)
+load_ref(file) = spectrum_set("ref", read(file))

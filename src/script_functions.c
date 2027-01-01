@@ -559,6 +559,70 @@ static int fn_spectra(script_interp *in, const script_value *a, size_t n, script
     return 0;
 }
 
+/* spectrum_set("exp" or "ref", counts [, detector]) */
+
+static int fn_spectrum_set(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    const detector *det;
+    size_t i_det;
+    if(arg_detector(in, a, n, 2, &det, &i_det, err)) {
+        return -1;
+    }
+    script_session *s = script_interp_host_ctx(in);
+    char *which = script_value_to_string(&a[0]);
+    int exp = strcmp(which, "exp") == 0, ref = strcmp(which, "ref") == 0;
+    if(!exp && !ref) {
+        SET_ERR("spectrum is \"exp\" or \"ref\", not \"%s\"", which);
+        free(which);
+        return -1;
+    }
+    free(which);
+    if(ref && n > 2) {
+        SET_ERR("the reference spectrum is not for a detector, give no detector");
+        return -1;
+    }
+    if(a[1].type != SCRIPT_VALUE_LIST || a[1].list->n == 0) {
+        SET_ERR("counts must be a list of numbers (one per channel) or of records with field counts (as from spectrum()), not empty");
+        return -1;
+    }
+    const script_list *l = a[1].list;
+    size_t compress = exp && det->compress ? det->compress : 1;
+    if(exp && l->n > det->channels) {
+        SET_ERR("%zu channels, the detector has %zu (set det channels)", l->n, det->channels);
+        return -1;
+    }
+    jabs_histogram *h = jabs_histogram_alloc((l->n + compress - 1) / compress);
+    jabs_histogram_reset(h);
+    for(size_t i = 0; i < l->n; i++) { /* Compressed as in "load exp" */
+        const script_value *v = &l->items[i];
+        if(v->type == SCRIPT_VALUE_RECORD) {
+            v = script_value_record_field(v, script_functions_fields[F_COUNTS]);
+            if(!v) {
+                SET_ERR("element %zu is a record without field counts", i + 1);
+                jabs_histogram_free(h);
+                return -1;
+            }
+        }
+        double y;
+        char e[SCRIPT_ERR_LEN];
+        if(v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD || script_value_to_number(v, &y, e)) {
+            SET_ERR("element %zu is not a number of counts", i + 1);
+            jabs_histogram_free(h);
+            return -1;
+        }
+        h->bin[i / compress] += y;
+    }
+    if(exp) {
+        calibration_apply_to_histogram(detector_get_calibration(det, JIBAL_ANY_Z), h);
+        jabs_histogram_free(s->fit->exp[i_det]);
+        s->fit->exp[i_det] = h;
+    } else {
+        jabs_histogram_free(s->fit->ref);
+        s->fit->ref = h;
+    }
+    *out = script_value_dimensionless((double)h->n);
+    return 0;
+}
+
 /* reactions(): {reaction, name, type, incident, target, product, residual, Q, emin, emax, cs, yield, file [, theta]}, as in "show reactions" */
 
 static const char *isotope_name_or_empty(const jibal_isotope *isotope) {
@@ -644,6 +708,9 @@ void script_functions_register(script_interp *in) {
                                     "All spectra of a detector as a list of records {name, reaction, ds, data}: experimental, simulated, reactions (reaction e.g. \"RBS 197Au\", \"\" if not a reaction), dual scattering (ds true), pile-up. Data is as in spectrum()");
     script_interp_register_function(in, "reactions", 0, 0, fn_reactions, "reactions()",
                                     "Reactions as in \"show reactions\", a list of records {reaction, name, type, incident, target, product, residual, Q, emin, emax, cs, yield, file}. Reaction is e.g. \"RBS 197Au\" (as in spectra() and spectrum()), name e.g. \"197Au(4He,4He)197Au\", isotopes are names (\"\" if not known), Q, emin and emax energies, cs the cross section model, file the R33 file or plugin (\"\" if none). Reactions from R33 files with an angle have also theta. Reactions are sorted by type, then target, adding or removing a reaction can change the numbers of others");
+    script_interp_register_function_ex(in, "spectrum_set", 2, 3, fn_spectrum_set, "spectrum_set(\"exp\" or \"ref\", counts [, detector])",
+                                       "Sets the experimental spectrum of a detector (default 1) or the reference spectrum, like \"load exp\" and \"load ref\" from a file. Counts is a list, one number per raw channel (starting from channel 0), or records with field counts. Like \"load exp\", channels are compressed when read (\"set det compress\"): spectra from spectrum() are already compressed. The value is the number of channels. E.g. a custom file format: read it with readlines(), split() and number()",
+                                       "changes a spectrum", 1);
     script_interp_register_function(in, "counts", 2, 4, fn_counts, "counts(low, high [, \"spectrum\"] [, detector])",
                                     "Number of counts in channels low to high (both included), like the roi command. Limits are channel numbers or energies (e.g. counts(1800keV, 1900keV), converted with the calibration of the detector). Spectrum is \"exp\" (default), \"sim\" or \"ref\", detector a number or a name (default 1). Simulated counts do not change in err()");
     script_interp_register_function(in, "channel", 1, 2, fn_channel, "channel(E [, detector])",

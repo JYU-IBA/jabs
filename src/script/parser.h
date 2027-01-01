@@ -28,6 +28,7 @@ script_program *script_parse(const char *text, size_t len, const char *filename,
 script_expr *script_parse_expression(const char *text, size_t start, size_t end, int line, int col, const char *filename, script_diag **diags);
 
 int script_is_keyword(const char *name, size_t len);
+char *script_module_name(const char *spec); /* "foo" or "dir/foo.jbs" gives "foo", NULL if that is not a name. Caller frees. */
 
 #ifdef __cplusplus
 }

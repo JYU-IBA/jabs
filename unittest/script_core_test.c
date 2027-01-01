@@ -17,6 +17,8 @@
 #include <string.h>
 #include <stdarg.h>
 #include <unistd.h>
+#include <sys/stat.h>
+#include <limits.h>
 #include <math.h>
 #include "script/units.h"
 #include "script/value.h"
@@ -906,6 +908,169 @@ static void test_files(void) {
     free(path);
 }
 
+static void write_text(const char *dir, const char *name, const char *text) {
+    char *path = str_printf("%s/%s", dir, name);
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if(f) {
+        fputs(text, f);
+        fclose(f);
+    }
+    free(path);
+}
+
+static void check_diag(test_host *h, const char *script, const char *expected) {
+    if(!strstr(h->diags, expected)) {
+        fprintf(stderr, "%s: got \"%s\", expected \"%s\"\n", script, h->diags, expected);
+        CHECK(0);
+    } else {
+        CHECK(1);
+    }
+}
+
+static void test_modules(void) {
+    const char *tmp = getenv("TMPDIR");
+    char *dir = str_printf("%s/jabs_modules_XXXXXX", tmp && *tmp ? tmp : "/tmp");
+    CHECK(mkdtemp(dir) != NULL);
+    char *lib = str_printf("%s/lib", dir);
+    CHECK(mkdir(lib, 0700) == 0);
+    write_text(dir, "foo.jbs",
+               "x = 5\nn = 0\nl = [1, 2]\nr = {a: 1}\ncmd here\n"
+               "function bar(y) = {\n    global n\n    n++\n    return x*y\n}\n"
+               "twice(y) = 2*bar(y)\np(y) = 2*y\nfunction w(y) = {\n    global n\n    n = y\n    return y\n}\n"
+               "function g() = {\n    return main_x\n}\nfunction local_file() = {\n    file = 1\n    return file\n}\n");
+    write_text(dir, "main.jbs", "import foo\nprint foo.x\n"); /* By name, in the directory of the script */
+    write_text(dir, "a.jbs", "import b\nfa() = 1\n");
+    write_text(dir, "b.jbs", "import a\n");
+    write_text(dir, "nested.jbs", "import foo\nk() = foo.bar(1) + 1\n");
+    write_text(dir, "badfile.jbs", "file = 1\n");
+    write_text(dir, "err.jbs", "y = 1\nfail\n");
+    write_text(lib, "libmod.jbs", "v = 7\n");
+    test_host h;
+    script_host host = {.ctx = &h, .command = th_command, .ns_is_root = th_is_root, .ns_get = th_get, .ns_set = th_set, .output = th_output, .diagnostic = th_diag, .uncertainty = th_uncertainty};
+    memset(&h, 0, sizeof(h));
+    script_interp *in = script_interp_new(&host);
+    char *script = str_printf("import \"%s/foo.jbs\"\nprint foo.x, foo.bar(3), foo.twice(2), foo.n, foo.l[2], foo.r.a\nfoo.bar(1)\nprint foo.n\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "5 15 20 2 2 1\n3\n");
+    CHECK_STR(h.cmds, "cmd here\n"); /* The module runs once, commands too */
+    free(script);
+    char full[4096];
+    char *foo_path = str_printf("%s/foo.jbs", dir);
+    CHECK(realpath(foo_path, full) != NULL);
+    CHECK(run(&h, in, "print foo.file\n") == SCRIPT_EXEC_OK);
+    char *expected = str_printf("%s\n", full);
+    CHECK_STR(h.out, expected);
+    free(expected);
+    script_function_info *funcs;
+    size_t n_funcs = script_interp_functions(in, &funcs);
+    int listed = 0;
+    for(size_t i = 0; i < n_funcs; i++) {
+        listed += (funcs[i].name && strcmp(funcs[i].name, "foo.bar") == 0 && strcmp(funcs[i].usage, "function foo.bar(y) = { ... }") == 0);
+    }
+    free(funcs);
+    CHECK(listed == 1);
+    const char *bad[][2] = {
+        {"foo.x = 3\n", "variables of module foo can be changed only by the module"},
+        {"foo.l[1] = 3\n", "variables of module foo can be changed only by the module"},
+        {"foo.r.a = 3\n", "variables of module foo can be changed only by the module"},
+        {"print foo.y\n", "module foo has no variable \"y\""},
+        {"print foo.bar\n", "foo.bar is a function, call it with arguments: foo.bar(...)"},
+        {"print foo.nope(1)\n", "module foo has no function \"nope\""},
+        {"print foo.bar(1, 2)\n", "function foo.bar takes 1 argument, 2 given"},
+        {"print bar(1)\n", "unknown function \"bar\""}, /* Functions of a module are foo.bar() */
+        {"print x\n", "undefined variable \"x\""}, /* And its variables foo.x */
+        {"main_x = 1\nprint foo.g()\n", "undefined variable \"main_x\""}, /* A module does not see the variables of the main script */
+        {"print foo\n", "\"foo\" is a module, use its variables (foo.x) or functions (foo.f())"},
+        {"foo = 1\n", "\"foo\" is a module, it can not be a variable too"},
+        {"foo(x) = x\n", "\"foo\" is a module, it can not be a function too"},
+        {"print nomod.f(1)\n", "\"nomod\" is not an imported module"},
+        {"print foo.x.y(1)\n", "only functions of a module can be called with \".\""},
+        {"print err(foo.w(sim.energy))\n", "function foo.w is not pure: assignment to global variable \"n\""},
+        {"import foo\n", "module foo is already imported (\"undefine foo\" removes it)"},
+        {"import nothere\n", "module file \"nothere.jbs\" not found (looked in the current directory)"},
+        {"function f() = {\n    import foo\n}\n", "\"import\" in a function"},
+        {"import \"1x.jbs\"\n", "\"1x.jbs\" is not a name of a module"},
+    };
+    for(size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        CHECK(run(&h, in, bad[i][0]) == SCRIPT_EXEC_ERROR);
+        check_diag(&h, bad[i][0], bad[i][1]);
+    }
+    CHECK(run(&h, in, "print foo.local_file(), err(foo.p(sim.energy))\n") == SCRIPT_EXEC_OK); /* A local named file is fine, pure functions in err() */
+    CHECK(strncmp(h.out, "1 ", 2) == 0); /* The stub of err() gives 1 J */
+
+    CHECK(run(&h, in, "undefine foo\nprint exists(\"foo\")\n") == SCRIPT_EXEC_OK); /* Removed, can be imported again */
+    CHECK_STR(h.out, "0\n");
+    script = str_printf("import \"%s/foo.jbs\"\nprint foo.n\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "0\n");
+    script_interp_vars_clear(in); /* reset */
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    free(script);
+
+    char *main_path = str_printf("%s/main.jbs", dir);
+    script_interp_vars_clear(in);
+    h.out[0] = '\0';
+    CHECK(script_interp_run_file(in, main_path) == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "5\n");
+    free(main_path);
+
+    script = str_printf("import \"%s/a.jbs\"\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+    check_diag(&h, script, "circular import");
+    check_diag(&h, script, "in module a imported here");
+    free(script);
+    script = str_printf("import \"%s/nested.jbs\"\nprint nested.k()\n", dir); /* Imports of a module are its own */
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "6\n");
+    CHECK(run(&h, in, "print nested.foo.x\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "nested.foo.x", "module nested has no variable \"foo\"");
+    free(script);
+    script = str_printf("import \"%s/badfile.jbs\"\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+    check_diag(&h, script, "\"file\" can not be a variable of a module (badfile.file is the file of the module)");
+    free(script);
+    script = str_printf("import \"%s/err.jbs\"\n", dir); /* Errors: no module */
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_ERROR);
+    check_diag(&h, script, "command failed");
+    CHECK(run(&h, in, "print err.y\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "err.y", "undefined variable \"err\"");
+    free(script);
+
+    CHECK(run(&h, in, "import libmod\n") == SCRIPT_EXEC_ERROR); /* Directories added by the host, after the current directory */
+    script_interp_module_dirs_add(in, lib);
+    CHECK(run(&h, in, "import libmod\nprint libmod.v\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "7\n");
+    char err[SCRIPT_ERR_LEN];
+    char *file = script_interp_module_file(in, NULL, "nothere", err);
+    CHECK(file == NULL && strstr(err, "looked in the current directory, ") && strstr(err, "/lib/)"));
+    write_text(lib, "foo.jbs", "x = 1\n"); /* The directory of the script first */
+    file = script_interp_module_file(in, foo_path, "foo", err);
+    CHECK(file && strcmp(file, foo_path) == 0);
+    free(file);
+
+    const char *lines = "a b\r\n\n3\nlast";
+    write_text(dir, "lines.txt", lines);
+    script = str_printf("l = readlines(\"%s/lines.txt\")\nprint len(l), l[1], l[3], l[4], strlen(l[2])\n", dir);
+    CHECK(run(&h, in, script) == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "4 a b 3 last 0\n");
+    free(script);
+    CHECK(run(&h, in, "l = readlines(\"/nonexistent_dir/x\")\n") == SCRIPT_EXEC_ERROR);
+    check_diag(&h, "readlines", "can not read");
+    script_interp_free(in);
+    const char *names[] = {"foo.jbs", "main.jbs", "a.jbs", "b.jbs", "nested.jbs", "badfile.jbs", "err.jbs", "lines.txt", "lib/libmod.jbs", "lib/foo.jbs"};
+    for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        char *path = str_printf("%s/%s", dir, names[i]);
+        unlink(path);
+        free(path);
+    }
+    rmdir(lib);
+    rmdir(dir);
+    free(lib);
+    free(foo_path);
+    free(dir);
+}
+
 static void test_args(void) {
     test_host h;
     memset(&h, 0, sizeof(h));
@@ -1010,6 +1175,7 @@ int main(void) {
     test_lists();
     test_records();
     test_files();
+    test_modules();
     test_args();
     test_assert();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);

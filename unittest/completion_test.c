@@ -117,6 +117,10 @@ static const test_case cases[] = {
     {"x = ", "fitvar. sample. const. fit. sim. det[", NULL, 0, -1},
     {"x = const.m_", "const.m_e const.m_p const.m_n", NULL, 0, 3},
     {"add sample l", "layer", NULL, 0, 1},
+    {"x = cmod.", "cmod.v cmod.f( cmod.file", NULL, 0, 3}, /* Variables and functions of a module */
+    {"print cmod.f", "cmod.f( cmod.file", NULL, 0, 2},
+    {"import \"", NULL, NULL, 1, 0}, /* File of a module */
+    {"imp", "import", NULL, 0, 1},
     {NULL, NULL, NULL, 0, 0}
 };
 
@@ -181,8 +185,13 @@ int main(int argc, char **argv) {
         jibal_free(jibal);
         return EXIT_FAILURE;
     }
+    FILE *mod = fopen("cmod.jbs", "w"); /* Module imported by the setup */
+    if(mod) {
+        fputs("v = 1\nf(x) = 2*x\n", mod);
+        fclose(mod);
+    }
     script_session *s = script_session_init(jibal, NULL);
-    const char *setup = "myvar = 2MeV\nset det name \"my det\"\nrec = {name: \"Au\", inner: {depth: 1, width: 2}}\nrl = [{q: 1}, rec]\n";
+    const char *setup = "import cmod\nmyvar = 2MeV\nset det name \"my det\"\nrec = {name: \"Au\", inner: {depth: 1, width: 2}}\nrl = [{q: 1}, rec]\n";
     script_interp_run_string(s->interp, setup, strlen(setup), "setup");
     int fails = 0;
     if(argc > 1) {
@@ -198,5 +207,6 @@ int main(int argc, char **argv) {
     }
     script_session_free(s);
     jibal_free(jibal);
+    remove("cmod.jbs");
     return fails ? EXIT_FAILURE : EXIT_SUCCESS;
 }

@@ -31,7 +31,7 @@ typedef enum {
     SCRIPT_EXPR_UNARY, /* op a */
     SCRIPT_EXPR_BINARY, /* a op b */
     SCRIPT_EXPR_TERNARY, /* a ? b : c */
-    SCRIPT_EXPR_CALL, /* name(args) */
+    SCRIPT_EXPR_CALL, /* name(args), module.name(args) if a is set (VAR module) */
     SCRIPT_EXPR_LIST, /* [args] */
     SCRIPT_EXPR_INCR, /* a++ (op ADD) or a-- (op SUB), value is a before the change */
     SCRIPT_EXPR_RECORD /* {names[0]: args[0], ...} */
@@ -90,7 +90,8 @@ typedef enum {
     SCRIPT_STMT_GLOBAL,
     SCRIPT_STMT_CALL, /* name(args), value is not used */
     SCRIPT_STMT_LABEL, /* name: (jump target) */
-    SCRIPT_STMT_JUMP /* jump name: to a target in the same block or a block around it */
+    SCRIPT_STMT_JUMP, /* jump name: to a target in the same block or a block around it */
+    SCRIPT_STMT_IMPORT /* import name or import "file": var is the name of the module, names[0] the name or file as written */
 } script_stmt_kind;
 
 typedef struct script_stmt {
@@ -102,7 +103,7 @@ typedef struct script_stmt {
     script_expr *value; /* ASSIGN, EVAL, EXIT (message), FUNCTION (body), RETURN (may be NULL), CALL */
     script_expr *cond; /* IF, WHILE */
     struct script_stmt *then_s, *else_s; /* IF */
-    char *var; /* FOR, FUNCTION, FUNCTION_BLOCK, LABEL, JUMP (name) */
+    char *var; /* FOR, FUNCTION, FUNCTION_BLOCK, LABEL, JUMP, IMPORT (name) */
     script_expr *start, *end, *step; /* FOR_RANGE (step may be NULL) */
     script_expr *list; /* FOR_IN */
     struct script_stmt *body; /* WHILE, FOR, FUNCTION_BLOCK */
@@ -110,7 +111,7 @@ typedef struct script_stmt {
     size_t n_stmts;
     script_expr **exprs; /* PRINT */
     size_t n_exprs;
-    char **names; /* UNDEFINE, GLOBAL, FUNCTION and FUNCTION_BLOCK (parameters) */
+    char **names; /* UNDEFINE, GLOBAL, FUNCTION and FUNCTION_BLOCK (parameters), IMPORT */
     size_t n_names;
     int exit_error; /* EXIT */
     int incr; /* ASSIGN: 1 for x++, -1 for x-- (value is x + 1 or x - 1), 0 otherwise */

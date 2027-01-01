@@ -30,7 +30,7 @@ typedef struct parser {
     const script_stmt *function; /* Its definition (parameters) */
 } parser;
 
-static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", NULL};
+static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", "import", NULL};
 
 int script_is_keyword(const char *name, size_t len) {
     for(const char **k = keywords; *k; k++) {
@@ -39,6 +39,31 @@ int script_is_keyword(const char *name, size_t len) {
         }
     }
     return 0;
+}
+
+char *script_module_name(const char *spec) {
+    const char *base = spec;
+    for(const char *c = spec; *c; c++) {
+        if(*c == '/' || *c == '\\') {
+            base = c + 1;
+        }
+    }
+    size_t len = strlen(base);
+    if(len > 4 && strcmp(base + len - 4, ".jbs") == 0) {
+        len -= 4;
+    }
+    if(!len || !script_is_ident_start(base[0]) || script_is_keyword(base, len)) {
+        return NULL;
+    }
+    for(size_t i = 1; i < len; i++) {
+        if(!script_is_ident_char(base[i])) {
+            return NULL;
+        }
+    }
+    char *out = malloc(len + 1);
+    memcpy(out, base, len);
+    out[len] = '\0';
+    return out;
 }
 
 static char *substr_dup(const char *s, size_t len) {
@@ -359,9 +384,33 @@ static script_expr *parse_postfix_incr(parser *p, int allow_incr) { /* allow_inc
                 script_expr_free(e);
                 return NULL;
             }
+            script_token paren;
+            peek(p, &paren);
+            int call = paren.type == SCRIPT_TOK_LPAREN && paren.loc.pos == name.loc.pos + name.loc.len;
+            script_token_free(&paren);
+            if(call) { /* module.name(args) */
+                if(e->kind != SCRIPT_EXPR_VAR) {
+                    error_at(p, name.loc, "only functions of a module can be called with \".\" (e.g. foo.bar(x))%s", NULL);
+                    script_token_free(&name);
+                    script_expr_free(e);
+                    return NULL;
+                }
+                skip(p);
+                script_expr *c = script_expr_new(SCRIPT_EXPR_CALL, loc_span(e->loc, name.loc));
+                c->a = e;
+                c->name = substr_dup(p->lx.text + name.loc.pos, name.loc.len);
+                script_token_free(&name);
+                if(parse_call_args(p, c)) {
+                    script_expr_free(c);
+                    return NULL;
+                }
+                e = c;
+                continue;
+            }
             script_expr *m = script_expr_new(SCRIPT_EXPR_MEMBER, loc_span(e->loc, name.loc));
             m->a = e;
             m->name = substr_dup(p->lx.text + name.loc.pos, name.loc.len);
+            script_token_free(&name);
             e = m;
             continue;
         }
@@ -1128,6 +1177,22 @@ static int is_call_statement(parser *p, const script_token *name_tok) { /* name(
     return result;
 }
 
+static int is_module_call_statement(parser *p, const script_token *name_tok) { /* module.name( without spaces */
+    script_lexer save = p->lx;
+    script_token dot, name, paren;
+    skip(p);
+    take(p, &dot);
+    take(p, &name);
+    take(p, &paren);
+    int result = dot.type == SCRIPT_TOK_MEMBER && dot.loc.pos == name_tok->loc.pos + name_tok->loc.len && name.type == SCRIPT_TOK_IDENT &&
+                 paren.type == SCRIPT_TOK_LPAREN && paren.loc.pos == name.loc.pos + name.loc.len;
+    script_token_free(&dot);
+    script_token_free(&name);
+    script_token_free(&paren);
+    p->lx = save;
+    return result;
+}
+
 static int is_jump_target(parser *p, const script_token *name_tok) { /* name: with nothing else on the line */
     script_lexer save = p->lx;
     script_token t;
@@ -1217,7 +1282,7 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
             *out = s;
             return PARSE_OK;
         }
-        if(is_call_statement(p, &t)) {
+        if(is_call_statement(p, &t) || is_module_call_statement(p, &t)) {
             script_stmt *s = script_stmt_new(SCRIPT_STMT_CALL, t.loc);
             s->value = parse_postfix(p);
             if(!s->value) {
@@ -1423,6 +1488,40 @@ static parse_status parse_statement(parser *p, script_stmt **out) {
             }
             skip(p);
         }
+        *out = s;
+        return PARSE_OK;
+    }
+    if(KW("import")) {
+        if(p->in_function) {
+            error_at(p, t.loc, "\"import\" in a function (import modules outside of functions)%s", NULL);
+            return PARSE_ERROR;
+        }
+        script_token t2;
+        take(p, &t2);
+        char *spec = NULL;
+        if(t2.type == SCRIPT_TOK_IDENT && !script_is_keyword(p->lx.text + t2.loc.pos, t2.loc.len)) {
+            spec = substr_dup(p->lx.text + t2.loc.pos, t2.loc.len);
+        } else if(t2.type == SCRIPT_TOK_STRING && t2.str) {
+            spec = strdup(t2.str);
+        } else {
+            error_unexpected(p, &t2, "the name of a module (import foo) or its file (import \"dir/foo.jbs\")");
+            script_token_free(&t2);
+            return PARSE_ERROR;
+        }
+        char *name = script_module_name(spec);
+        if(!name) {
+            error_at(p, t2.loc, "\"%s\" is not a name of a module (the file name without .jbs must be a name, e.g. foo.jbs)", spec);
+            free(spec);
+            script_token_free(&t2);
+            return PARSE_ERROR;
+        }
+        script_stmt *s = script_stmt_new(SCRIPT_STMT_IMPORT, t.loc);
+        s->var = name;
+        s->names = malloc(sizeof(char *));
+        s->names[0] = spec;
+        s->n_names = 1;
+        s->loc = loc_span(s->loc, t2.loc);
+        script_token_free(&t2);
         *out = s;
         return PARSE_OK;
     }

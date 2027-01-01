@@ -146,6 +146,7 @@ typedef struct check_ctx {
 } check_ctx;
 
 static void check_file(check_ctx *cc, const script_stmt *load_stmt, script_loc loc, const char *filename);
+static void check_module(check_ctx *cc, const script_stmt *import_stmt);
 
 static const char *loaded_script(const script_command *c, const script_args *a, int *dynamic) { /* File of "load script" */
     *dynamic = 0;
@@ -200,6 +201,10 @@ static void check_walk(check_ctx *cc, const script_stmt *stmt) { /* Like script_
         return;
     }
     check_stmt(stmt, cc);
+    if(stmt->kind == SCRIPT_STMT_IMPORT && cc->check) {
+        check_module(cc, stmt);
+        return;
+    }
     if(stmt->kind == SCRIPT_STMT_FUNCTION_BLOCK) {
         check_ctx fc = *cc;
         fc.names = script_names_for_function(cc->names, stmt);
@@ -223,6 +228,7 @@ typedef struct names_ctx {
     script_session *s;
     script_interp *in;
     script_names *names;
+    const char *filename; /* Of the program, modules are looked for in its directory */
     char ***visited;
     size_t *n_visited;
     int depth;
@@ -242,8 +248,38 @@ static void names_visit_cb(const script_command *c, const script_args *a, void *
     }
 }
 
+static script_names *names_collect_depth(script_session *s, script_interp *in, const script_program *prog, int depth);
+
+static void names_collect_module(names_ctx *nc, const script_stmt *stmt) { /* import foo: names of foo.jbs are known as foo.x */
+    script_names *members = NULL;
+    char err[SCRIPT_ERR_LEN];
+    char *file = nc->depth + 1 < nc->max_depth ? script_interp_module_file(nc->in, nc->filename, stmt->names[0], err) : NULL;
+    size_t len;
+    char *text = file ? script_read_file(file, &len) : NULL;
+    if(text) {
+        script_diag *diags = NULL;
+        script_program *prog = script_parse(text, len, file, &diags);
+        script_diag_free(diags);
+        if(prog) {
+            members = names_collect_depth(nc->s, nc->in, prog, nc->depth + 1);
+            script_program_free(prog);
+        }
+    }
+    free(text);
+    free(file);
+    if(!members) { /* Not found (an error when checked) or too deep: anything goes */
+        members = script_names_new();
+        script_names_set_dynamic(members);
+    }
+    script_names_add_module(nc->names, stmt->var, members);
+}
+
 static void names_collect_cb(const script_stmt *stmt, void *data) { /* Variables of loaded scripts are known too */
     names_ctx *nc = data;
+    if(stmt->kind == SCRIPT_STMT_IMPORT) {
+        names_collect_module(nc, stmt);
+        return;
+    }
     if(stmt->kind == SCRIPT_STMT_COMMAND) {
         script_check_command(nc->s, nc->in, NULL, stmt, NULL, NULL, NULL, names_visit_cb, nc);
     }
@@ -273,6 +309,7 @@ static void names_collect_file(names_ctx *nc, const char *filename) {
     if(prog) {
         script_names_add_program(nc->names, prog);
         names_ctx nested = *nc;
+        nested.filename = filename;
         nested.depth++;
         script_stmt_walk(prog->body, names_collect_cb, &nested);
         script_program_free(prog);
@@ -280,6 +317,10 @@ static void names_collect_file(names_ctx *nc, const char *filename) {
 }
 
 static script_names *names_collect(script_session *s, script_interp *in, const script_program *prog) {
+    return names_collect_depth(s, in, prog, script_interp_depth(in));
+}
+
+static script_names *names_collect_depth(script_session *s, script_interp *in, const script_program *prog, int depth) {
     script_names *names = script_names_new();
     script_names_add_program(names, prog);
     char **visited = NULL;
@@ -288,7 +329,7 @@ static script_names *names_collect(script_session *s, script_interp *in, const s
         visited = malloc(sizeof(char *));
         visited[n_visited++] = strdup(prog->filename);
     }
-    names_ctx nc = {.s = s, .in = in, .names = names, .visited = &visited, .n_visited = &n_visited, .depth = script_interp_depth(in), .max_depth = script_interp_max_depth(in)};
+    names_ctx nc = {.s = s, .in = in, .names = names, .filename = prog->filename, .visited = &visited, .n_visited = &n_visited, .depth = depth, .max_depth = script_interp_max_depth(in)};
     script_stmt_walk(prog->body, names_collect_cb, &nc);
     for(size_t i = 0; i < n_visited; i++) {
         free(visited[i]);
@@ -339,6 +380,58 @@ static void check_file(check_ctx *cc, const script_stmt *load_stmt, script_loc l
     script_program_free(prog);
 }
 
+static void check_module(check_ctx *cc, const script_stmt *import_stmt) { /* With the names of the module only */
+    if(cc->depth + 1 >= script_interp_max_depth(cc->in)) {
+        return;
+    }
+    char err[SCRIPT_ERR_LEN];
+    char *file = script_interp_module_file(cc->in, cc->prog->filename, import_stmt->names[0], err);
+    if(!file) {
+        script_diag_add(cc->diags, SCRIPT_DIAG_ERROR, cc->prog->filename, import_stmt->loc, "%s", err);
+        return;
+    }
+    for(size_t i = 0; i < *cc->n_visited; i++) {
+        if(strcmp((*cc->visited)[i], file) == 0) { /* Checked, or circular (an error when imported) */
+            free(file);
+            return;
+        }
+    }
+    *cc->visited = realloc(*cc->visited, sizeof(char *) * (*cc->n_visited + 1));
+    (*cc->visited)[(*cc->n_visited)++] = strdup(file);
+    size_t len;
+    char *text = script_read_file(file, &len);
+    if(!text) {
+        script_diag_add(cc->diags, SCRIPT_DIAG_ERROR, cc->prog->filename, import_stmt->loc, "can not read module file \"%s\"", file);
+        free(file);
+        return;
+    }
+    script_diag *diags = NULL;
+    script_program *prog = script_parse(text, len, file, &diags);
+    free(text);
+    free(file);
+    if(!prog) {
+        script_diag_free(diags);
+        return;
+    }
+    check_ctx nested = *cc;
+    nested.hl = NULL;
+    nested.diags = &diags;
+    nested.prog = prog;
+    nested.depth = cc->depth + 1;
+    nested.names = names_collect_depth(cc->s, cc->in, prog, nested.depth);
+    script_names_set_isolated(nested.names);
+    if(!script_diag_count(diags, SCRIPT_DIAG_ERROR)) {
+        check_program(&nested);
+    }
+    int errors = (int)script_diag_count(diags, SCRIPT_DIAG_ERROR);
+    script_diag_append(cc->diags, diags);
+    if(errors) {
+        script_diag_add(cc->diags, SCRIPT_DIAG_NOTE, cc->prog->filename, import_stmt->loc, "errors in module %s imported here", import_stmt->var);
+    }
+    script_names_free(nested.names);
+    script_program_free(prog);
+}
+
 static void host_check(void *ctx, script_interp *in, const script_program *prog, script_diag **diags) {
     char **visited = NULL;
     size_t n_visited = 0;
@@ -354,6 +447,21 @@ static void host_check(void *ctx, script_interp *in, const script_program *prog,
     }
     free(visited);
     script_names_free(names);
+}
+
+static char *user_modules_dir(void) { /* ~/.jabs/modules, %APPDATA%\\jabs\\modules on Windows (as JIBAL does for its files) */
+#ifdef _WIN32
+    const char *base = getenv("APPDATA");
+    const char *sub = "\\jabs\\modules";
+#else
+    const char *base = getenv("HOME");
+    const char *sub = "/.jabs/modules";
+#endif
+    char *dir = NULL;
+    if(!base || !*base || asprintf(&dir, "%s%s", base, sub) < 0) {
+        return NULL;
+    }
+    return dir;
 }
 
 script_interp *script_host_interp_new(script_session *s) {
@@ -373,6 +481,11 @@ script_interp *script_host_interp_new(script_session *s) {
     script_interp *in = script_interp_new(&host);
     script_interp_set_max_depth(in, SCRIPT_FILES_NESTED_MAX);
     script_functions_register(in);
+    char *modules = user_modules_dir();
+    if(modules) {
+        script_interp_module_dirs_add(in, modules);
+        free(modules);
+    }
     return in;
 }
 

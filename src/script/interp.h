@@ -90,6 +90,8 @@ size_t script_interp_function_list(const script_interp *in, const char ***texts,
 size_t script_interp_var_names(const script_interp *in, const char ***names); /* Caller frees the array only */
 size_t script_interp_function_names(const script_interp *in, const char ***names); /* Built-in, host and user functions (in can be NULL: built-in only), sorted, caller frees the array only */
 int script_interp_register_function(script_interp *in, const char *name, int n_min, int n_max, script_builtin_fn fn, const char *usage, const char *help); /* usage and help are static strings */
+int script_interp_register_function_ex(script_interp *in, const char *name, int n_min, int n_max, script_builtin_fn fn, const char *usage, const char *help,
+                                       const char *effect, int lists); /* effect: side effect (e.g. "changes a spectrum"), the function can not be used in err(). lists: takes lists and records. */
 
 typedef struct script_function_info {
     const char *name;
@@ -98,6 +100,12 @@ typedef struct script_function_info {
     int user;
 } script_function_info;
 size_t script_interp_functions(const script_interp *in, script_function_info **out); /* All functions sorted by name, caller frees the array only */
+
+/* Modules (import foo): looked for in the directory of the importing script, the current directory and the directories added here */
+void script_interp_module_dirs_add(script_interp *in, const char *dir);
+size_t script_interp_modules(const script_interp *in, const char ***names, const char ***files); /* Imported in the running scope, caller frees the arrays only */
+size_t script_interp_module_members(const script_interp *in, const char *module, const char ***names, int **is_function); /* Of a module imported in the running scope, 0 if none. Caller frees the arrays only */
+char *script_interp_module_file(const script_interp *in, const char *importing_file, const char *spec, char *err); /* File of import spec, NULL if not found (err, SCRIPT_ERR_LEN). Caller frees. */
 
 void script_interp_error(script_interp *in, script_loc loc, const char *fmt, ...);
 void script_interp_warning(script_interp *in, script_loc loc, const char *fmt, ...);
@@ -115,6 +123,8 @@ script_names *script_names_new(void);
 void script_names_add_program(script_names *n, const script_program *prog);
 script_names *script_names_for_function(const script_names *n, const script_stmt *function); /* Copy with the parameters of function name(...) = { } */
 void script_names_set_dynamic(script_names *n);
+void script_names_add_module(script_names *n, const char *name, script_names *members); /* import name: takes members (names of the module) */
+void script_names_set_isolated(script_names *n); /* Names of a module: variables of the running scope are not known */
 int script_names_dynamic(const script_names *n);
 size_t script_names_list(const script_names *n, const char * const **names);
 void script_names_free(script_names *n);

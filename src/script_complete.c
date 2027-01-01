@@ -293,6 +293,26 @@ static void add_text_fields(cctx *cc, const char *base, size_t base_len) { /* ".
 
 static void add_fields(cctx *cc, const char *base, size_t base_len) { /* base: e.g. "p.inner" or "l[1]", not a namespace */
     script_interp *in = cc->s ? cc->s->interp : NULL;
+    if(in) { /* foo.x and foo.f( of a module */
+        char *module = strndup(base, base_len);
+        const char **names;
+        int *is_function;
+        size_t n = script_interp_module_members(in, module, &names, &is_function);
+        free(module);
+        for(size_t i = 0; i < n; i++) {
+            char *w = NULL;
+            if(is_function[i] && asprintf(&w, "%s(", names[i]) < 0) {
+                w = NULL;
+            }
+            add_member(cc, base, base_len, w ? w : names[i]);
+            free(w);
+        }
+        free(names);
+        free(is_function);
+        if(n) {
+            return;
+        }
+    }
     size_t root_len = 0;
     while(root_len < base_len && is_ident_char(base[root_len])) {
         root_len++;
@@ -761,7 +781,10 @@ script_completion *script_complete(script_session *s, const char *text, size_t l
     if(quote) {
         word = string_start;
     }
-    if(depth > 0 || starts_with_keyword(text + stmt, word - stmt) || is_assignment(text + stmt, cursor - stmt)) {
+    if(quote && stmt < word && word - stmt >= 7 && strncmp(text + stmt + strspn(text + stmt, " \t"), "import ", 7) == 0) { /* import "dir/foo.jbs" */
+        set_start(&cc, word + 1, cursor);
+        c->files = 1;
+    } else if(depth > 0 || starts_with_keyword(text + stmt, word - stmt) || is_assignment(text + stmt, cursor - stmt)) {
         if(!quote) {
             complete_expression(&cc, word, cursor);
         }
@@ -779,7 +802,7 @@ script_completion *script_complete(script_session *s, const char *text, size_t l
             if(!quote) {
                 set_start(&cc, word, cursor);
                 add_commands(&cc, s->commands);
-                for(const char **k = (const char *[]) {"if", "while", "do", "print", "eval", "undefine", "exit", "function", "return", "global", "jump", NULL}; *k; k++) {
+                for(const char **k = (const char *[]) {"if", "while", "do", "print", "eval", "undefine", "exit", "function", "return", "global", "jump", "import", NULL}; *k; k++) {
                     add(&cc, *k);
                 }
                 add_variables(&cc);

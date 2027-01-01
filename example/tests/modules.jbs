@@ -1,0 +1,40 @@
+#!/usr/bin/env jabs
+# Modules: import runs a file once, its variables and functions are then module.name. Spectra written and read by a module (1-column ASCII).
+set echo off
+set verbosity 3
+
+import "helpers/onecol.jbs"
+assert(onecol.format eq "1-column ASCII" && onecol.n_written == 0)
+assert(strstrt(onecol.file, "helpers/onecol.jbs") > 0)
+
+set ion 4He
+set energy 2MeV
+set fluence 1e14
+set det theta 165deg solid 1msr
+set det calibration linear slope 2keV offset 1keV resolution 15keV
+set det channels 1200
+set sample Au 50tfu Si 1000tfu
+simulate
+s = spectrum("sim")
+assert(onecol.write("modules_sim_out.dat", s) == len(s))
+assert(onecol.n_written == 1) # Changed by the module ("global n_written" in write())
+
+# The written file as the experimental spectrum: same counts, calibration of the detector
+assert(onecol.load_exp("modules_sim_out.dat", 1) == len(s))
+ex = spectrum("exp")
+assert(len(ex) == len(s) && ex[101].energy == 201keV)
+d = 0
+do for [i = 1:len(s)] {
+    d = max(d, abs(ex[i].counts - s[i].counts)/max(1, s[i].counts))
+}
+assert(d < 1e-5, "largest relative difference " . d) # Counts as printed (6 digits)
+assert(abs(counts(100, 1000)/counts(100, 1000, "sim") - 1) < 1e-6)
+
+# Reference spectrum, and spectrum_set() directly with a list or a spectrum
+assert(onecol.load_ref("modules_sim_out.dat") == len(s))
+assert(abs(counts(0, len(s) - 1, "ref")/counts(0, len(s) - 1, "sim") - 1) < 1e-6)
+assert(spectrum_set("exp", [1, 2, 3]) == 3 && counts(0, 2) == 6)
+assert(spectrum_set("exp", s) == len(s) && spectrum("exp") == spectrum("sim"))
+set det compress 2 # Compressed when read: raw channels 0 and 1 are channel 0
+assert(spectrum_set("exp", [1, 2, 3, 4, 5]) == 3 && counts(0, 0) == 3 && counts(2, 2) == 5)
+print "All checks passed."

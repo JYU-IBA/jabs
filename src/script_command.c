@@ -777,8 +777,15 @@ script_command_status script_show_user(script_session *s, script_args *a) {
     }
     free(texts);
     free(pure);
-    if(n == 0 && n_func == 0) {
-        jabs_message(MSG_INFO, "No user defined variables or functions.\n");
+    const char **modules, **files;
+    size_t n_modules = script_interp_modules(s->interp, &modules, &files);
+    for(size_t i = 0; i < n_modules; i++) {
+        jabs_message(MSG_INFO, "import %s    (\"%s\")\n", modules[i], files[i]);
+    }
+    free(modules);
+    free(files);
+    if(n == 0 && n_func == 0 && n_modules == 0) {
+        jabs_message(MSG_INFO, "No user defined variables, functions or modules.\n");
     }
     return SCRIPT_COMMAND_SUCCESS;
 }
@@ -972,7 +979,7 @@ script_command *script_commands_create(script_session *s) {
     add(&c2->subcommands, "profile", "Show sample profile.", script_show_sample_profile, NULL);
     add(&c->subcommands, "simulation", "Show simulation.", script_show_simulation, NULL);
     add(&c->subcommands, "members", "Show namespace members (e.g. sim.energy) and their values.", script_show_members, NULL);
-    add(&c->subcommands, "user", "Show user defined variables and functions.", script_show_user, NULL);
+    add(&c->subcommands, "user", "Show user defined variables, functions and modules.", script_show_user, NULL);
     add(&c->subcommands, "stopping", "Show stopping (GSTO) assignments.", script_show_stopping, NULL);
     c2 = add(&c->subcommands, "variable", "Show variable.", NULL, NULL);
     script_command_list_add_command(&c2->subcommands, prop_commands(PROP_COMMANDS_SHOW));
@@ -1964,6 +1971,15 @@ static const struct help_topic topics[] = {
              "Variables assigned in a function (also loop variables) are local, \"global n\" in the function writes\n"
              "the global variable n instead. Loaded scripts and eval run at the top level. A name is either a (global)\n"
              "variable or a function, not both. Calls can be nested 100 deep (also recursion), use loops instead.\n"
+             "\n"             "Modules:\n"
+             "  import foo                       Runs foo.jbs once (checked first, like load script), its variables and functions\n"
+             "                                   are then foo.x and foo.f(x). import \"dir/foo.jbs\" imports a file, also as foo.\n"
+             "  foo.file                         The file of the module (full path).\n"
+             "A module has its own variables and functions: \"global x\" in its functions is foo.x, and it does not see the\n"
+             "variables or functions of the script importing it (or modules imported by that script). Only the module changes\n"
+             "its variables, foo.x = 1 is an error elsewhere. A module is imported once (\"undefine foo\" removes it, as does\n"
+             "\"reset\"). Modules are looked for in the directory of the importing script, the current directory and the user\n"
+             "module directory (~/.jabs/modules, on Windows %APPDATA%\\jabs\\modules).\n"
              "\n"
              "Flow control:\n"
              "  if (x > 1) { ... } else { ... }\n"
