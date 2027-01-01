@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <limits.h>
 #include <math.h>
+#include <time.h>
 #include "script/units.h"
 #include "script/value.h"
 #include "script/lexer.h"
@@ -127,6 +128,38 @@ static void test_values(void) {
     CHECK(strstr(err, "nope") != NULL);
     script_value_free(&s);
     script_value_free(&bad);
+}
+
+
+static double parse_seconds(size_t n_lines) { /* Parse n lines with strings and numbers, best of 3 */
+    size_t cap = n_lines * 64 + 1, len = 0;
+    char *text = malloc(cap);
+    for(size_t i = 0; i < n_lines; i++) {
+        len += (size_t)snprintf(text + len, cap - len, "x%zu = \"abc\\tdef\" . %zu*2keV . 'C:\\data'\n", i % 50, i);
+    }
+    double best = 1e9;
+    for(int k = 0; k < 3; k++) {
+        clock_t t0 = clock();
+        script_diag *d = NULL;
+        script_program *prog = script_parse(text, len, "t", &d);
+        double t = (double)(clock() - t0) / CLOCKS_PER_SEC;
+        CHECK(prog && !d);
+        script_program_free(prog);
+        script_diag_free(d);
+        best = t < best ? t : best;
+    }
+    free(text);
+    return best;
+}
+
+static void test_parse_speed(void) { /* Linear in the length of the script: 10 times longer takes about 10 times longer */
+    double t1 = parse_seconds(2000), t2 = parse_seconds(20000);
+    if(t2 > 0.01 && t2 > 30 * t1) {
+        fprintf(stderr, "parsing is not linear: 2000 lines %g s, 20000 lines %g s\n", t1, t2);
+        CHECK(0);
+    } else {
+        CHECK(1);
+    }
 }
 
 static void test_lexer(void) {
@@ -1109,6 +1142,36 @@ static void test_modules(void) {
     free(dir);
 }
 
+static int host_seven(script_interp *in, const script_value *a, size_t n, script_value *out, char *err) {
+    (void)in; (void)a; (void)n; (void)err;
+    *out = script_value_dimensionless(7);
+    return 0;
+}
+
+static void test_caches(void) { /* Names resolved once and cached in expressions, resolved again when they change */
+    test_host h;
+    script_interp *in = th_new(&h);
+    CHECK(run(&h, in, "f(x) = x + 1\nfunction g(x) = {\n    return f(x)\n}\nprint g(1)\nf(x) = x + 10\nprint g(1)\nundefine f\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "2\n11\n");
+    CHECK(run(&h, in, "print g(1)\n") == SCRIPT_EXEC_ERROR); /* f removed */
+    check_diag(&h, "removed f", "unknown function \"f\"");
+    CHECK(run(&h, in, "function k() = {\n    return seven()\n}\n") == SCRIPT_EXEC_OK);
+    CHECK(run(&h, in, "print k()\n") == SCRIPT_EXEC_ERROR);
+    script_interp_register_function(in, "seven", 0, 0, host_seven, "seven()", "7");
+    CHECK(run(&h, in, "print k()\n") == SCRIPT_EXEC_OK); /* Registered after the call was resolved */
+    CHECK_STR(h.out, "7\n");
+    /* Locals: a global is read until a local of the same name is assigned, undefine, eval, loops, recursion */
+    CHECK(run(&h, in, "x = 5\nfunction h1() = {\n    y = x\n    x = 1\n    z = x\n    undefine x\n    return [y, z, x]\n}\nprint h1(), x\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[5, 1, 5] 5\n");
+    CHECK(run(&h, in, "function fact(n) = {\n    if(n <= 1) {\n        return 1\n    }\n    return n*fact(n - 1)\n}\nfunction h3() = {\n    s = 0\n    do for [i = 1:4] {\n        s += i\n    }\n    do for [i in [10, 20]] {\n        s += i\n    }\n    return [s, i, fact(5)]\n}\nprint h3()\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[40, 20, 120]\n");
+    CHECK(run(&h, in, "g2 = 1\nfunction h4() = {\n    global g2\n    g2 = 2\n    return g2\n}\nprint h4(), g2\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "2 2\n");
+    CHECK(run(&h, in, "function h5(p) = {\n    p = p*2\n    return p\n}\nprint h5(3), h5(4)\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "6 8\n");
+    script_interp_free(in);
+}
+
 static void test_bits(void) {
     test_host h;
     script_interp *in = th_new(&h);
@@ -1259,6 +1322,8 @@ int main(void) {
     test_files();
     test_modules();
     test_bits();
+    test_caches();
+    test_parse_speed();
     test_args();
     test_assert();
     fprintf(stderr, "%i checks passed, %i failed.\n", n_pass, n_fail);

@@ -28,6 +28,10 @@ typedef struct parser {
     int depth;
     int in_function; /* Body of function name(...) = { } */
     const script_stmt *function; /* Its definition (parameters) */
+    int la_valid; /* Lookahead: token la at la_from (expression mode), lexer after it la_to */
+    script_lexer la_from;
+    script_lexer la_to;
+    script_token la;
 } parser;
 
 static const char *keywords[] = {"if", "else", "while", "do", "for", "print", "eval", "undefine", "break", "continue", "exit", "function", "return", "global", "jump", "import", NULL};
@@ -87,14 +91,37 @@ static int paren_spaced(const script_token *name, const script_token *paren) { /
 
 static void error_paren_spaced(parser *p, const script_token *paren);
 
-static void peek(parser *p, script_token *tok) { /* String value is not kept, use take() for that */
-    script_lexer save = p->lx;
-    script_lexer_next(&p->lx, SCRIPT_LEX_EXPR, tok);
-    script_token_free(tok);
-    p->lx = save;
+static int la_here(const parser *p) {
+    return p->la_valid && p->la_from.pos == p->lx.pos && p->la_from.text == p->lx.text && p->la_from.len == p->lx.len;
+}
+
+static void parser_free(parser *p) {
+    if(p->la_valid) {
+        script_token_free(&p->la);
+        p->la_valid = 0;
+    }
+}
+
+static void peek(parser *p, script_token *tok) { /* String value is not kept, use take() for that. Lexed once for peek() and take(). */
+    if(!la_here(p)) {
+        parser_free(p);
+        p->la_from = p->lx;
+        script_lexer_next(&p->lx, SCRIPT_LEX_EXPR, &p->la);
+        p->la_to = p->lx;
+        p->lx = p->la_from;
+        p->la_valid = 1;
+    }
+    *tok = p->la;
+    tok->str = NULL;
 }
 
 static void take(parser *p, script_token *tok) {
+    if(la_here(p)) {
+        *tok = p->la;
+        p->lx = p->la_to;
+        p->la_valid = 0;
+        return;
+    }
     script_lexer_next(&p->lx, SCRIPT_LEX_EXPR, tok);
 }
 
@@ -622,17 +649,17 @@ script_expr *script_parse_expression(const char *text, size_t start, size_t end,
     parser p = {.filename = filename, .diags = diags};
     script_lexer_init_at(&p.lx, text, end, start, line, col);
     script_expr *e = parse_expr(&p);
-    if(!e) {
-        return NULL;
-    }
-    script_token t;
-    take(&p, &t);
-    if(t.type != SCRIPT_TOK_EOF) {
-        error_unexpected(&p, &t, NULL);
+    if(e) {
+        script_token t;
+        take(&p, &t);
+        if(t.type != SCRIPT_TOK_EOF) {
+            error_unexpected(&p, &t, NULL);
+            script_expr_free(e);
+            e = NULL;
+        }
         script_token_free(&t);
-        script_expr_free(e);
-        return NULL;
     }
+    parser_free(&p);
     return e;
 }
 
@@ -1707,5 +1734,6 @@ script_program *script_parse(const char *text, size_t len, const char *filename,
     if(!p.incomplete) {
         check_labels_block(&p, prog->body, NULL);
     }
+    parser_free(&p);
     return prog;
 }

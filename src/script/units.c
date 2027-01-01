@@ -242,9 +242,44 @@ static int is_unit_char_start(const unsigned char *s) {
     return 0;
 }
 
+#define UNIT_BUCKETS 128 /* Power of two */
+#define UNITS_MAX 256
+
+static unsigned int unit_hash(const char *name, size_t len) { /* FNV-1a */
+    unsigned int h = 2166136261u;
+    for(size_t i = 0; i < len; i++) {
+        h = (h ^ (unsigned char)name[i]) * 16777619u;
+    }
+    return h;
+}
+
 static const unit_def *unit_find_exact(const char *name, size_t len) {
-    for(const unit_def *u = units; u->name; u++) {
-        if(strlen(u->name) == len && strncmp(u->name, name, len) == 0) {
+    static short head[UNIT_BUCKETS]; /* Index + 1 of the first unit in a bucket, 0: none */
+    static short next[UNITS_MAX];
+    static unsigned int hashes[UNITS_MAX];
+    static size_t lens[UNITS_MAX];
+    static int ready = 0;
+    if(!ready) { /* Once, the table is constant */
+        for(int i = 0; units[i].name && i < UNITS_MAX; i++) {
+            lens[i] = strlen(units[i].name);
+            hashes[i] = unit_hash(units[i].name, lens[i]);
+            unsigned int b = hashes[i] & (UNIT_BUCKETS - 1);
+            if(!head[b]) { /* Earlier units first, as in a linear search */
+                head[b] = (short)(i + 1);
+            } else {
+                int j = head[b] - 1;
+                while(next[j]) {
+                    j = next[j] - 1;
+                }
+                next[j] = (short)(i + 1);
+            }
+        }
+        ready = 1;
+    }
+    unsigned int h = unit_hash(name, len);
+    for(int k = head[h & (UNIT_BUCKETS - 1)]; k; k = next[k - 1]) {
+        const unit_def *u = &units[k - 1];
+        if(hashes[k - 1] == h && lens[k - 1] == len && memcmp(u->name, name, len) == 0) {
             return u;
         }
     }
@@ -420,6 +455,14 @@ size_t script_number_scan_e10(const char *s, int e10, double *out) {
                 j++;
             }
             i = j;
+        }
+    }
+    if(out && e10 == 0) {
+        char *end;
+        double d = strtod(s, &end);
+        if(end == s + i) {
+            *out = d;
+            return i;
         }
     }
     if(out) {

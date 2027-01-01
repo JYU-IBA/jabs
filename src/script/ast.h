@@ -54,6 +54,12 @@ typedef struct script_expr {
         unsigned long gen; /* VAR: generation of variables of owner */
         script_shape *shape; /* MEMBER: referenced */
         size_t index; /* MEMBER: index of the field in shape */
+        unsigned long slot_fn; /* VAR in a function: id of the function of slot */
+        int slot; /* Its slot, -1: global, -2: neither */
+        const void *call_owner; /* CALL: scope where the name was resolved */
+        unsigned long call_gen; /* CALL: generation of functions of the interpreter */
+        int call_kind; /* CALL: kind of function, 0: not resolved */
+        const void *call_target; /* CALL: the function */
     } cache;
 } script_expr;
 
