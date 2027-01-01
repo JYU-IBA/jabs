@@ -2406,7 +2406,7 @@ static int element_ref(script_interp *in, const script_expr *e, const script_val
             int r = arg_int(&iv, &i, err);
             script_value_free(&iv);
             const script_list *l = script_value_data(base);
-            if(!r && i >= 1 && i <= (long)l->n && !l->packed) { /* Elements of packed lists are not stored as values, and are not lists or records */
+            if(!r && i >= 1 && i <= (long)l->n && l->kind == SCRIPT_LIST_VALUES) { /* Elements of packed lists are not stored as values, and are not lists or records */
                 *out = &l->u.items[i - 1];
             }
             return 0; /* Errors are reported when evaluated */

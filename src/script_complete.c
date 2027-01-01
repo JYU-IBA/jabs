@@ -230,7 +230,7 @@ static void add_value_fields(cctx *cc, const char *base, size_t base_len, const 
             }
         }
     }
-    if(v->type == SCRIPT_VALUE_RECORD || (v->type == SCRIPT_VALUE_LIST && !script_value_data(v)->packed)) { /* Packed lists are numbers */
+    if(v->type == SCRIPT_VALUE_RECORD || (v->type == SCRIPT_VALUE_LIST && script_value_data(v)->kind == SCRIPT_LIST_VALUES)) { /* Packed lists are numbers */
         for(size_t i = 0; i < script_value_data(v)->n; i++) {
             add_value_fields(cc, base, base_len, &script_value_data(v)->u.items[i], seen);
         }

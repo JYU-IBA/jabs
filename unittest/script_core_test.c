@@ -882,42 +882,75 @@ static void test_lists(void) {
     script_interp_free(in);
 }
 
-static int var_packed(script_interp *in, const char *name) { /* 1 packed list, 0 other list, -1 not a list */
+static int var_kind(script_interp *in, const char *name) { /* script_list_kind, -1 if not a list */
     const script_value *v = script_interp_var_get(in, name);
-    return v && v->type == SCRIPT_VALUE_LIST ? script_value_data(v)->packed : -1;
+    return v && v->type == SCRIPT_VALUE_LIST ? script_value_data(v)->kind : -1;
 }
 
-static void test_packed_lists(void) { /* Numbers with one dimension are stored as doubles, anything else unpacks once */
-    script_value l = script_value_list();
-    script_value_list_append(&l, script_value_number(1.0, script_dim_energy));
-    script_value_list_append(&l, script_value_number(2.0, script_dim_energy));
-    CHECK(script_value_data(&l)->packed && script_value_data(&l)->n == 2);
-    script_value c = script_value_copy(&l);
-    script_list_set(&c, 0, script_value_number(5.0, script_dim_energy)); /* Own copy, still packed */
-    CHECK(script_value_data(&c) != script_value_data(&l) && script_value_data(&c)->packed);
+static int list_nums(const script_value *l, const double *x, size_t n) { /* Elements of l are numbers x */
+    if(script_value_data(l)->n != n) {
+        return 0;
+    }
+    for(size_t i = 0; i < n; i++) {
+        script_value tmp;
+        const script_value *e = script_list_item(script_value_data(l), i, &tmp);
+        if(e->type != SCRIPT_VALUE_NUMBER || script_value_num(e) != x[i] || signbit(script_value_num(e)) != signbit(x[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void test_packed_lists(void) { /* Numbers with one dimension in the narrowest kind that fits, widened when needed */
+    script_value b = script_value_list();
+    script_value_list_append(&b, script_value_dimensionless(0));
+    script_value_list_append(&b, script_value_dimensionless(255));
+    CHECK(script_value_data(&b)->kind == SCRIPT_LIST_BYTES);
+    script_value c = script_value_copy(&b);
+    script_list_set(&c, 0, script_value_dimensionless(256)); /* Own copy, widened */
+    double b0[] = {0, 255}, c0[] = {256, 255};
+    CHECK(script_value_data(&b)->kind == SCRIPT_LIST_BYTES && list_nums(&b, b0, 2));
+    CHECK(script_value_data(&c)->kind == SCRIPT_LIST_INT32 && list_nums(&c, c0, 2));
+    script_value_list_append(&c, script_value_dimensionless(-2147483648.0));
+    script_value_list_append(&c, script_value_dimensionless(2147483647.0));
+    CHECK(script_value_data(&c)->kind == SCRIPT_LIST_INT32);
+    script_value_list_append(&c, script_value_dimensionless(2147483648.0));
+    double c1[] = {256, 255, -2147483648.0, 2147483647.0, 2147483648.0};
+    CHECK(script_value_data(&c)->kind == SCRIPT_LIST_DOUBLES && list_nums(&c, c1, 5));
+    script_value z = script_value_copy(&b);
+    script_value_list_append(&z, script_value_dimensionless(-0.0)); /* Not an integer in storage: the sign would be lost */
+    script_value_list_append(&z, script_value_dimensionless(0.5));
+    double z0[] = {0, 255, -0.0, 0.5};
+    CHECK(script_value_data(&z)->kind == SCRIPT_LIST_DOUBLES && list_nums(&z, z0, 4));
+    script_value e = script_value_list();
+    script_value_list_append(&e, script_value_number(1.0, script_dim_energy));
+    script_value_list_append(&e, script_value_number(2.0, script_dim_energy));
+    CHECK(script_value_data(&e)->kind == SCRIPT_LIST_BYTES); /* Integers with a dimension */
+    script_value_list_append(&e, script_value_dimensionless(3.0)); /* Another dimension: values */
     script_value tmp;
-    CHECK(script_value_num(script_list_item(script_value_data(&l), 0, &tmp)) == 1.0);
-    CHECK(script_value_num(script_list_item(script_value_data(&c), 0, &tmp)) == 5.0);
-    script_value_list_append(&c, script_value_dimensionless(3.0)); /* Another dimension unpacks, values stay */
-    CHECK(!script_value_data(&c)->packed && script_value_data(&c)->n == 3);
-    const script_value *e = script_list_item(script_value_data(&c), 1, &tmp);
-    CHECK(e != &tmp && script_value_num(e) == 2.0 && script_dim_equal(script_value_dim(e), script_dim_energy));
-    script_value n = script_value_list(); /* Same elements packed and not are equal */
-    script_value_list_append(&n, script_value_string("x"));
-    script_list_set(&n, 0, script_value_number(1.0, script_dim_energy));
-    script_value_list_append(&n, script_value_number(2.0, script_dim_energy));
-    CHECK(!script_value_data(&n)->packed && script_value_equal(&n, &l) && script_value_equal(&l, &n));
-    script_list_set(&l, 1, script_value_string("a")); /* Strings unpack */
-    CHECK(!script_value_data(&l)->packed && strcmp(script_value_str(script_list_item(script_value_data(&l), 1, &tmp)), "a") == 0);
+    const script_value *e1 = script_list_item(script_value_data(&e), 1, &tmp);
+    CHECK(script_value_data(&e)->kind == SCRIPT_LIST_VALUES && e1 != &tmp && script_value_num(e1) == 2.0 && script_dim_equal(script_value_dim(e1), script_dim_energy));
+    script_value d = script_value_list(); /* Same elements in any kind are equal */
+    script_value_list_append(&d, script_value_dimensionless(0.5));
+    script_value_list_append(&d, script_value_dimensionless(255));
+    script_list_set(&d, 0, script_value_dimensionless(0));
+    script_value v = script_value_list();
+    script_value_list_append(&v, script_value_string("x"));
+    script_list_set(&v, 0, script_value_dimensionless(0));
+    script_value_list_append(&v, script_value_dimensionless(255));
+    CHECK(script_value_data(&d)->kind == SCRIPT_LIST_DOUBLES && script_value_data(&v)->kind == SCRIPT_LIST_VALUES);
+    CHECK(script_value_equal(&b, &d) && script_value_equal(&d, &v) && script_value_equal(&v, &b));
+    script_list_set(&b, 1, script_value_string("a")); /* Strings: values */
+    CHECK(script_value_data(&b)->kind == SCRIPT_LIST_VALUES && strcmp(script_value_str(script_list_item(script_value_data(&b), 1, &tmp)), "a") == 0);
     script_value m = script_value_list();
     script_value_list_append(&m, script_value_string("a")); /* An empty list is decided again by its first element */
     script_value_free(script_list_item_mut(&m, 0));
     script_value_data(&m)->n = 0;
     script_value_list_append(&m, script_value_dimensionless(7.0));
-    CHECK(script_value_data(&m)->packed);
-    *script_list_item_mut(&m, 0) = script_value_string("b"); /* To change in place: unpacked */
-    CHECK(!script_value_data(&m)->packed && strcmp(script_value_str(script_list_item(script_value_data(&m), 0, &tmp)), "b") == 0);
-    script_value vals[] = {l, c, n, m};
+    CHECK(script_value_data(&m)->kind == SCRIPT_LIST_BYTES);
+    *script_list_item_mut(&m, 0) = script_value_string("b"); /* To change in place: values */
+    CHECK(script_value_data(&m)->kind == SCRIPT_LIST_VALUES && strcmp(script_value_str(script_list_item(script_value_data(&m), 0, &tmp)), "b") == 0);
+    script_value vals[] = {b, c, z, e, d, v, m};
     for(size_t i = 0; i < sizeof(vals) / sizeof(vals[0]); i++) {
         script_value_free(&vals[i]);
     }
@@ -926,14 +959,17 @@ static void test_packed_lists(void) { /* Numbers with one dimension are stored a
     script_interp *in = th_new(&h);
     CHECK(run(&h, in, "a = [1, 2, 3]\nb = a\nb[2] = 20\nc = a[2:3]\nd = []\nd .= [1 keV]\nd = append(d, 2 keV)\ne = [[1, 2], [3]]\nf = [1, \"a\"]\ng = a . [4]\nprint a, b, c, d, e, f, g\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "[1, 2, 3] [1, 20, 3] [2, 3] [1 keV, 2 keV] [[1, 2], [3]] [1, \"a\"] [1, 2, 3, 4]\n");
-    CHECK(var_packed(in, "a") == 1 && var_packed(in, "b") == 1 && var_packed(in, "c") == 1 && var_packed(in, "d") == 1 && var_packed(in, "g") == 1);
-    CHECK(var_packed(in, "e") == 0 && var_packed(in, "f") == 0);
+    CHECK(var_kind(in, "a") == SCRIPT_LIST_BYTES && var_kind(in, "b") == SCRIPT_LIST_BYTES && var_kind(in, "c") == SCRIPT_LIST_BYTES && var_kind(in, "g") == SCRIPT_LIST_BYTES);
+    CHECK(var_kind(in, "d") == SCRIPT_LIST_DOUBLES && var_kind(in, "e") == SCRIPT_LIST_VALUES && var_kind(in, "f") == SCRIPT_LIST_VALUES); /* keV in SI is not an integer */
     CHECK(run(&h, in, "e[1][2] = 5\nb[1] = 1 keV\nd[2] = \"x\"\nprint e, b, d, a == [1, 2, 3], b == [1 keV, 20, 3]\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "[[1, 5], [3]] [1 keV, 20, 3] [1 keV, \"x\"] 1 1\n");
-    CHECK(var_packed(in, "a") == 1 && var_packed(in, "b") == 0 && var_packed(in, "d") == 0 && var_packed(in, "e") == 0);
+    CHECK(var_kind(in, "a") == SCRIPT_LIST_BYTES && var_kind(in, "b") == SCRIPT_LIST_VALUES && var_kind(in, "d") == SCRIPT_LIST_VALUES && var_kind(in, "e") == SCRIPT_LIST_VALUES);
     CHECK(run(&h, in, "s = 0\ndo for [x in a] {\n    s += x\n}\nprint s, sum(a), mean(a), min(a), max(a), find(a, 3), join(a, \"-\"), len(a), a[3], a[2]++, a\n") == SCRIPT_EXEC_OK);
     CHECK_STR(h.out, "6 6 2 1 3 3 1-2-3 3 3 2 [1, 3, 3]\n");
-    CHECK(var_packed(in, "a") == 1);
+    CHECK(var_kind(in, "a") == SCRIPT_LIST_BYTES);
+    CHECK(run(&h, in, "w = string_bytes(\"ab\")\nw[1] += 1000\nk = [-1, 70000]\nprint w, k\n") == SCRIPT_EXEC_OK);
+    CHECK_STR(h.out, "[1097, 98] [-1, 70000]\n");
+    CHECK(var_kind(in, "w") == SCRIPT_LIST_INT32 && var_kind(in, "k") == SCRIPT_LIST_INT32);
     CHECK(run(&h, in, "x = a[1][1]\n") == SCRIPT_EXEC_ERROR); /* Elements of packed lists are numbers */
     check_diag(&h, "a[1][1]", "only strings and lists can be indexed (got number)");
     CHECK(run(&h, in, "a[1][1] = 2\n") == SCRIPT_EXEC_ERROR);

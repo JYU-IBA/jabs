@@ -74,27 +74,47 @@ static inline struct script_list *script_value_data(const script_value *v) { /* 
     return v->u.list;
 }
 
+typedef enum { /* Storage of list elements. Packed lists hold numbers with one dimension (dim) in the narrowest kind that fits them all. */
+    SCRIPT_LIST_VALUES = 0, /* script_value, also records */
+    SCRIPT_LIST_BYTES = 1, /* Integers 0 to 255 */
+    SCRIPT_LIST_INT32 = 2, /* Integers */
+    SCRIPT_LIST_DOUBLES = 3
+} script_list_kind;
+
 typedef struct script_list {
     size_t n;
     size_t cap;
     union {
-        script_value *items; /* List, or record: fields in the order of the shape, in the same allocation */
-        double *nums; /* Packed list: numbers (SI), all with dimension dim */
+        script_value *items; /* SCRIPT_LIST_VALUES. Record: fields in the order of the shape, in the same allocation */
+        uint8_t *bytes;
+        int32_t *ints;
+        double *nums; /* SI */
     } u;
     script_shape *shape; /* Record: names of the fields, NULL for a list */
     size_t refs; /* Values sharing this */
-    uint8_t packed; /* Numbers with one dimension, 8 bytes each. Decided by the first element, anything else unpacks. Never a record. */
+    uint8_t kind; /* script_list_kind. Decided by the first element, widened (once per kind) when an element does not fit, never narrowed. */
     script_dim dim; /* Packed */
 } script_list;
 
+static inline double script_list_num(const script_list *l, size_t i) { /* Element i of a packed list */
+    switch(l->kind) {
+        case SCRIPT_LIST_BYTES:
+            return l->u.bytes[i];
+        case SCRIPT_LIST_INT32:
+            return l->u.ints[i];
+        default:
+            return l->u.nums[i];
+    }
+}
+
 static inline const script_value *script_list_item(const script_list *l, size_t i, script_value *tmp) { /* Element i (from 0), in tmp if packed. Not to be changed. */
     assert(i < l->n);
-    if(!l->packed) {
+    if(l->kind == SCRIPT_LIST_VALUES) {
         return &l->u.items[i];
     }
     memset(tmp, 0, sizeof(*tmp));
     tmp->type = SCRIPT_VALUE_NUMBER;
-    tmp->u.q.value = l->u.nums[i];
+    tmp->u.q.value = script_list_num(l, i);
     tmp->u.q.dim = l->dim;
     return tmp;
 }

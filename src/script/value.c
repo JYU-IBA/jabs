@@ -156,6 +156,85 @@ static script_list *record_alloc(script_shape *shape) { /* Takes a reference of 
     return l;
 }
 
+static size_t list_elem_size(script_list_kind kind) {
+    switch(kind) {
+        case SCRIPT_LIST_BYTES:
+            return sizeof(uint8_t);
+        case SCRIPT_LIST_INT32:
+            return sizeof(int32_t);
+        case SCRIPT_LIST_DOUBLES:
+            return sizeof(double);
+        default:
+            return sizeof(script_value);
+    }
+}
+
+static int list_kind_rank(script_list_kind kind) { /* Wider kinds hold everything narrower ones do */
+    return kind == SCRIPT_LIST_VALUES ? 4 : (int)kind;
+}
+
+static script_list_kind num_kind(double x) { /* Narrowest packed kind for x */
+    if(x >= -2147483648.0 && x <= 2147483647.0 && floor(x) == x && !(x == 0.0 && signbit(x))) { /* -0.0 would lose its sign */
+        return (x >= 0.0 && x <= 255.0) ? SCRIPT_LIST_BYTES : SCRIPT_LIST_INT32;
+    }
+    return SCRIPT_LIST_DOUBLES;
+}
+
+static script_list_kind item_kind(const script_list *l, const script_value *item) { /* Kind for item in l with elements (same dimension needed) */
+    if(item->type != SCRIPT_VALUE_NUMBER || (l->n && l->kind != SCRIPT_LIST_VALUES && !script_dim_equal(item->u.q.dim, l->dim))) {
+        return SCRIPT_LIST_VALUES;
+    }
+    return num_kind(item->u.q.value);
+}
+
+static void list_convert(script_list *l, script_list_kind kind) { /* From a packed kind to a wider one or to values */
+    void *data = malloc(list_elem_size(kind) * (l->cap ? l->cap : 1));
+    for(size_t i = 0; i < l->n; i++) {
+        double x = script_list_num(l, i);
+        switch(kind) {
+            case SCRIPT_LIST_INT32:
+                ((int32_t *)data)[i] = (int32_t)x;
+                break;
+            case SCRIPT_LIST_DOUBLES:
+                ((double *)data)[i] = x;
+                break;
+            default:
+                ((script_value *)data)[i] = script_value_number(x, l->dim);
+                break;
+        }
+    }
+    free(l->u.items);
+    l->u.items = data;
+    l->kind = (uint8_t)kind;
+}
+
+static void list_fit(script_list *l, const script_value *item) { /* Widen l if item does not fit */
+    if(l->kind == SCRIPT_LIST_VALUES) {
+        return;
+    }
+    script_list_kind k = item_kind(l, item);
+    if(list_kind_rank(k) > list_kind_rank(l->kind)) {
+        list_convert(l, k);
+    }
+}
+
+static void list_store(script_list *l, size_t i, script_value item) { /* Takes item, l fits it */
+    switch(l->kind) {
+        case SCRIPT_LIST_BYTES:
+            l->u.bytes[i] = (uint8_t)item.u.q.value;
+            break;
+        case SCRIPT_LIST_INT32:
+            l->u.ints[i] = (int32_t)item.u.q.value;
+            break;
+        case SCRIPT_LIST_DOUBLES:
+            l->u.nums[i] = item.u.q.value;
+            break;
+        default:
+            l->u.items[i] = item;
+            break;
+    }
+}
+
 void script_value_unshare(script_value *v) {
     if((v->type != SCRIPT_VALUE_LIST && v->type != SCRIPT_VALUE_RECORD) || v->u.list->refs == 1) {
         return;
@@ -168,18 +247,15 @@ void script_value_unshare(script_value *v) {
         l = calloc(1, sizeof(script_list));
         l->refs = 1;
         l->n = l->cap = old->n;
-        l->packed = old->packed;
+        l->kind = old->kind;
         l->dim = old->dim;
+        l->u.items = malloc(list_elem_size(l->kind) * (l->cap ? l->cap : 1));
     }
-    if(l->packed) {
-        l->u.nums = malloc(sizeof(double) * (l->cap ? l->cap : 1));
+    if(l->kind != SCRIPT_LIST_VALUES) {
         if(old->n) {
-            memcpy(l->u.nums, old->u.nums, sizeof(double) * old->n);
+            memcpy(l->u.items, old->u.items, list_elem_size(l->kind) * old->n);
         }
     } else {
-        if(!old->shape) {
-            l->u.items = malloc(sizeof(script_value) * (l->cap ? l->cap : 1));
-        }
         for(size_t i = 0; i < old->n; i++) {
             l->u.items[i] = script_value_copy(&old->u.items[i]);
         }
@@ -188,73 +264,47 @@ void script_value_unshare(script_value *v) {
     v->u.list = l;
 }
 
-static int list_packs(const script_list *l, const script_value *item) { /* item can be stored in packed l as a number */
-    return item->type == SCRIPT_VALUE_NUMBER && script_dim_equal(item->u.q.dim, l->dim);
-}
-
-static void list_unpack(script_list *l) {
-    script_value *items = malloc(sizeof(script_value) * (l->cap ? l->cap : 1));
-    for(size_t i = 0; i < l->n; i++) {
-        items[i] = script_value_number(l->u.nums[i], l->dim);
-    }
-    free(l->u.nums);
-    l->u.items = items;
-    l->packed = 0;
-}
-
 void script_value_list_append(script_value *list, script_value item) {
     script_value_unshare(list);
     script_list *l = list->u.list;
     if(l->n == 0) { /* The first element decides */
-        uint8_t packed = (item.type == SCRIPT_VALUE_NUMBER);
-        if(packed != l->packed) {
+        script_list_kind k = item_kind(l, &item);
+        if(k != l->kind) {
             free(l->u.items);
             l->u.items = NULL;
             l->cap = 0;
-            l->packed = packed;
+            l->kind = (uint8_t)k;
         }
-        if(packed) {
+        if(k != SCRIPT_LIST_VALUES) {
             l->dim = item.u.q.dim;
         }
-    } else if(l->packed && !list_packs(l, &item)) {
-        list_unpack(l);
+    } else {
+        list_fit(l, &item);
     }
     if(l->n == l->cap) {
         l->cap = l->cap ? 2 * l->cap : 4;
-        if(l->packed) {
-            l->u.nums = realloc(l->u.nums, l->cap * sizeof(double));
-        } else {
-            l->u.items = realloc(l->u.items, l->cap * sizeof(script_value));
-        }
+        l->u.items = realloc(l->u.items, l->cap * list_elem_size(l->kind));
     }
-    if(l->packed) {
-        l->u.nums[l->n++] = item.u.q.value;
-    } else {
-        l->u.items[l->n++] = item;
-    }
+    list_store(l, l->n++, item);
 }
 
 void script_list_set(script_value *list, size_t i, script_value item) {
     script_value_unshare(list);
     script_list *l = list->u.list;
     assert(i < l->n);
-    if(l->packed) {
-        if(list_packs(l, &item)) {
-            l->u.nums[i] = item.u.q.value;
-            return;
-        }
-        list_unpack(l);
+    list_fit(l, &item);
+    if(l->kind == SCRIPT_LIST_VALUES) {
+        script_value_free(&l->u.items[i]);
     }
-    script_value_free(&l->u.items[i]);
-    l->u.items[i] = item;
+    list_store(l, i, item);
 }
 
 script_value *script_list_item_mut(script_value *list, size_t i) {
     script_value_unshare(list);
     script_list *l = list->u.list;
     assert(i < l->n);
-    if(l->packed) {
-        list_unpack(l);
+    if(l->kind != SCRIPT_LIST_VALUES) {
+        list_convert(l, SCRIPT_LIST_VALUES);
     }
     return &l->u.items[i];
 }
@@ -322,8 +372,8 @@ void script_value_free(script_value *v) {
         free(v->u.str);
     } else if((v->type == SCRIPT_VALUE_LIST || v->type == SCRIPT_VALUE_RECORD) && --v->u.list->refs == 0) {
         script_list *l = v->u.list;
-        if(l->packed) {
-            free(l->u.nums);
+        if(l->kind != SCRIPT_LIST_VALUES) {
+            free(l->u.items); /* Any kind, same pointer */
         } else {
             for(size_t i = 0; i < l->n; i++) {
                 script_value_free(&l->u.items[i]);
