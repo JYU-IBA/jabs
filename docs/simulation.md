@@ -69,16 +69,17 @@ largest energy transfer *T*<sub>max</sub> = 4 (*m*<sub>e</sub>/*M*) *E*, cut off
 stopping and the straggling: *K*₃ = *W* *T*<sub>max</sub> (1 + *y*<sub>m</sub>)/2, where the cutoff *y*<sub>m</sub> (in
 units of *T*<sub>max</sub>) solves ln(1/*y*<sub>m</sub>)/(1 − *y*<sub>m</sub>) = *S*<sub>e</sub>*T*<sub>max</sub>/*W*. When
 that ratio is at most one (the straggling is larger than free electrons can give, e.g. heavy ions), *K*₃ = *W*²/*S*<sub>e</sub>.
-The Monte Carlo code Kaarle uses the same third cumulant. Through a reaction κ₃ is multiplied by the cube of the derivative
+Through a reaction κ₃ is multiplied by the cube of the derivative
 of the product energy, as the variance by its square.
 
 The convolution then uses a two-piece normal distribution (TPND, half-Gaussians of different widths joined at the mode)
 with the mean, the variance and the third cumulant of the energy. Its skewness is at most 0.995; larger values are reduced
-to 0.99. The Gaussian parts (detector, geometric straggling, each component of multiple scattering) add to the variance
-only.
+to 0.99. The Gaussian parts (detector, geometric straggling) add to the variance only. With multiple scattering,
+`stragg_shape TPND` also takes the energy spread of multiple scattering to second order in the angles, and the shape of
+each of its components is then not a TPND, see [ds_ms.md](ds_ms.md#second-order-energy-spread).
 
 The shape matters only at high resolution. 2 MeV ⁴He backscattered at 165° from 0.1 nm Au under 2 nm Al (skewness −0.9)
-against Kaarle (Vavilov straggling): the largest difference, relative to the peak height, is
+compared with a Monte Carlo simulation (Vavilov straggling): the largest difference, relative to the peak height, is
 
 | Resolution (FWHM) | 0.5 keV | 1 keV | 2 keV | 5 keV |
 |-------------------|--------:|------:|------:|------:|

@@ -417,7 +417,7 @@ xmlNodePtr simulation2idf_physicsdefaults(const idf_writer *idf, const sim_calc_
     xmlNodePtr energyspreaddefault = xmlNewChild(physicsdefaults, NULL, BAD_CAST "energyspreaddefault", NULL);
     xmlNewChild(energyspreaddefault, NULL, BAD_CAST "multiplescattering", BAD_CAST idf_boolean_to_str(params->ms != MS_MODEL_NONE));
     if(idf->simnra && params->ms != MS_MODEL_NONE) {
-        xmlNewChild(energyspreaddefault, idf->simnra, BAD_CAST "multiplescatteringmodel", BAD_CAST (params->ms == MS_MODEL_AMSEL_LJ ? "Amsel (2003) LJ" : "Amsel (2003) TF"));
+        xmlNewChild(energyspreaddefault, idf->simnra, BAD_CAST "multiplescatteringmodel", BAD_CAST (params->ms == MS_MODEL_AMSEL_LJ ? "Amsel (2003) LJ" : (params->ms == MS_MODEL_UNIVERSAL ? "Universal (JaBS)" : "Amsel (2003) TF")));
     }
     xmlNodePtr geometricspread = xmlNewChild(energyspreaddefault, NULL, BAD_CAST "geometricspread", NULL);
     xmlNewChild(geometricspread, NULL, BAD_CAST "beamsize", BAD_CAST idf_boolean_to_str(params->geostragg));

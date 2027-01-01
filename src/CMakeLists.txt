@@ -76,6 +76,12 @@ target_link_libraries(jabs PRIVATE jabsobjects)
 add_executable(amsel amsel.c ms.c)
 target_link_libraries(amsel PRIVATE jibal PRIVATE GSL::gsl)
 
+add_executable(ms_table EXCLUDE_FROM_ALL ms_table.c) # Generator of the multiple scattering tables in ms.c
+target_link_libraries(ms_table PRIVATE GSL::gsl PRIVATE "$<$<BOOL:${UNIX}>:m>")
+if(OpenMP_C_FOUND)
+    target_link_libraries(ms_table PRIVATE OpenMP::OpenMP_C)
+endif()
+
 add_executable(stop_accuracy EXCLUDE_FROM_ALL
         stop_accuracy.c stop.c ion.c sample.c nuclear_stopping.c ms.c message.c roughness.c generic.c rotate.c sim_calc_params.c prob_dist.c script_argdef.c table.c
         "$<$<BOOL:${WIN32}>:win_compat.c>"

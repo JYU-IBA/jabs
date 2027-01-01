@@ -432,6 +432,8 @@ idf_error idf_parse_physicsdefaults(idf_parser *idf, xmlNode *physicsdefaults) {
             char *model = idf_node_content_to_str(idf_findnode(energyspreaddefault, "multiplescatteringmodel")); /* SIMNRA extension, e.g. "Amsel (2003) TF" */
             if(model && strstr(model, "LJ")) {
                 idf_output_printf(idf, "set ms LJ\n");
+            } else if(model && strstr(model, "Universal")) {
+                idf_output_printf(idf, "set ms Universal\n");
             } else {
                 if(model && !strstr(model, "TF")) {
                     idf_output_printf(idf, "#Multiple scattering model \"%s\" in IDF file is not supported, using Amsel TF model instead.\n", model);

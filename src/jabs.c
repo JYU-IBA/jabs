@@ -330,6 +330,25 @@ static void ms_basis(const double d[3], const double d_other[3], double e[2][3])
     e[1][2] = d[0] * e[0][1] - d[1] * e[0][0];
 }
 
+static void ms_kinematic_hessian(const sim_reaction *sim_r, const double d[3], const double e[2][3], const double d_other[3], double E_0, double C, double H[2][2]) { /* Second derivatives of detected energy C * E_r(theta) with respect to angles turning d towards e[0] and e[1], theta is the angle between d and d_other */
+    const double h = 1e-3;
+    double E[3][3];
+    for(int i = 0; i < 3; i++) {
+        for(int j = 0; j < 3; j++) {
+            double dd[3], norm = 0.0;
+            for(int c = 0; c < 3; c++) {
+                dd[c] = d[c] + (i - 1) * h * e[0][c] + (j - 1) * h * e[1][c];
+                norm += dd[c] * dd[c];
+            }
+            double cos_theta = ms_dot(dd, d_other) / sqrt(norm);
+            E[i][j] = C * reaction_product_energy(sim_r->r, acos(GSL_MAX_DBL(-1.0, GSL_MIN_DBL(1.0, cos_theta))), E_0);
+        }
+    }
+    H[0][0] = (E[2][1] - 2.0 * E[1][1] + E[0][1]) / (h * h);
+    H[1][1] = (E[1][2] - 2.0 * E[1][1] + E[1][0]) / (h * h);
+    H[0][1] = H[1][0] = (E[2][2] - E[2][0] - E[0][2] + E[0][0]) / (4.0 * h * h);
+}
+
 void simulate_reaction_ms(const sim_workspace *ws, const sim_reaction *sim_r, const ion *incident, double P_foil, brick *b) {
     /* Energy spread due to small angle multiple scattering on the incoming and outgoing paths, see ms.h.
      * On each path the detected energy changes by a * alpha + b * beta, where alpha is the angular deviation at the end
@@ -374,6 +393,20 @@ void simulate_reaction_ms(const sim_workspace *ws, const sim_reaction *sim_r, co
     ms_mix m_in, m_out;
     ms_mix_t(ws->ms, hwhm_in, nu_in, &m_in);
     ms_mix_t(ws->ms, hwhm_out, nu_out, &m_out);
+    if(ws->params->stragg_shape == STRAGG_SHAPE_TPND) { /* Second order terms: path lengthening and curvature of kinematics, see ms_quadratic_calculate() */
+        double p_in[2], p_out[2], H_in[2][2], H_out[2][2];
+        for(int i = 0; i < 2; i++) {
+            p_in[i] = e_in[i][2] / d_in[2];
+            p_out[i] = e_out[i][2] / d_out[2];
+        }
+        ms_kinematic_hessian(sim_r, d_in, e_in, d_out, E_0, C_out, H_in);
+        ms_kinematic_hessian(sim_r, d_out, e_out, d_in, E_0, C_out, H_out);
+        ms_quadratic q;
+        ms_quadratic_calculate(a_in, b_in, p_in, -C_out * dEr_dE0 * incident->ms.I, H_in, &q);
+        ms_mix_quadratic_add(&m_in, &q);
+        ms_quadratic_calculate(a_out, b_out, p_out, -P_foil * p->ms.I, H_out, &q);
+        ms_mix_quadratic_add(&m_out, &q);
+    }
     ms_mix_convolve(&m_in, &m_out, &b->ms);
     b->ms_hwhm = sqrt(hwhm_in * hwhm_in + hwhm_out * hwhm_out); /* Approximate, for reporting purposes. Distribution is in b->ms. */
     double hwhm_max = MS_HWHM_MAX_FRACTION * b->E;
@@ -384,7 +417,12 @@ void simulate_reaction_ms(const sim_workspace *ws, const sim_reaction *sim_r, co
     }
     const double v_max = pow2(MS_SIGMA_MAX_FRACTION * b->E);
     for(int k = 0; k < MS_MIX_N; k++) {
-        b->ms.v[k] = GSL_MIN_DBL(b->ms.v[k] * scale, v_max);
+        double v = b->ms.v[k] * scale;
+        double f = (v > v_max) ? v_max / v : 1.0;
+        b->ms.v[k] = v * f;
+        b->ms.m[k] *= scale * f;
+        b->ms.k3[k] *= pow(scale * f, 1.5);
+        b->ms.k4[k] *= pow2(scale * f);
     }
     DEBUGVERBOSEMSG("MS at depth %g tfu: in w = %g deg, I = %g keV, a = (%g, %g) keV/deg, b = (%g, %g) keV/deg, %g keV FWHM (nu %g). Out w = %g deg, I = %g keV, a = (%g, %g) keV/deg, b = (%g, %g) keV/deg, %g keV FWHM (nu %g).",
                     b->d.x / C_TFU,

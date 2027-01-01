@@ -57,16 +57,48 @@ set ms TF
 
 | Setting | Default | Description |
 |---|---|---|
-| `ms` | `none` | `TF` or `LJ`: angular distributions for the Thomas-Fermi or Lenz-Jensen potential. |
-| `ms_screening` | `bare` | Screening length with a fully stripped ion (`bare`) or with the electrons bound to the ion in ZBL's effective charge (`ZBL`). |
+| `ms` | `none` | `TF`, `LJ` or `Universal`: angular distributions for the Thomas-Fermi, Lenz-Jensen or universal (ZBL) potential. |
+| `ms_screening` | `bare` | Screening length with a fully stripped ion (`bare`), with the electrons bound to the ion in ZBL's effective charge (`ZBL`) or with a neutral ion (`neutral`). |
 
 The angular spread is calculated from the universal projected angular distributions of Amsel, Battistig and L'Hoir (NIMB 201
 (2003) 325). In layers with several elements it is combined with the transformation method of Szilágyi, Pászti and Amsel
 (NIMB 100 (1995) 103). The energy spread follows from the angular spread and the correlated lateral spread, both on the way
 in and on the way out (Amsel et al. Sections 4.3 and 8.1).
 
+For `Universal` the tables are calculated for the universal potential of Ziegler, Biersack and Littmark by the small
+angle transport theory of Sigmund and Winterbon, with the impulse approximation of the potential (program `ms_table` in
+src, not built by default). The screening length is 0.8854 *a*₀ / (*Z*<sub>1b</sub><sup>0.23</sup> +
+*Z*<sub>2</sub><sup>0.23</sup>), where *Z*<sub>1b</sub> is the number of electrons bound to the ion as set by `ms_screening`;
+`neutral` gives the usual universal screening length. In thin layers the universal potential gives a narrower core and
+longer tails than TF.
+
 The distributions are not Gaussian: they have long tails. Their shape is approximated by Pearson VII (Student's t)
 distributions, given as mixtures of ten Gaussians, so they can be convoluted with the Gaussian straggling and detector
 resolution. The half width of the energy spread is limited to half of the detected energy, where the theory fails. Bricks are
 shortened where the energy spread changes fast. With MS, exiting ions are followed in steps, not with range tables, so the
 simulation is slower.
+
+### Second order energy spread
+
+With `set stragg_shape TPND` (see [simulation.md](simulation.md#skewed-straggling)) the energy spread of MS is calculated
+to second order in the angles, separately for the incident ion and the product. Two effects are included:
+
+- Path lengthening: ½∫θ² d*l* along the path (θ is the angle to the mean direction) and the second order change of the
+  chord length. It always increases the energy loss, which shifts the distribution to lower energies and gives it a low
+  energy tail, also at normal incidence.
+- Kinematic curvature: the second derivatives of the detected energy with respect to the angles at the reaction.
+
+For each Gaussian component of the Pearson VII mixture, the angles along the path are treated as a Brownian path
+(16 terms of its Karhunen-Loève expansion per direction). The mean and the second, third and fourth cumulants of the
+energy are calculated exactly for this quadratic form. The incident and outgoing parts are combined by convolution, keeping
+four cumulants. Cross terms between the incident and outgoing parts are not included, nor is the coupling with geometric
+straggling.
+
+The distribution of each component is X = *g z* + *a* (*z*² − 1) + σ*w*, where *z* and *w* are standard normal. The
+parameters are fitted to the variance, the third cumulant (including electronic straggling) and the fourth cumulant. The
+component is convoluted with the brick as five shifted Gaussians (Gauss-Hermite nodes in part of *z*), which keeps the
+mean and the variance exact.
+
+The effect is largest at grazing angles, where the peak moves to lower energies and the low energy side becomes wider.
+Plural scattering, which is also important at grazing angles, is not included (see dual scattering). Simulations with MS
+take three to four times longer without DS.

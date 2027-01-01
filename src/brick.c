@@ -35,6 +35,8 @@ typedef struct {
     int skewed; /* Sub-bricks are two-piece normal distributions (tpnd_sub) */
     double S_inv_sub[BRICK_SPLIT_MAX]; /* Inverse of width of each sub-brick */
     tpnd tpnd_sub[BRICK_SPLIT_MAX];
+    int quadratic; /* Sub-bricks are sums of MS_SHAPE_NODES Gaussians (second order multiple scattering, ms_shape) */
+    double mu_sub[BRICK_SPLIT_MAX][MS_SHAPE_NODES], S_inv_node[BRICK_SPLIT_MAX][MS_SHAPE_NODES], w_node[MS_SHAPE_NODES];
     double E_low, E_high; /* Energy range where this component (when split) contributes */
 } brick_component;
 
@@ -73,6 +75,14 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
         const double E_brick_min = GSL_MIN_DBL(b_low->E, b_high->E), E_brick_max = GSL_MAX_DBL(b_low->E, b_high->E);
         brick_component comp[MS_MIX_N];
         const int skewed = (b_low->K3 != 0.0 || b_high->K3 != 0.0); /* Skewed electronic straggling */
+        int quadratic = FALSE; /* Second order multiple scattering */
+        if(ms) {
+            for(int k = 0; k < MS_MIX_N; k++) {
+                if(b_low->ms.m[k] != 0.0 || b_high->ms.m[k] != 0.0 || b_low->ms.k3[k] != 0.0 || b_high->ms.k3[k] != 0.0) {
+                    quadratic = TRUE;
+                }
+            }
+        }
         double E_skew_low = E_brick_min, E_skew_high = E_brick_max; /* Range of the skewed components */
         for(int k = 0; k < n_comp; k++) {
             brick_component *bc = &comp[k];
@@ -88,8 +98,36 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
             bc->S_slope = (dE_brick != 0.0) ? (S_h - S_l) / dE_brick : 0.0;
             bc->n_sub = 0; /* Zero: the brick is convoluted using different widths at the low and high edges */
             bc->degenerate = (fabs(dE_brick) < BRICK_DEGENERATE_WIDTH * S_min); /* Brick has (practically) no width, it is a gaussian */
-            bc->skewed = skewed && S_min > 0.0;
-            if(bc->skewed) {
+            bc->quadratic = quadratic && S_min > 0.0;
+            bc->skewed = skewed && !bc->quadratic && S_min > 0.0;
+            if(bc->quadratic) {
+                /* Sub-bricks of constant shape (as the skewed ones), each a sum of Gaussians fitted to the variance and
+                 * third and fourth cumulants (ms_shape) */
+                int n = (int)ceil(fabs(S_h - S_l) / (BRICK_SPLIT_SIGMA_STEP * S_min));
+                bc->n_sub = GSL_MIN_INT(GSL_MAX_INT(n, 1), BRICK_SPLIT_MAX);
+                const double k3_cov = 3.0 * (pow2(S_h) - pow2(S_l)) * dE_brick / (12.0 * pow2(bc->n_sub));
+                const double k3_l = b_low->K3 + b_low->ms.k3[k], k3_h = b_high->K3 + b_high->ms.k3[k];
+                double E_min_node = 0.0, E_max_node = 0.0;
+                for(int i_sub = 0; i_sub < bc->n_sub; i_sub++) {
+                    const double t = (i_sub + 0.5) / bc->n_sub;
+                    ms_shape shape;
+                    ms_shape_fit(&shape, pow2(S_l) + (pow2(S_h) - pow2(S_l)) * t, k3_l + (k3_h - k3_l) * t + k3_cov,
+                                 b_low->ms.k4[k] + (b_high->ms.k4[k] - b_low->ms.k4[k]) * t);
+                    double mu[MS_SHAPE_NODES], sg[MS_SHAPE_NODES];
+                    ms_shape_nodes(&shape, mu, sg, bc->w_node);
+                    const double m = b_low->ms.m[k] + (b_high->ms.m[k] - b_low->ms.m[k]) * t;
+                    for(int j = 0; j < MS_SHAPE_NODES; j++) {
+                        bc->mu_sub[i_sub][j] = m + mu[j];
+                        bc->S_inv_node[i_sub][j] = 1.0 / sg[j];
+                        E_min_node = GSL_MIN_DBL(E_min_node, m + mu[j] - sigmas_cutoff * sg[j]);
+                        E_max_node = GSL_MAX_DBL(E_max_node, m + mu[j] + sigmas_cutoff * sg[j]);
+                    }
+                }
+                bc->E_low = E_brick_min + E_min_node;
+                bc->E_high = E_brick_max + E_max_node;
+                E_skew_low = GSL_MIN_DBL(E_skew_low, bc->E_low);
+                E_skew_high = GSL_MAX_DBL(E_skew_high, bc->E_high);
+            } else if(bc->skewed) {
                 /* Sub-bricks, each with one two-piece normal distribution (variance and third cumulant interpolated to
                  * its middle): a constant width across a sub-brick needs no correction for the change of width */
                 int n = (int)ceil(fabs(S_h - S_l) / (BRICK_SPLIT_SIGMA_STEP * S_min));
@@ -129,7 +167,7 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
             E_cutoff_low = b_high->E - S_high;
             E_cutoff_high = b_low->E + S_low;
         }
-        if(skewed) { /* The wider side of a skewed distribution reaches further */
+        if(skewed || quadratic) { /* The wider side of a skewed distribution reaches further */
             E_cutoff_low = GSL_MIN_DBL(E_cutoff_low, E_skew_low);
             E_cutoff_high = GSL_MAX_DBL(E_cutoff_high, E_skew_high);
         }
@@ -175,7 +213,17 @@ void bricks_convolute(jabs_histogram *h, const calibration *c, const brick *bric
                     for(int i_sub = 0; i_sub < bc->n_sub; i_sub++) {
                         const double S_inv = bc->S_inv_sub[i_sub];
                         const double E_sub_low = b_low->E + dE_sub * i_sub;
-                        if(bc->skewed) {
+                        if(bc->quadratic) {
+                            for(int j = 0; j < MS_SHAPE_NODES; j++) {
+                                const double S_inv_j = bc->S_inv_node[i_sub][j], E_j = E_sub_low + bc->mu_sub[i_sub][j];
+                                if(bc->degenerate) {
+                                    const double x = (E_j + dE_sub / 2.0 - E) * S_inv_j;
+                                    y += bc->w_node[j] * exp(-0.5 * x * x) * S_inv_j / (BRICK_SQRT_2PI * bc->n_sub);
+                                } else {
+                                    y += bc->w_node[j] * (erf_Q((E_j - E) * S_inv_j) - erf_Q((E_j + dE_sub - E) * S_inv_j)) * b_w_inv;
+                                }
+                            }
+                        } else if(bc->skewed) {
                             const tpnd *t = &bc->tpnd_sub[i_sub];
                             if(bc->degenerate) {
                                 y += tpnd_pdf(t, E - (E_sub_low + dE_sub / 2.0)) / bc->n_sub;
