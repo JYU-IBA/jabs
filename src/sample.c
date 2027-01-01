@@ -1117,7 +1117,8 @@ int sample_print_thicknesses(const char *filename, const sample *sample, jabs_ms
         jabs_table_cell(t, "%zu", (i + 1) / 2);
         jabs_table_cell(t, "%.3lf", (sample->ranges[i].x - sample->ranges[i - 1].x) / C_TFU);
         jabs_table_cell(t, "%.3lf", sample_mass_density_range(sample, i) / (C_UG / C_CM2));
-        jabs_table_cell(t, "%.1lf", sample_thickness_in_nm_range(sample, i) / C_NM);
+        double d = sample_thickness_in_nm_range(sample, i);
+        jabs_table_cell(t, "%.1lf", isfinite(d) ? d / C_NM : NAN); /* No density: not known */
     }
     jabs_table_print(t, msg_level, f);
     jabs_table_free(t);

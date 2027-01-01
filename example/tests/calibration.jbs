@@ -8,6 +8,9 @@ set det type energy
 set det channels 1024
 set det calibration poly 2 1000keV 2.5keV 0.003keV resolution 20keV
 set det calibration H linear offset 20keV slope 3keV resolution 10keV
+set det calibration slope 2keV offset 1keV resolution 15keV
+set det calibration He slope 2.2keV # Calibration of He, a copy of the default one, which does not change
+assert(det[1].slope == 2keV && det[1].offset == 1keV)
 set sample Au 30tfu SiO2 6500tfu Si 20000tfu
 simulate
 show det

@@ -542,6 +542,14 @@ int detector_set_from_argvals(const jibal *jibal, detector *det, script_argval *
             case DET_ARG_CALIB_RESOLUTION:
             case DET_ARG_CALIB_RSLOPE: {
                 calibration *c = detector_get_calibration(det, Z);
+                if(c && Z != JIBAL_ANY_Z && c == det->calibration) { /* No calibration of the element yet: a copy, not the default one */
+                    c = calibration_clone(det->calibration);
+                    if(!c || detector_set_calibration_Z(jibal->config, det, c, Z)) {
+                        calibration_free(c);
+                        jabs_message(MSG_ERROR, "Could not set calibration (element = %s).\n", jibal_element_name(jibal->elements, Z));
+                        return -1;
+                    }
+                }
                 double x;
                 int param = calib_param_id(a->id);
                 if(!c) {

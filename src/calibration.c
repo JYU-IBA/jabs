@@ -31,7 +31,7 @@ calibration *calibration_clone(const calibration *c_orig) {
     calibration *c;
     switch(c_orig->type) {
         case CALIBRATION_POLY:
-            c = calibration_init_poly(calibration_get_number_of_params(c_orig));
+            c = calibration_init_poly(calibration_get_number_of_params(c_orig) - 1); /* Degree */
             calibration_copy_params(c, c_orig);
             break;
         case CALIBRATION_LINEAR:
